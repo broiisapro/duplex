@@ -1,0 +1,42 @@
+Duplex
+Copyright 2026 Moksh Siruvani
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+--------------------------------------------------------------------------------
+
+Third-party models used (downloaded at runtime, not vendored):
+
+- NVIDIA Parakeet TDT 0.6B v3 (speech recognition)
+  https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3
+  Licence: CC-BY-4.0
+
+- Kokoro-82M (text-to-speech)
+  https://huggingface.co/hexgrad/Kokoro-82M
+  Licence: Apache-2.0
+
+- Qwen3-4B-Instruct-2507 (language model)
+  https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit
+  Licence: Apache-2.0
+
+- Smart Turn v3.2 (end-of-turn detection)
+  https://huggingface.co/pipecat-ai/smart-turn-v3
+  Licence: BSD-2-Clause
+
+- Silero VAD (voice activity detection)
+  https://github.com/snakers4/silero-vad
+  Licence: MIT
+
+- Whisper large-v3-turbo (optional speech recognition)
+  https://huggingface.co/openai/whisper-large-v3-turbo
+  Licence: MIT
