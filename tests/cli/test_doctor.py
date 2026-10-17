@@ -6,7 +6,10 @@ through their injectable inputs, and the formatting is tested directly.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
+
+import pytest
 
 from duplex.cli.doctor import (
     FAIL,
@@ -16,6 +19,8 @@ from duplex.cli.doctor import (
     CheckResult,
     check_disk,
     check_env,
+    check_node,
+    check_pnpm,
     check_python,
     format_line,
     summarize,
@@ -78,3 +83,13 @@ def test_env_check_reports_missing_then_present(tmp_path: Path) -> None:
 def test_disk_check_threshold(tmp_path: Path) -> None:
     assert check_disk(tmp_path, minimum_bytes=1).status == OK
     assert check_disk(tmp_path, minimum_bytes=10**18).status == FAIL
+
+
+def test_node_and_pnpm_missing_are_hard_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Since the web scaffold exists, missing Node/pnpm fail the run."""
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    assert check_node().status == FAIL
+    assert check_pnpm().status == FAIL
+    lines, exit_code = summarize([check_node(), check_pnpm()])
+    assert exit_code == 1
+    assert lines[-1] == "doctor: FAIL (2 problems)"

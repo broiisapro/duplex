@@ -90,26 +90,28 @@ def check_uv() -> CheckResult:
 
 
 def check_node() -> CheckResult:
-    """Node 22.x (``.node-version``); warn-only until the web app exists."""
+    """Node 22.x (``.node-version``) is required for the web app."""
     if shutil.which("node") is None:
-        return CheckResult("node", WARN, "not found on PATH (needed once the web app lands)")
+        return CheckResult(
+            "node", FAIL, "not found on PATH (install Node 22 via fnm; see .node-version)"
+        )
     ok, out = _capture(["node", "--version"])
     if not ok:
-        return CheckResult("node", WARN, f"could not run node ({out})")
+        return CheckResult("node", FAIL, f"could not run node ({out})")
     version = out.removeprefix("v")
     if version.startswith("22."):
         return CheckResult("node", OK, version)
-    return CheckResult("node", WARN, f"{version} (want 22.x; see .node-version)")
+    return CheckResult("node", FAIL, f"{version} (need 22.x; see .node-version)")
 
 
 def check_pnpm() -> CheckResult:
-    """``pnpm`` (via corepack); warn-only until the web app exists."""
+    """``pnpm`` (via corepack) is required for the web app."""
     if shutil.which("pnpm") is None:
-        return CheckResult(
-            "pnpm", WARN, "not found on PATH (run `corepack enable` for the web app)"
-        )
+        return CheckResult("pnpm", FAIL, "not found on PATH (run `corepack enable`)")
     ok, out = _capture(["pnpm", "--version"])
-    return CheckResult("pnpm", OK, out if ok else "found, but `pnpm --version` failed")
+    if not ok:
+        return CheckResult("pnpm", FAIL, "found, but `pnpm --version` failed")
+    return CheckResult("pnpm", OK, out)
 
 
 def check_docker() -> CheckResult:
