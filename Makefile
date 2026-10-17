@@ -6,7 +6,7 @@ PNPM ?= pnpm
 
 .DEFAULT_GOAL := setup
 
-.PHONY: setup lint test test-mlx web infra-up infra-down ports
+.PHONY: setup lint test test-mlx web infra-up infra-down ports e2e-fake models-smoke eval-ci eval-full
 
 # Install the Python workspace and the web app.
 setup:
@@ -53,3 +53,24 @@ infra-down:
 # Print the resolved host ports for DUPLEX_PORT_BASE.
 ports:
 	@sh infra/ports.sh
+
+# Fake-engine end-to-end suite (mirrors the e2e-fake CI job): start the stack,
+# run the suite, always stop the stack again.
+e2e-fake:
+	@sh -c 'trap "sh infra/stack.sh down >/dev/null 2>&1 || true" EXIT; sh infra/stack.sh up && echo "e2e-fake: suite not implemented yet (Epic 04)"'
+
+# Real-model smoke tests (Apple Silicon only; never a required check). Until
+# MLX tests exist, "no tests collected" (pytest exit 5) is success.
+models-smoke:
+	@uv run pytest -q -m mlx; code=$$?; \
+	if [ $$code -eq 5 ]; then echo "models-smoke: no mlx tests collected yet (pytest exit 5 treated as success)"; exit 0; fi; \
+	exit $$code
+
+# Evaluation harness entry points; implemented in Epic 04/05.
+eval-ci:
+	@echo "eval-ci: not implemented yet (Epic 04)"
+	@exit 2
+
+eval-full:
+	@echo "eval-full: not implemented yet (Epic 05)"
+	@exit 2
