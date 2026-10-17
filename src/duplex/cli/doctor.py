@@ -1,0 +1,254 @@
+"""``duplex doctor``: check the local environment, one line per check.
+
+The exit code is 0 when no check fails; warnings and skips never fail the run.
+The last line is exactly ``doctor: OK`` or ``doctor: FAIL (<n> problems)``.
+"""
+
+from __future__ import annotations
+
+import platform
+import shutil
+import socket
+import subprocess
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+import typer
+
+from duplex.config_ports import compose_project_name, port_base_from_env, resolve_ports
+
+OK: Final = "ok"
+WARN: Final = "warn"
+FAIL: Final = "fail"
+SKIP: Final = "skip"
+
+MIN_FREE_DISK_BYTES: Final = 10 * 1024**3
+CHECK_TIMEOUT_S: Final = 5.0
+
+
+@dataclass(frozen=True, slots=True)
+class CheckResult:
+    """One doctor check: a stable name, a status and a human-readable detail."""
+
+    name: str
+    status: str
+    detail: str
+
+
+def format_line(result: CheckResult) -> str:
+    """Format one check result as a single line."""
+    return f"[{result.status}] {result.name}: {result.detail}"
+
+
+def summarize(results: Sequence[CheckResult]) -> tuple[list[str], int]:
+    """Return the output lines and exit code for a sequence of check results."""
+    lines = [format_line(result) for result in results]
+    problems = sum(1 for result in results if result.status == FAIL)
+    if problems:
+        lines.append(f"doctor: FAIL ({problems} problems)")
+        return lines, 1
+    lines.append("doctor: OK")
+    return lines, 0
+
+
+def _capture(command: list[str]) -> tuple[bool, str]:
+    """Run ``command`` and return (ok, first line of output)."""
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=CHECK_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    if proc.returncode != 0:
+        message = (proc.stderr or proc.stdout).strip().splitlines()
+        return False, message[0] if message else f"exit code {proc.returncode}"
+    return True, proc.stdout.strip().splitlines()[0] if proc.stdout.strip() else ""
+
+
+def check_python(version_info: tuple[int, ...] | None = None) -> CheckResult:
+    """Python must be 3.12.x (``.python-version``)."""
+    info = sys.version_info if version_info is None else version_info
+    version = ".".join(str(part) for part in info[:3])
+    if tuple(info[:2]) == (3, 12):
+        return CheckResult("python", OK, version)
+    return CheckResult("python", FAIL, f"{version} (need 3.12.x; see .python-version)")
+
+
+def check_uv() -> CheckResult:
+    """``uv`` must be on PATH (the only supported Python toolchain)."""
+    if shutil.which("uv") is None:
+        return CheckResult("uv", FAIL, "not found on PATH")
+    ok, out = _capture(["uv", "--version"])
+    return CheckResult("uv", OK, out if ok else "found, but `uv --version` failed")
+
+
+def check_node() -> CheckResult:
+    """Node 22.x (``.node-version``); warn-only until the web app exists."""
+    if shutil.which("node") is None:
+        return CheckResult("node", WARN, "not found on PATH (needed once the web app lands)")
+    ok, out = _capture(["node", "--version"])
+    if not ok:
+        return CheckResult("node", WARN, f"could not run node ({out})")
+    version = out.removeprefix("v")
+    if version.startswith("22."):
+        return CheckResult("node", OK, version)
+    return CheckResult("node", WARN, f"{version} (want 22.x; see .node-version)")
+
+
+def check_pnpm() -> CheckResult:
+    """``pnpm`` (via corepack); warn-only until the web app exists."""
+    if shutil.which("pnpm") is None:
+        return CheckResult(
+            "pnpm", WARN, "not found on PATH (run `corepack enable` for the web app)"
+        )
+    ok, out = _capture(["pnpm", "--version"])
+    return CheckResult("pnpm", OK, out if ok else "found, but `pnpm --version` failed")
+
+
+def check_docker() -> CheckResult:
+    """The Docker daemon must be reachable (LiveKit, Jaeger and CI jobs)."""
+    if shutil.which("docker") is None:
+        return CheckResult("docker", FAIL, "docker CLI not found on PATH")
+    ok, out = _capture(["docker", "info", "--format", "{{.ServerVersion}}"])
+    if not ok:
+        return CheckResult("docker", FAIL, f"daemon not reachable ({out})")
+    return CheckResult("docker", OK, out)
+
+
+def check_mlx() -> CheckResult:
+    """On darwin/arm64, ``import mlx.core`` must work; elsewhere it is skipped."""
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        return CheckResult("MLX", SKIP, "skipped (not darwin/arm64)")
+    try:
+        import mlx.core as mx
+    except Exception as exc:
+        return CheckResult("MLX", FAIL, f"mlx.core import failed: {exc}")
+    version = getattr(mx, "__version__", "imported")
+    return CheckResult("MLX", OK, f"mlx.core {version}")
+
+
+def check_disk(path: Path, minimum_bytes: int = MIN_FREE_DISK_BYTES) -> CheckResult:
+    """At least 10 GB free for models, images and traces."""
+    try:
+        usage = shutil.disk_usage(path)
+    except OSError as exc:
+        return CheckResult("disk", FAIL, f"cannot read {path}: {exc}")
+    free_gb = usage.free / 1024**3
+    if usage.free < minimum_bytes:
+        needed_gb = minimum_bytes / 1024**3
+        return CheckResult("disk", FAIL, f"{free_gb:.1f} GB free (need {needed_gb:.0f} GB)")
+    return CheckResult("disk", OK, f"{free_gb:.1f} GB free")
+
+
+def check_env(env_path: Path) -> CheckResult:
+    """``.env`` must exist (copy ``.env.example``; it holds no secrets by default)."""
+    if env_path.is_file():
+        return CheckResult("env", OK, f"{env_path.name} present")
+    return CheckResult("env", FAIL, f"missing: copy {env_path.name}.example to {env_path.name}")
+
+
+def _port_bind_available(port: int, *, udp: bool) -> bool:
+    """True when nothing on this host has the port bound."""
+    kind = socket.SOCK_DGRAM if udp else socket.SOCK_STREAM
+    with socket.socket(socket.AF_INET, kind) as sock:
+        try:
+            sock.bind(("0.0.0.0", port))
+        except OSError:
+            return False
+    return True
+
+
+def _compose_projects_publishing(port: int, *, udp: bool) -> set[str]:
+    """The compose projects publishing ``port`` on the host, if docker works."""
+    if shutil.which("docker") is None:
+        return set()
+    proto = "udp" if udp else "tcp"
+    ok, out = _capture(
+        [
+            "docker",
+            "ps",
+            "--filter",
+            f"publish={port}/{proto}",
+            "--format",
+            '{{.Label "com.docker.compose.project"}}',
+        ]
+    )
+    if not ok:
+        return set()
+    return {line.strip() for line in out.splitlines() if line.strip()}
+
+
+def check_ports() -> CheckResult:
+    """Every resolved port must be free, or owned by this project's stack."""
+    try:
+        base = port_base_from_env()
+        ports = resolve_ports(base)
+        project = compose_project_name(base)
+    except ValueError as exc:
+        return CheckResult("ports", FAIL, str(exc))
+    label = "default ports" if base is None else f"base {base}"
+    targets = [
+        (ports.livekit_signal, False),
+        (ports.livekit_tcp, False),
+        (ports.livekit_udp, True),
+        (ports.agent, False),
+        (ports.clinic, False),
+        (ports.web, False),
+        (ports.otlp_grpc, False),
+        (ports.jaeger_ui, False),
+    ]
+    foreign: list[int] = []
+    ours: list[int] = []
+    for port, udp in targets:
+        if _port_bind_available(port, udp=udp):
+            continue
+        if project in _compose_projects_publishing(port, udp=udp):
+            ours.append(port)
+        else:
+            foreign.append(port)
+    if foreign:
+        listed = ", ".join(str(port) for port in foreign)
+        return CheckResult("ports", FAIL, f"{len(foreign)} in use by something else: {listed}")
+    if ours:
+        return CheckResult("ports", OK, f"rest free, {len(ours)} in this project's stack ({label})")
+    return CheckResult("ports", OK, f"all free ({label})")
+
+
+def find_repo_root(start: Path | None = None) -> Path:
+    """The nearest directory containing a pyproject.toml, from ``start`` upwards."""
+    current = (start or Path.cwd()).resolve()
+    for candidate in (current, *current.parents):
+        if (candidate / "pyproject.toml").is_file():
+            return candidate
+    return current
+
+
+def run_checks(root: Path | None = None) -> list[CheckResult]:
+    """Every real check, in display order."""
+    root = find_repo_root() if root is None else root
+    return [
+        check_python(),
+        check_uv(),
+        check_node(),
+        check_pnpm(),
+        check_docker(),
+        check_mlx(),
+        check_disk(root),
+        check_ports(),
+        check_env(root / ".env"),
+    ]
+
+
+def doctor_command() -> None:
+    """Check this machine: Python, tools, Docker, MLX, disk, ports and .env."""
+    lines, exit_code = summarize(run_checks())
+    for line in lines:
+        typer.echo(line)
+    raise typer.Exit(exit_code)
