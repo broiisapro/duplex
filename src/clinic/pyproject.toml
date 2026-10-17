@@ -1,0 +1,19 @@
+[project]
+name = "clinic"
+version = "0.1.0"
+description = "Harbourview Physio mock clinic backend for the Duplex demo (fictional clinic)."
+requires-python = ">=3.12,<3.13"
+license = "Apache-2.0"
+dependencies = [
+    "fastapi==0.143.3",
+    "pydantic==2.14.1",
+    "typer==0.27.3",
+    "uvicorn==0.54.0",
+]
+
+[project.scripts]
+clinic = "clinic.cli:main"
+
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"

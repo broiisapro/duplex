@@ -1,0 +1,33 @@
+[project]
+name = "duplex"
+version = "0.1.0"
+description = "Duplex voice agent: streaming speech recognition, local LLM with tool calling and streaming speech synthesis over LiveKit."
+requires-python = ">=3.12,<3.13"
+license = "Apache-2.0"
+dependencies = [
+    "fastapi==0.143.3",
+    "httpx==0.28.1",
+    "livekit==1.1.21",
+    "livekit-api==1.2.2",
+    "mlx==0.32.4 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "mlx-audio==0.5.9 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "mlx-lm==0.32.2 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "mlx-whisper==0.4.3 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "numpy==2.5.4",
+    "onnxruntime==1.31.0",
+    "opentelemetry-exporter-otlp-proto-grpc==1.45.1",
+    "opentelemetry-sdk==1.45.1",
+    "parakeet-mlx==0.5.3 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "pydantic==2.14.1",
+    "soundfile==0.14.0",
+    "soxr==1.1.0",
+    "typer==0.27.3",
+    "uvicorn==0.54.0",
+]
+
+[project.scripts]
+duplex = "duplex.cli:main"
+
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"

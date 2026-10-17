@@ -1,0 +1,92 @@
+# Duplex — workspace root.
+#
+# This file is not a Python package: it declares the uv workspace, the shared
+# development dependencies and the tool configuration (ruff, mypy, pytest).
+# The three importable packages live in src/ as workspace members.
+
+[tool.uv.workspace]
+members = ["src/duplex", "src/clinic", "src/duplex_eval"]
+
+[tool.uv.sources]
+duplex = { workspace = true }
+clinic = { workspace = true }
+duplex_eval = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "mypy==2.4.0",
+    "pytest==9.1.1",
+    "pytest-asyncio==1.4.0",
+    "ruff==0.17.1",
+    "types-PyYAML==6.0.12.20260906",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "A",     # flake8-builtins
+    "ASYNC", # flake8-async
+    "B",     # flake8-bugbear
+    "C4",    # flake8-comprehensions
+    "DTZ",   # flake8-datetimez
+    "E",     # pycodestyle errors
+    "F",     # pyflakes
+    "I",     # isort
+    "PERF",  # perflint
+    "PIE",   # flake8-pie
+    "PT",    # flake8-pytest-style
+    "RUF",   # ruff-specific
+    "SIM",   # flake8-simplify
+    "UP",    # pyupgrade
+    "W",     # pycodestyle warnings
+]
+ignore = [
+    "E501", # line length is enforced by the formatter
+]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src", "tests"]
+exclude = "(?:^|/)setup\\.py$"
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unreachable = true
+warn_unused_ignores = true
+
+# Strict typing where the concurrency-critical code lives (PRD section 7).
+[[tool.mypy.overrides]]
+module = ["duplex.core", "duplex.core.*", "duplex.agent", "duplex.agent.*"]
+strict = true
+
+# Third-party packages without type information.
+[[tool.mypy.overrides]]
+module = [
+    "jiwer.*",
+    "livekit.*",
+    "mlx.*",
+    "mlx_audio.*",
+    "mlx_lm.*",
+    "mlx_whisper.*",
+    "onnxruntime.*",
+    "parakeet_mlx.*",
+    "soundfile.*",
+    "soxr.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "--strict-markers"
+testpaths = ["tests"]
+markers = [
+    "mlx: requires Apple Silicon and real MLX models (never run in CI unit jobs)",
+    "livekit: requires a running LiveKit server",
+    "slow: long-running test",
+]
