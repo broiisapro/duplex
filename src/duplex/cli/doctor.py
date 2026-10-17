@@ -90,26 +90,28 @@ def check_uv() -> CheckResult:
 
 
 def check_node() -> CheckResult:
-    """Node 22.x (``.node-version``); warn-only until the web app exists."""
+    """Node 22.x (``.node-version``) is required for the web app."""
     if shutil.which("node") is None:
-        return CheckResult("node", WARN, "not found on PATH (needed once the web app lands)")
+        return CheckResult(
+            "node", FAIL, "not found on PATH (install Node 22 via fnm; see .node-version)"
+        )
     ok, out = _capture(["node", "--version"])
     if not ok:
-        return CheckResult("node", WARN, f"could not run node ({out})")
+        return CheckResult("node", FAIL, f"could not run node ({out})")
     version = out.removeprefix("v")
     if version.startswith("22."):
         return CheckResult("node", OK, version)
-    return CheckResult("node", WARN, f"{version} (want 22.x; see .node-version)")
+    return CheckResult("node", FAIL, f"{version} (need 22.x; see .node-version)")
 
 
 def check_pnpm() -> CheckResult:
-    """``pnpm`` (via corepack); warn-only until the web app exists."""
+    """``pnpm`` (via corepack) is required for the web app."""
     if shutil.which("pnpm") is None:
-        return CheckResult(
-            "pnpm", WARN, "not found on PATH (run `corepack enable` for the web app)"
-        )
+        return CheckResult("pnpm", FAIL, "not found on PATH (run `corepack enable`)")
     ok, out = _capture(["pnpm", "--version"])
-    return CheckResult("pnpm", OK, out if ok else "found, but `pnpm --version` failed")
+    if not ok:
+        return CheckResult("pnpm", FAIL, "found, but `pnpm --version` failed")
+    return CheckResult("pnpm", OK, out)
 
 
 def check_docker() -> CheckResult:
@@ -154,15 +156,32 @@ def check_env(env_path: Path) -> CheckResult:
     return CheckResult("env", FAIL, f"missing: copy {env_path.name}.example to {env_path.name}")
 
 
-def _port_bind_available(port: int, *, udp: bool) -> bool:
-    """True when nothing on this host has the port bound."""
-    kind = socket.SOCK_DGRAM if udp else socket.SOCK_STREAM
-    with socket.socket(socket.AF_INET, kind) as sock:
+def _udp_bind_available(port: int) -> bool:
+    """True when nothing has the UDP port bound (UDP has no TIME_WAIT)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         try:
             sock.bind(("0.0.0.0", port))
         except OSError:
             return False
     return True
+
+
+def port_is_in_use(port: int, *, udp: bool) -> bool:
+    """True when something is bound to ``port`` on this host.
+
+    TCP ports are probed by connecting: a refused connection means free, even
+    while sockets from a just-stopped server still sit in TIME_WAIT (a bind
+    probe would misread those as "in use"). UDP ports are probed by binding.
+    """
+    if udp:
+        return not _udp_bind_available(port)
+    for host in ("127.0.0.1", "::1"):
+        try:
+            with socket.create_connection((host, port), timeout=0.25):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _compose_projects_publishing(port: int, *, udp: bool) -> set[str]:
@@ -207,7 +226,7 @@ def check_ports() -> CheckResult:
     foreign: list[int] = []
     ours: list[int] = []
     for port, udp in targets:
-        if _port_bind_available(port, udp=udp):
+        if not port_is_in_use(port, udp=udp):
             continue
         if project in _compose_projects_publishing(port, udp=udp):
             ours.append(port)
