@@ -1,0 +1,129 @@
+# Continuous integration for Duplex.
+#
+# Runs on the self-hosted macOS ARM64 runners while the repo is private. At
+# ship time the required jobs move to `ubuntu-24.04-arm`; the real-model smoke
+# tests stay local forever (see models-smoke.yml).
+#
+# Port formula for the jobs that bind host ports (keeps jobs of the same run
+# and jobs of different runs on the 4 runners from colliding, and stays clear
+# of the agent worktree bases 10000-15999):
+#
+#   DUPLEX_PORT_BASE = 20000 + (GITHUB_RUN_ID % 4000) * 10 + <job offset>
+#
+#   e2e-fake 2, web 3
+#
+# GitHub expressions have no arithmetic, so each of those jobs computes the
+# base in a shell step (see "Derive this job's port base").
+# Highest possible derived port: 20000 + 39990 + 3 + 686 = 60679 < 65000.
+#
+# Caches: every job points uv (and Playwright, in `web`) at a per-runner cache
+# directory, so concurrent jobs never write the same cache.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# A newer push to the same branch makes the older run moot.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Per-runner cache paths
+        run: echo "UV_CACHE_DIR=$HOME/.cache/duplex-ci/uv-${RUNNER_NAME}" >> "$GITHUB_ENV"
+      - name: Python toolchain (uv)
+        run: uv sync --all-packages --frozen
+      - name: Node toolchain (fnm) and pnpm (corepack)
+        run: |
+          eval "$(fnm env --shell bash)"
+          fnm use --install-if-missing
+          corepack enable
+          dirname "$(command -v node)" >> "$GITHUB_PATH"
+      - name: Web dependencies
+        run: pnpm -C web install --frozen-lockfile
+      - name: Lint and type-check
+        run: make lint
+
+  test-unit:
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Per-runner cache paths
+        run: echo "UV_CACHE_DIR=$HOME/.cache/duplex-ci/uv-${RUNNER_NAME}" >> "$GITHUB_ENV"
+      - name: Python toolchain (uv)
+        run: uv sync --all-packages --frozen
+      # TODO(wave 02): download the `ci` model profile (~11 MB: Silero + Smart
+      # Turn) once `duplex models pull --profile ci` exists, then run the tests
+      # that need those ONNX files. Until then this step is a deliberate no-op.
+      - name: CI model profile (arrives with `duplex models pull`, wave 02)
+        run: |
+          echo "test-unit: ci model profile download arrives with 'duplex models pull' (wave 02); skipped"
+      - name: Unit tests (no MLX models)
+        run: uv run pytest -q -m "not mlx"
+
+  e2e-fake:
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Derive this job's port base
+        run: echo "DUPLEX_PORT_BASE=$(( 20000 + (GITHUB_RUN_ID % 4000) * 10 + 2 ))" >> "$GITHUB_ENV"
+      - name: Per-runner cache paths
+        run: echo "UV_CACHE_DIR=$HOME/.cache/duplex-ci/uv-${RUNNER_NAME}" >> "$GITHUB_ENV"
+      - name: Python toolchain (uv)
+        run: uv sync --all-packages --frozen
+      # A cancelled job may have left its stack behind; this project name is
+      # unique to this run, so this can only ever remove this run's stack.
+      - name: Remove a stale stack from a cancelled earlier run
+        continue-on-error: true
+        run: make infra-down
+      - name: Start infrastructure (LiveKit + Jaeger)
+        run: make infra-up
+      - name: Fake-engine eval suite (placeholder)
+        run: |
+          echo "e2e-fake: suite not implemented yet (Epic 04)"
+      - name: Stop infrastructure
+        if: always()
+        run: make infra-down
+
+  web:
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Derive this job's port base
+        run: echo "DUPLEX_PORT_BASE=$(( 20000 + (GITHUB_RUN_ID % 4000) * 10 + 3 ))" >> "$GITHUB_ENV"
+      - name: Per-runner cache paths
+        run: echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/duplex-ci/ms-playwright-${RUNNER_NAME}" >> "$GITHUB_ENV"
+      - name: Node toolchain (fnm) and pnpm (corepack)
+        run: |
+          eval "$(fnm env --shell bash)"
+          fnm use --install-if-missing
+          corepack enable
+          dirname "$(command -v node)" >> "$GITHUB_PATH"
+      - name: Web dependencies
+        run: pnpm -C web install --frozen-lockfile
+      - name: Type-check
+        run: pnpm -C web typecheck
+      - name: Lint
+        run: pnpm -C web lint
+      - name: Unit tests
+        run: pnpm -C web test
+      - name: Build
+        run: pnpm -C web build
+      - name: Install Playwright Chromium (per-runner cache)
+        run: pnpm -C web exec playwright install chromium
+      - name: Browser e2e
+        run: pnpm -C web e2e
