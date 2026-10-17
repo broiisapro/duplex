@@ -1,0 +1,28 @@
+:root {
+  color-scheme: dark light;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: #0b1020;
+  color: #e7ecf5;
+}
+
+#app {
+  text-align: center;
+}
+
+h1 {
+  margin: 0 0 0.5rem;
+  font-size: 2.5rem;
+  letter-spacing: 0.02em;
+}
+
+.clinic-note {
+  margin: 0;
+  color: #9fb0cc;
+}
