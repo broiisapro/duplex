@@ -1,0 +1,24 @@
+# LiveKit server configuration for local development (Docker Desktop, macOS).
+#
+# The ports below are the documented defaults. The compose service overrides
+# them from DUPLEX_PORT_BASE through LIVEKIT_PORT / LIVEKIT_RTC_TCP_PORT /
+# LIVEKIT_RTC_UDP_PORT_START (environment wins over this file), so container
+# and host ports stay identical and ICE candidates match the published ports.
+
+port: 7880
+
+rtc:
+  # ICE/TCP fallback port.
+  tcp_port: 7881
+  # Single-port UDP mux: all WebRTC media goes through this one port.
+  udp_port: 7882
+  # Docker Desktop on macOS: advertise the loopback address. The environment
+  # spike in wave 02 confirms or changes this for real media.
+  node_ip: 127.0.0.1
+  # Do not run STUN to discover an external IP: this node is only reachable
+  # from the same host, and STUN adds startup latency inside Docker.
+  use_external_ip: false
+
+keys:
+  # Development-only credentials (the documented LiveKit dev keys).
+  devkey: secret

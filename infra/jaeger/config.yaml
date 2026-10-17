@@ -1,0 +1,54 @@
+# Jaeger v2 configuration for Duplex: all-in-one collector with in-memory
+# storage. Mounted at /etc/jaeger/config.yaml.
+#
+# Written explicitly instead of relying on the image's embedded default so the
+# health-check endpoint and OTLP listener are pinned:
+#   - OTLP gRPC :4317 (the port scheme maps the host OTLP port here)
+#   - Jaeger UI/query :16686 (jaeger_query extension default)
+#   - health check :13133, GET /status (healthcheckv2 extension)
+
+service:
+  extensions: [jaeger_storage, jaeger_query, healthcheckv2]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [jaeger_storage_exporter]
+  telemetry:
+    resource:
+      service.name: jaeger
+    metrics:
+      level: basic
+    logs:
+      level: info
+
+extensions:
+  jaeger_query:
+    storage:
+      traces: some_storage
+
+  jaeger_storage:
+    backends:
+      some_storage:
+        memory:
+          max_traces: 100000
+
+  healthcheckv2:
+    use_v2: true
+    http:
+      endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: some_storage
