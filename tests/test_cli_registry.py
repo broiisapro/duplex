@@ -58,12 +58,12 @@ DUPLEX_EVAL_COMMANDS: list[tuple[str, ...]] = [
 ]
 
 # (sub)command argv, the stub message command name, and the implementing epic.
+# `models pull` / `models verify` are implemented (Epic 01, model registry), so
+# they are no longer stubs; their behaviour is covered by tests/models.
 DUPLEX_STUBS: list[tuple[tuple[str, ...], str, str]] = [
     (("dev",), "dev", "04"),
     (("serve",), "serve", "04"),
     (("recordings", "purge"), "recordings purge", "04"),
-    (("models", "pull"), "models pull", "03"),
-    (("models", "verify"), "models verify", "03"),
 ]
 
 DUPLEX_EVAL_STUBS: list[tuple[tuple[str, ...], str, str]] = [
