@@ -12,8 +12,9 @@ set -eu
 
 base="${DUPLEX_PORT_BASE:-}"
 
-# The largest base for which the highest derived port (B+686) stays < 65536.
-max_base=64849
+# The largest base for which the highest derived port (B+882, LiveKit UDP)
+# stays below 65536: 64653 + 882 = 65535.
+max_base=64653
 
 if [ -z "$base" ]; then
     livekit_signal=7880

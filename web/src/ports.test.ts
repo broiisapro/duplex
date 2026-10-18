@@ -22,7 +22,14 @@ describe("resolveWebPort", () => {
     }
   });
 
-  it("accepts the maximum base", () => {
+  it("accepts the maximum base (highest derived port is base + 882 = 65535)", () => {
+    expect(MAX_PORT_BASE).toBe(64653);
     expect(resolveWebPort(String(MAX_PORT_BASE))).toBe(MAX_PORT_BASE + 173);
+  });
+
+  it("rejects one above the maximum base", () => {
+    expect(() => resolveWebPort(String(MAX_PORT_BASE + 1))).toThrow(
+      new RegExp(String(MAX_PORT_BASE)),
+    );
   });
 });

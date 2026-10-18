@@ -24,8 +24,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
 
-#: Largest base for which the highest derived port (B+686) stays below 65536.
-MAX_PORT_BASE: Final = 64849
+#: Largest base for which the highest derived port (B+882, LiveKit UDP)
+#: stays below 65536: 64653 + 882 = 65535.
+MAX_PORT_BASE: Final = 64653
 
 
 @dataclass(frozen=True, slots=True)
