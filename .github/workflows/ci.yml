@@ -4,17 +4,20 @@
 # ship time the required jobs move to `ubuntu-24.04-arm`; the real-model smoke
 # tests stay local forever (see models-smoke.yml).
 #
-# Port formula for the jobs that bind host ports (keeps jobs of the same run
-# and jobs of different runs on the 4 runners from colliding, and stays clear
-# of the agent worktree bases 10000-15999):
+# Port base for the jobs that bind host ports: each self-hosted runner runs
+# one job at a time, so the base is derived from the runner itself (see
+# infra/ci-port-base.sh, shared by every such job):
 #
-#   DUPLEX_PORT_BASE = 20000 + (GITHUB_RUN_ID % 4000) * 10 + <job offset>
+#   RUNNER_NAME matching duplex-mac-<N> -> 20000 + N * 1000
+#   any other runner name               -> 30000 + (GITHUB_RUN_ID % 30) * 1000
 #
-#   e2e-fake 2, web 3
+# Two runners can never collide even when a job binds several derived ports
+# (the offsets span 80..882, see infra/ports.sh), and the bases stay clear of
+# the agent worktree bases 10000-15999. The highest derived port is the base
+# plus 882 (LiveKit ICE/UDP), so bases stop at 64653.
 #
-# GitHub expressions have no arithmetic, so each of those jobs computes the
-# base in a shell step (see "Derive this job's port base").
-# Highest possible derived port: 20000 + 39990 + 3 + 686 = 60679 < 65000.
+# GitHub expressions have no arithmetic, so each of those jobs runs the
+# script in a shell step (see "Derive this job's port base").
 #
 # Caches: every job points uv (and Playwright, in `web`) at a per-runner cache
 # directory, so concurrent jobs never write the same cache.
@@ -79,13 +82,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Derive this job's port base
-        run: echo "DUPLEX_PORT_BASE=$(( 20000 + (GITHUB_RUN_ID % 4000) * 10 + 2 ))" >> "$GITHUB_ENV"
+        run: echo "DUPLEX_PORT_BASE=$(sh infra/ci-port-base.sh)" >> "$GITHUB_ENV"
       - name: Per-runner cache paths
         run: echo "UV_CACHE_DIR=$HOME/.cache/duplex-ci/uv-${RUNNER_NAME}" >> "$GITHUB_ENV"
       - name: Python toolchain (uv)
         run: uv sync --all-packages --frozen
-      # A cancelled job may have left its stack behind; this project name is
-      # unique to this run, so this can only ever remove this run's stack.
+      # A cancelled job may have left its stack behind; this runner's base is
+      # fixed, so this can only ever remove this runner's own stack.
       - name: Remove a stale stack from a cancelled earlier run
         continue-on-error: true
         run: make infra-down
@@ -104,7 +107,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Derive this job's port base
-        run: echo "DUPLEX_PORT_BASE=$(( 20000 + (GITHUB_RUN_ID % 4000) * 10 + 3 ))" >> "$GITHUB_ENV"
+        run: echo "DUPLEX_PORT_BASE=$(sh infra/ci-port-base.sh)" >> "$GITHUB_ENV"
       - name: Per-runner cache paths
         run: echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/duplex-ci/ms-playwright-${RUNNER_NAME}" >> "$GITHUB_ENV"
       - name: Node toolchain (fnm) and pnpm (corepack)

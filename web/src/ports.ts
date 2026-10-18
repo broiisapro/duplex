@@ -7,7 +7,9 @@
 
 export const DEFAULT_WEB_PORT = 5173;
 export const WEB_PORT_OFFSET = 173;
-export const MAX_PORT_BASE = 64849;
+// The highest derived port is base + 882 (LiveKit ICE/UDP), so the largest
+// valid base is 64653.
+export const MAX_PORT_BASE = 64653;
 
 export function resolveWebPort(portBase: string | undefined): number {
   const raw = portBase?.trim();

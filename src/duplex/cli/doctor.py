@@ -27,6 +27,10 @@ SKIP: Final = "skip"
 
 MIN_FREE_DISK_BYTES: Final = 10 * 1024**3
 CHECK_TIMEOUT_S: Final = 5.0
+#: `docker info` gets a generous timeout because a shared machine can be under
+#: heavy load; one retry absorbs a transient stall.
+DOCKER_TIMEOUT_S: Final = 20.0
+DOCKER_ATTEMPTS: Final = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +40,15 @@ class CheckResult:
     name: str
     status: str
     detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class CommandResult:
+    """The outcome of one captured subprocess call."""
+
+    ok: bool
+    output: str
+    timed_out: bool = False
 
 
 def format_line(result: CheckResult) -> str:
@@ -54,22 +67,28 @@ def summarize(results: Sequence[CheckResult]) -> tuple[list[str], int]:
     return lines, 0
 
 
-def _capture(command: list[str]) -> tuple[bool, str]:
-    """Run ``command`` and return (ok, first line of output)."""
+def _capture(command: list[str], timeout_s: float = CHECK_TIMEOUT_S) -> CommandResult:
+    """Run ``command`` and capture its first output line, or the failure reason."""
     try:
         proc = subprocess.run(
             command,
             capture_output=True,
             text=True,
-            timeout=CHECK_TIMEOUT_S,
+            timeout=timeout_s,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, str(exc)
+    except subprocess.TimeoutExpired:
+        return CommandResult(ok=False, output=f"timed out after {timeout_s:.0f} s", timed_out=True)
+    except OSError as exc:
+        return CommandResult(ok=False, output=str(exc))
     if proc.returncode != 0:
         message = (proc.stderr or proc.stdout).strip().splitlines()
-        return False, message[0] if message else f"exit code {proc.returncode}"
-    return True, proc.stdout.strip().splitlines()[0] if proc.stdout.strip() else ""
+        return CommandResult(
+            ok=False, output=message[0] if message else f"exit code {proc.returncode}"
+        )
+    return CommandResult(
+        ok=True, output=proc.stdout.strip().splitlines()[0] if proc.stdout.strip() else ""
+    )
 
 
 def check_python(version_info: tuple[int, ...] | None = None) -> CheckResult:
@@ -85,8 +104,8 @@ def check_uv() -> CheckResult:
     """``uv`` must be on PATH (the only supported Python toolchain)."""
     if shutil.which("uv") is None:
         return CheckResult("uv", FAIL, "not found on PATH")
-    ok, out = _capture(["uv", "--version"])
-    return CheckResult("uv", OK, out if ok else "found, but `uv --version` failed")
+    result = _capture(["uv", "--version"])
+    return CheckResult("uv", OK, result.output if result.ok else "found, but `uv --version` failed")
 
 
 def check_node() -> CheckResult:
@@ -95,10 +114,10 @@ def check_node() -> CheckResult:
         return CheckResult(
             "node", FAIL, "not found on PATH (install Node 22 via fnm; see .node-version)"
         )
-    ok, out = _capture(["node", "--version"])
-    if not ok:
-        return CheckResult("node", FAIL, f"could not run node ({out})")
-    version = out.removeprefix("v")
+    result = _capture(["node", "--version"])
+    if not result.ok:
+        return CheckResult("node", FAIL, f"could not run node ({result.output})")
+    version = result.output.removeprefix("v")
     if version.startswith("22."):
         return CheckResult("node", OK, version)
     return CheckResult("node", FAIL, f"{version} (need 22.x; see .node-version)")
@@ -108,20 +127,32 @@ def check_pnpm() -> CheckResult:
     """``pnpm`` (via corepack) is required for the web app."""
     if shutil.which("pnpm") is None:
         return CheckResult("pnpm", FAIL, "not found on PATH (run `corepack enable`)")
-    ok, out = _capture(["pnpm", "--version"])
-    if not ok:
+    result = _capture(["pnpm", "--version"])
+    if not result.ok:
         return CheckResult("pnpm", FAIL, "found, but `pnpm --version` failed")
-    return CheckResult("pnpm", OK, out)
+    return CheckResult("pnpm", OK, result.output)
 
 
-def check_docker() -> CheckResult:
-    """The Docker daemon must be reachable (LiveKit, Jaeger and CI jobs)."""
+def check_docker(timeout_s: float = DOCKER_TIMEOUT_S) -> CheckResult:
+    """The Docker daemon must answer ``docker info`` (LiveKit, Jaeger and CI).
+
+    A shared machine can be under heavy load, so the check allows a generous
+    ``timeout_s`` (20 s) and retries once. Failures distinguish a daemon that
+    is not running from one that is running but too slow to respond.
+    """
     if shutil.which("docker") is None:
         return CheckResult("docker", FAIL, "docker CLI not found on PATH")
-    ok, out = _capture(["docker", "info", "--format", "{{.ServerVersion}}"])
-    if not ok:
-        return CheckResult("docker", FAIL, f"daemon not reachable ({out})")
-    return CheckResult("docker", OK, out)
+    command = ["docker", "info", "--format", "{{.ServerVersion}}"]
+    result = CommandResult(ok=False, output="not attempted")
+    for _ in range(DOCKER_ATTEMPTS):
+        result = _capture(command, timeout_s=timeout_s)
+        if result.ok:
+            return CheckResult("docker", OK, result.output)
+    if result.timed_out:
+        return CheckResult(
+            "docker", FAIL, f"Docker slow to respond (timed out after {timeout_s:.0f} s)"
+        )
+    return CheckResult("docker", FAIL, f"Docker not running ({result.output})")
 
 
 def check_mlx() -> CheckResult:
@@ -189,7 +220,7 @@ def _compose_projects_publishing(port: int, *, udp: bool) -> set[str]:
     if shutil.which("docker") is None:
         return set()
     proto = "udp" if udp else "tcp"
-    ok, out = _capture(
+    result = _capture(
         [
             "docker",
             "ps",
@@ -199,9 +230,9 @@ def _compose_projects_publishing(port: int, *, udp: bool) -> set[str]:
             '{{.Label "com.docker.compose.project"}}',
         ]
     )
-    if not ok:
+    if not result.ok:
         return set()
-    return {line.strip() for line in out.splitlines() if line.strip()}
+    return {line.strip() for line in result.output.splitlines() if line.strip()}
 
 
 def check_ports() -> CheckResult:

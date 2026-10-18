@@ -12,13 +12,17 @@ from pathlib import Path
 
 import pytest
 
+from duplex.cli import doctor
 from duplex.cli.doctor import (
+    DOCKER_TIMEOUT_S,
     FAIL,
     OK,
     SKIP,
     WARN,
     CheckResult,
+    CommandResult,
     check_disk,
+    check_docker,
     check_env,
     check_node,
     check_pnpm,
@@ -95,6 +99,84 @@ def test_node_and_pnpm_missing_are_hard_failures(monkeypatch: pytest.MonkeyPatch
     lines, exit_code = summarize([check_node(), check_pnpm()])
     assert exit_code == 1
     assert lines[-1] == "doctor: FAIL (2 problems)"
+
+
+def test_docker_slow_to_respond_is_distinct_and_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A timed-out `docker info` retries once, then reports slowness, not daemon absence."""
+    calls: list[float] = []
+
+    def timed_out_capture(command: list[str], timeout_s: float = 5.0) -> CommandResult:
+        calls.append(timeout_s)
+        return CommandResult(ok=False, output=f"timed out after {timeout_s:.0f} s", timed_out=True)
+
+    monkeypatch.setattr(doctor, "_capture", timed_out_capture)
+    result = check_docker()
+    assert result.status == FAIL
+    assert result.detail == "Docker slow to respond (timed out after 20 s)"
+    assert "Docker not running" not in result.detail
+    assert len(calls) == 2
+    assert calls == [DOCKER_TIMEOUT_S, DOCKER_TIMEOUT_S]
+
+
+def test_docker_not_running_is_distinct(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fast CLI error (no socket) reports the daemon as not running."""
+    calls: list[float] = []
+
+    def refused_capture(command: list[str], timeout_s: float = 5.0) -> CommandResult:
+        calls.append(timeout_s)
+        return CommandResult(
+            ok=False,
+            output=(
+                "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
+                "Is the docker daemon running?"
+            ),
+        )
+
+    monkeypatch.setattr(doctor, "_capture", refused_capture)
+    result = check_docker()
+    assert result.status == FAIL
+    assert result.detail.startswith("Docker not running")
+    assert "Cannot connect to the Docker daemon" in result.detail
+    assert "slow to respond" not in result.detail
+    assert len(calls) == 2
+
+
+def test_docker_success_after_one_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One transient stall is absorbed: the second attempt succeeds."""
+    attempts: list[int] = []
+
+    def flaky_capture(command: list[str], timeout_s: float = 5.0) -> CommandResult:
+        attempts.append(1)
+        if len(attempts) == 1:
+            return CommandResult(ok=False, output="timed out after 20 s", timed_out=True)
+        return CommandResult(ok=True, output="27.5.1")
+
+    monkeypatch.setattr(doctor, "_capture", flaky_capture)
+    result = check_docker()
+    assert result.status == OK
+    assert result.detail == "27.5.1"
+    assert len(attempts) == 2
+
+
+def test_docker_success_first_try_does_not_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts: list[int] = []
+
+    def ok_capture(command: list[str], timeout_s: float = 5.0) -> CommandResult:
+        attempts.append(1)
+        return CommandResult(ok=True, output="27.5.1")
+
+    monkeypatch.setattr(doctor, "_capture", ok_capture)
+    assert check_docker().status == OK
+    assert len(attempts) == 1
+
+
+def test_docker_missing_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    result = check_docker()
+    assert result.status == FAIL
+    assert "not found on PATH" in result.detail
 
 
 def test_port_probe_finds_a_listener_and_ignores_time_wait() -> None:
