@@ -76,12 +76,19 @@ def synthesize_once(model: object, text: str) -> tuple[object, float, float]:
     return result, first_audio_ns / 1e6, total_ns / 1e6
 
 
-def main() -> None:
-    versions = {
-        pkg: (importlib.metadata.version(pkg) if _installed(pkg) else "MISSING")
-        for pkg in [*G2P_PACKAGES, "mlx", "mlx-audio", "numpy"]
-    }
+def package_version(name: str) -> str:
+    """Version of ``name``, tolerating dash/underscore spelling differences."""
+    for candidate in (name, name.replace("-", "_")):
+        try:
+            return importlib.metadata.version(candidate)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+    return "MISSING"
 
+
+def main() -> None:
+    # Versions are collected after the cold run: misaki installs the spaCy
+    # model (en_core_web_sm) lazily when the pipeline is first built.
     with gpu_lock("kokoro"):
         import mlx.core as mx
         from mlx_audio.tts.utils import load
@@ -136,6 +143,9 @@ def main() -> None:
                 f"dtype={result.audio.dtype} (first audio {first_ms:.0f} ms)"
             )
 
+        versions = {
+            pkg: package_version(pkg) for pkg in [*G2P_PACKAGES, "mlx", "mlx-audio", "numpy"]
+        }
         report = {
             "model": MODEL_ID,
             "voice": VOICE,
@@ -172,14 +182,6 @@ def main() -> None:
             )
         )
         result_line(report)
-
-
-def _installed(package: str) -> bool:
-    try:
-        importlib.metadata.version(package)
-    except importlib.metadata.PackageNotFoundError:
-        return False
-    return True
 
 
 if __name__ == "__main__":
