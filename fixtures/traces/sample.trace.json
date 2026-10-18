@@ -1,0 +1,146 @@
+{
+  "schema_version": "trace.v1",
+  "session_id": "sample-booking-0001",
+  "engines": {
+    "asr": "parakeet-tdt-0.6b-v3",
+    "llm": "qwen3-4b-instruct-2507-4bit",
+    "tts": "kokoro-82m-bf16",
+    "vad": "silero-vad",
+    "eot": "smart-turn-v3.2"
+  },
+  "turns": [
+    {
+      "turn_id": 0,
+      "user_text": "Hi, I'd like to book an initial assessment next Tuesday afternoon.",
+      "agent_text_played": "Hi, you've reached the Harbourview Physio demo line. I'm an AI assistant. Happy to help you book — what time on Tuesday works for you?",
+      "interrupted": false,
+      "t": {
+        "speech_end": 3200000000,
+        "eot": 3460000000,
+        "asr_final": 3430000000,
+        "llm_first_token": 3740000000,
+        "tts_first_audio": 3860000000,
+        "first_frame_out": 3878000000
+      },
+      "tool_calls": []
+    },
+    {
+      "turn_id": 1,
+      "user_text": "Two o'clock would be perfect.",
+      "agent_text_played": "I can offer Tuesday at 2:00 pm with Dana at the Queen Street clinic for an initial assessment at $85.00. Shall I confirm that for you?",
+      "interrupted": false,
+      "t": {
+        "speech_end": 14900000000,
+        "eot": 15140000000,
+        "asr_final": 15111000000,
+        "llm_first_token": 15430000000,
+        "tts_first_audio": 15548000000,
+        "first_frame_out": 15566000000
+      },
+      "tool_calls": [
+        {
+          "call_id": "call_01HZZ8F2A1",
+          "name": "find_slots",
+          "args_json": "{\"after\": \"12:00\", \"day\": \"tuesday\", \"service\": \"initial_assessment\"}",
+          "ok": true,
+          "t_ms": 38
+        },
+        {
+          "call_id": "call_01HZZ8F2A2",
+          "name": "propose_booking",
+          "args_json": "{\"practitioner\": \"dana\", \"slot_id\": \"slot-tue-1400-dana\", \"service\": \"initial_assessment\"}",
+          "ok": true,
+          "t_ms": 52
+        }
+      ]
+    },
+    {
+      "turn_id": 2,
+      "user_text": "Yes, please book it.",
+      "agent_text_played": "You're all booked for Tuesday at 2:00 pm with Dana — a confirmation will arrive by text. Anything else I can help with?",
+      "interrupted": false,
+      "t": {
+        "speech_end": 24300000000,
+        "eot": 24520000000,
+        "asr_final": 24494000000,
+        "llm_first_token": 24800000000,
+        "tts_first_audio": 24912000000,
+        "first_frame_out": 24930000000
+      },
+      "tool_calls": [
+        {
+          "call_id": "call_01HZZ8F2B1",
+          "name": "confirm_booking",
+          "args_json": "{\"proposal_id\": \"prop-8f21c0\"}",
+          "ok": true,
+          "t_ms": 47
+        }
+      ]
+    },
+    {
+      "turn_id": 3,
+      "user_text": "Can you tell me about the physiotherapists there?",
+      "agent_text_played": "We have four practitioners at the Queen Street clinic: Dana works on sports injuries, Mina on post-surgical recovery, and —",
+      "interrupted": true,
+      "t": {
+        "speech_end": 32600000000,
+        "eot": 32840000000,
+        "asr_final": 32811000000,
+        "llm_first_token": 33130000000,
+        "tts_first_audio": 33250000000,
+        "first_frame_out": 33268000000,
+        "bargein_vad_start": 34900000000,
+        "playback_cleared": 34948000000,
+        "bargein_confirmed": 35420000000
+      },
+      "tool_calls": []
+    },
+    {
+      "turn_id": 4,
+      "user_text": "Wait — is parking included?",
+      "agent_text_played": "Yes, parking is free for patients in the Queen Street lot. Anything else?",
+      "interrupted": false,
+      "t": {
+        "speech_end": 36800000000,
+        "eot": 37020000000,
+        "asr_final": 36997000000,
+        "llm_first_token": 37310000000,
+        "tts_first_audio": 37428000000,
+        "first_frame_out": 37446000000
+      },
+      "tool_calls": [
+        {
+          "call_id": "call_01HZZ8F2C1",
+          "name": "clinic_faq",
+          "args_json": "{\"q\": \"parking\"}",
+          "ok": true,
+          "t_ms": 21
+        }
+      ]
+    },
+    {
+      "turn_id": 5,
+      "user_text": "Perfect — that's all I needed. Thanks!",
+      "agent_text_played": "Great, you're all set for Tuesday at 2:00 pm. Goodbye!",
+      "interrupted": false,
+      "t": {
+        "speech_end": 43600000000,
+        "eot": 43840000000,
+        "asr_final": 43813000000,
+        "llm_first_token": 44130000000,
+        "tts_first_audio": 44248000000,
+        "first_frame_out": 44266000000
+      },
+      "tool_calls": [
+        {
+          "call_id": "call_01HZZ8F2D1",
+          "name": "end_call",
+          "args_json": "{\"reason\": \"caller_done\"}",
+          "ok": true,
+          "t_ms": 18
+        }
+      ]
+    }
+  ],
+  "session_end_reason": "agent_end_call"
+}
