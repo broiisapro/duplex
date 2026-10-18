@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Duplex — trace explorer</title>
+  </head>
+  <body>
+    <main id="app">
+      <header class="app-header">
+        <h1>Duplex trace explorer</h1>
+        <p class="clinic-note">Harbourview Physio (fictional demo clinic)</p>
+      </header>
+
+      <p id="trace-status" class="status-line status-info" role="status">Loading…</p>
+
+      <section id="timeline" class="timeline" aria-label="Session timeline"></section>
+    </main>
+    <script type="module" src="/src/trace.ts"></script>
+  </body>
+</html>

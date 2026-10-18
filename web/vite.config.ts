@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 import { defineConfig } from "vite";
 
 import { resolveWebPort } from "./src/ports.ts";
@@ -16,5 +18,15 @@ export default defineConfig({
     host: "127.0.0.1",
     port: webPort,
     strictPort: true,
+  },
+  build: {
+    // Two entries: the session UI (index.html) and the standalone trace
+    // explorer (trace.html), which runs with no backend.
+    rolldownOptions: {
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        trace: fileURLToPath(new URL("./trace.html", import.meta.url)),
+      },
+    },
   },
 });

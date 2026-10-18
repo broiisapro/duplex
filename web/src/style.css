@@ -260,3 +260,118 @@ button#connect:disabled {
 .hud-row.interrupted .hud-total {
   fill: #ffc9b3;
 }
+
+.timeline {
+  margin-top: 0.5rem;
+  border: 1px solid #223056;
+  border-radius: 0.6rem;
+  padding: 0.5rem;
+  background: #0e1428;
+}
+
+.timeline-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.4rem;
+}
+
+.timeline-controls button {
+  width: 2rem;
+  height: 1.6rem;
+  border-radius: 0.35rem;
+  border: 1px solid #31406b;
+  background: #131a33;
+  color: #e7ecf5;
+  cursor: pointer;
+}
+
+.timeline-controls input[type="range"] {
+  flex: 1;
+  accent-color: #4c7dff;
+}
+
+.timeline-canvas {
+  touch-action: none;
+  cursor: grab;
+}
+
+.timeline-canvas:active {
+  cursor: grabbing;
+}
+
+.timeline-svg {
+  width: 100%;
+  height: auto;
+  font-size: 11px;
+}
+
+.timeline-axis line {
+  stroke: #2a3454;
+  stroke-width: 1;
+}
+
+.timeline-axis text,
+.timeline-label,
+.timeline-total {
+  fill: #9fb0cc;
+}
+
+.timeline-total {
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline-track {
+  stroke: #31406b;
+  stroke-width: 1;
+}
+
+.timeline-mark {
+  fill: #4c7dff;
+}
+
+.timeline-mark.mark-speech_end {
+  fill: #3f8f5f;
+}
+
+.timeline-mark.mark-eot {
+  fill: #8a7fd4;
+}
+
+.timeline-mark.mark-asr_final {
+  fill: #5b8dd9;
+}
+
+.timeline-mark.mark-llm_first_token {
+  fill: #d9a441;
+}
+
+.timeline-mark.mark-tts_first_audio {
+  fill: #c96a9b;
+}
+
+.timeline-mark.mark-first_frame_out {
+  fill: #4fbfa8;
+}
+
+.timeline-extra {
+  fill: #6d6f85;
+}
+
+.timeline-tool {
+  fill: #4fbfa8;
+  opacity: 0.7;
+}
+
+.timeline-tool.failed {
+  fill: #b4552f;
+}
+
+.timeline-row.interrupted .timeline-track {
+  stroke: #b4552f;
+}
+
+.timeline-played {
+  fill: #ffc9b3;
+  font-style: italic;
+}
