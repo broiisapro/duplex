@@ -1,0 +1,100 @@
+# Architecture
+
+## System overview
+
+```
+ Browser (Vite TS + livekit-client)            duplex-eval Caller (livekit Python SDK)
+        │  Opus/WebRTC  ▲ data channel "duplex.events"        │
+        ▼               │                                      ▼
+ ┌──────────────── LiveKit server v1.13.10 (Docker, linux/arm64, dev keys) ────────────────┐
+ └──────────────────────────────────────────────────────────────────────────────────────────┘
+        │ 16 kHz mono 20 ms frames                ▲ 24 kHz mono 20 ms frames
+        ▼                                         │
+ ┌───────────── duplex agent process (native macOS, asyncio, one TaskGroup per session) ────┐
+ │ LiveKitTransport ─► AgentSession ─► VAD (Silero ONNX) ─► Endpointer (+Smart Turn ONNX)   │
+ │                         │            └► ASRStream (Parakeet, ModelHost thread)           │
+ │                         ├► TurnStateMachine: LISTENING→THINKING→SPEAKING⇄PAUSED→INTERRUPTED│
+ │                         ├► LLMProvider.stream (MLX Qwen3-4B, ModelHost thread) ─► ToolPolicy ─► ClinicClient ─► clinic FastAPI :8100
+ │                         ├► SentenceChunker ─► TTSEngine (Kokoro, ModelHost thread) ─► Playback pacer (≤200 ms lookahead) ─► Transport.play
+ │                         └► TurnTrace ─► OTel spans (Jaeger v2.22) + runs/<id>/trace.v1.json + turn.metrics event
+ │ FastAPI :8080  POST /api/session (token via livekit-api), GET /api/health; SessionManager (cap 8 → 429)
+ └──────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+## Data flow
+
+1. The caller's browser (or the eval `Caller`) publishes Opus audio to LiveKit.
+2. `LiveKitTransport` subscribes and yields 16 kHz mono 20 ms `AudioFrame`s on `incoming_audio()`.
+3. `AgentSession` fans each frame out to `VAD` and, while a user turn is open, to the `ASRStream`; ASR partials go to the client as `transcript.partial` events.
+4. On `SpeechEnd`, the `Endpointer` waits 200 ms, asks `TurnDetector` (Smart Turn) for P(complete) on the turn's audio, and either commits the turn or keeps waiting, up to a 1,500 ms cap.
+5. A committed turn finalizes the ASR; the transcript goes into `History`, and `LLMProvider.stream()` starts.
+6. `TextDelta`s flow into `SentenceChunker`; each chunk goes to `TTSEngine.synthesize()`. The 24 kHz frames go through `Playback`, a real-time pacer with ≤ 200 ms lookahead that tags every frame with `turn_id` and counts played samples per chunk, then to `Transport.play()`.
+7. `ToolCallEvent`s go to `ToolPolicy` and then `ClinicClient`; results are appended to history and the LLM continues.
+8. If the caller speaks while the agent speaks, the `TurnStateMachine` goes `SPEAKING` → `PAUSED` (`Playback.pause()`, `Transport.clear_playback()`), then either `INTERRUPTED` (cancel the LLM/TTS tasks, truncate history) or back to `SPEAKING` (resume).
+9. `TurnTrace` records stage timestamps, emits OTel spans, sends `turn.metrics` over the data channel (topic `duplex.events`), and writes `runs/<session>/trace.v1.json`.
+
+## Frozen interfaces
+
+Source of truth: `src/duplex/core/protocols.py` (methods and semantics), `src/duplex/core/types.py` (value types), `src/duplex/core/events.py` (data-channel events). Frozen after the foundation wave; changes need an orchestrator-approved contract PR.
+
+| Protocol | Methods | Frozen semantics |
+|---|---|---|
+| `Transport` | `start`, `incoming_audio`, `play`, `clear_playback`, `playback_stats`, `send_event`, `client_events`, `close` | Inbound 16 kHz/320-sample frames, tagged `turn_id=None`; inbound queue bounded at 50 frames (drop oldest). `play()` takes 24 kHz/480-sample frames and awaits while lookahead > 200 ms; frames older than the current playback epoch are dropped and counted; `turn_id=None` frames always pass. `clear_playback()` is synchronous and idempotent, drops everything unplayed including SDK-queued frames, never recalls played audio; counts live in `playback_stats()`. |
+| `VADEngine` | `process`, `reset` | `process()` is synchronous, consumes one 16 kHz frame, may return zero, one or more events. `SpeechStart`/`SpeechEnd` `t_mono_ns` is the capture time of the first/last frame of the segment, never the detection time. |
+| `TurnDetector` | `p_complete` | Async; input ≤ 8 s of 16 kHz mono `int16` or `float32` in [-1, 1]; returns P(complete) in [0, 1]. Thresholds and caps belong to the endpointer. |
+| `StreamingASR` | `open` | Returns one `ASRStream` per session. |
+| `ASRStream` | `push`, `events`, `finalize`, `aclose` | Exactly one `final` per turn; `finalize()` returns it and resets, so later partials belong to the next turn; a final's `t_mono_ns` is the capture time of the last pushed frame; `aclose()` is idempotent. |
+| `LLMProvider` | `stream` | Async generator of `TextDelta | ToolCallEvent | Done`; always ends with exactly one `Done` unless cancelled; honours `cancel` within one token; tool `args_json` is always JSON-parseable. |
+| `TTSEngine` | `voices`, `synthesize` | `sample_rate` is 24000; voices are preset ids from `config/voices.allowlist` (no reference audio anywhere); frames are exactly 480 samples (last zero-padded) and carry the turn id; `cancel` is checked between frames. |
+| `ToolBackend` | `call` | Returns a JSON-serialisable dict; domain failures raise `ToolError(code, message)`. |
+| `ModelHost` | `submit`, `stats` | One OS thread per model; never two concurrent calls into one model; priority ASR > LLM > TTS; cancelled requests not yet started are dropped; cooperative cancellation between tokens/chunks. |
+
+Value types (`duplex.core.types`): `AudioFrame` (int16 mono; 8/16/24/48 kHz allowed; `duration_ms = 1000 * len(pcm) / sample_rate`), `Message`, `ToolCall`, `ToolSpec`, `SpeechStart`/`SpeechEnd`, `ASREvent`, `TextDelta`/`ToolCallEvent`/`Done`, `ToolError`, `Priority`, `PlaybackStats`.
+
+Data-channel events (`schemas/events.v1.json`): every event is `{"v": 1, "type", "session_id", "seq", ...}`.
+Server → client: `session.ready`, `agent.state`, `transcript.partial`, `transcript.final`, `agent.text`, `tool.call`, `tool.result`, `turn.metrics`, `guardrail`, `session.end`.
+Client → server: `consent.update`, `client.hello`.
+
+HTTP API: `POST /api/session {voice?} → {session_id, room, token, livekit_url}` (429 `{error:"capacity"}` above 8 local sessions); `GET /api/health → {ok, models, sessions}`.
+
+## Decisions
+
+| # | Decision | Chosen | Alternatives considered |
+|---|---|---|---|
+| AD1 | Pipeline runtime | Own thin asyncio pipeline on the LiveKit transport | LiveKit Agents 1.8.x; Pipecat |
+| AD2 | SFU placement | LiveKit server in Docker by default; native `brew install livekit` as an equally supported fallback | Native only; LiveKit Cloud for development |
+| AD3 | Model execution | `ModelHost`: one OS thread per model with an asyncio-facing priority queue (ASR > LLM > TTS) and cooperative cancel | `asyncio.to_thread` per call; separate model-server process over a Unix socket |
+| AD4 | Barge-in | Pause-then-decide: pause ≤ 50 ms, decide within 400 ms, resume or cancel | Cancel immediately on VAD start; ignore speech while speaking |
+| AD5 | Endpointing | VAD silence (200 ms), then Smart Turn v3.2 P(complete) ≥ 0.5, hard cap 1,500 ms | Silence-only timeout; transcript-based LLM end-of-turn classifier |
+| AD6 | Outbound audio | Own real-time `Playback` pacer, ≤ 200 ms lookahead, `turn_id`-tagged frames | Push all TTS frames into the SDK queue; per-frame await on `capture_frame` only |
+| AD7 | TTS chunking | Clause-first (first clause ≥ 4 words or 12 words), then sentence boundaries | Sentence-only chunking; word/token-streaming TTS |
+| AD8 | Metrics clocks | Caller monotonic clock for voice-to-voice and barge-in; server monotonic clock for stage durations; ground-truth utterance end | Server-side timestamps; wall-clock joins |
+| AD9 | Shared schemas | pydantic v2 models → JSON Schema in `schemas/` → generated TypeScript in `web/src/gen/` | Hand-written TypeScript mirrors; protobuf |
+| AD10 | Eval caller | Headless LiveKit Python SDK participant plus an in-process loopback caller | Playwright browser caller; direct audio injection into the agent |
+| AD11 | LLM default | Local MLX `Qwen3-4B-Instruct-2507-4bit`; remote OpenAI-compatible provider behind the terms gate | Remote provider by default; 8B local model |
+| AD12 | CI | Self-hosted macOS ARM64 runners while private; fakes in required jobs with real Silero + Smart Turn; real MLX only in serialized `models-smoke` | GitHub-hosted macOS runners; Linux hosted runners immediately |
+| AD13 | Session state | In memory per session; traces to gitignored `runs/` | Database-backed sessions; persistent transcripts |
+| AD14 | Concurrency honesty | One shared model set; admission control at 8 sessions (429); per-stage queue wait reported | Extrapolated results; hiding the 8-session row |
+
+## Ports
+
+| Service | Default | With `DUPLEX_PORT_BASE=B` | Notes |
+|---|---|---|---|
+| LiveKit signal (TCP) | 7880 | B+880 | WebSocket signalling |
+| LiveKit ICE (TCP) | 7881 | B+881 | fallback when UDP is blocked |
+| LiveKit ICE (UDP) | 7882 | B+882 | single-port UDP mux |
+| Agent HTTP API | 8080 | B+80 | `POST /api/session`, `GET /api/health` |
+| Clinic API | 8100 | B+100 | mock clinic backend |
+| Web dev server | 5173 | B+173 | Vite |
+| Jaeger OTLP (gRPC) | 4317 | B+317 | span export |
+| Jaeger UI | 16686 | B+686 | trace viewer |
+
+- Base unset or empty → the default column; any other base shifts every port.
+- Maximum base 64653, so the highest derived port (B+882) stays below 65536.
+- Docker Compose project name: `duplex-default` (no base) or `duplex-B`.
+- Parallel worktrees use spaced bases (10000, 11000, 12000, ...), so the full offset range never collides.
+- CI bases: runners named `duplex-mac-<N>` use `20000 + N * 1000`; other runners use `30000 + (GITHUB_RUN_ID % 30) * 1000`.
+
+## Design notes
+
+_To be written by the maintainer._
