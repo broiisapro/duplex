@@ -133,7 +133,7 @@ def _abbrev_kind(token: str) -> str:
     """
     if not token:
         return "none"
-    norm = token.lower()
+    norm = token.lower().rstrip(".")
     if norm in _ALWAYS_ABBREVIATIONS:
         return "always"
     if norm in _ABBREVIATIONS_BEFORE_NUMBER:
@@ -333,7 +333,7 @@ class SentenceChunker:
         if buf[pos] == "—":
             if nxt.isspace():
                 return True
-            return not (buf[pos - 1].isdigit() and nxt.isdigit())
+            return not (pos > 0 and buf[pos - 1].isdigit() and nxt.isdigit())
         # A comma, semicolon or colon inside a number ("$1,200", "3:30") is not
         # followed by whitespace, so whitespace is the safety condition.
         return bool(nxt.isspace())

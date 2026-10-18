@@ -66,6 +66,24 @@ CASES: list[tuple[str, str, list[str]]] = [
             "and then we stop.",
         ],
     ),
+    (
+        "cap_extends_over_abbreviation",
+        "one two three four five six seven eight nine ten eleven Dr. Smith is here. See you.",
+        [
+            "one two three four five six seven eight nine ten eleven Dr. Smith",
+            "is here.",
+            "See you.",
+        ],
+    ),
+    (
+        "cap_extends_over_month_date",
+        "one two three four five six seven eight nine ten eleven Oct. 21 works. See you.",
+        [
+            "one two three four five six seven eight nine ten eleven Oct. 21",
+            "works.",
+            "See you.",
+        ],
+    ),
     # --- abbreviations --------------------------------------------------------
     ("dr_abbreviation", "I saw Dr. Smith today.", ["I saw Dr. Smith today."]),
     (
