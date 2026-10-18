@@ -149,6 +149,9 @@ class ModelHost[T]:
         )
         self._sequence = itertools.count()
         self._start_lock = threading.Lock()
+        #: Serializes enqueueing against close(), so no request can slip in
+        #: after the worker's stop sentinel.
+        self._enqueue_lock = threading.Lock()
         self._started = False
         self._closed = False
         self._thread: threading.Thread | None = None
@@ -196,14 +199,15 @@ class ModelHost[T]:
         A request already running is waited for up to a few seconds; requests
         still queued fail with :class:`HostClosedError`.
         """
-        if self._closed:
-            return
-        self._closed = True
-        if self._started:
-            self._queue.put((0, next(self._sequence), _STOP))
-            thread = self._thread
-            if thread is not None:
-                await asyncio.to_thread(thread.join, _CLOSE_JOIN_TIMEOUT_S)
+        with self._enqueue_lock:
+            if self._closed:
+                return
+            self._closed = True
+            if self._started:
+                self._queue.put((0, next(self._sequence), _STOP))
+        thread = self._thread
+        if thread is not None:
+            await asyncio.to_thread(thread.join, _CLOSE_JOIN_TIMEOUT_S)
         self._drain_pending(HostClosedError(f"model host {self.name!r} closed"))
 
     async def __aenter__(self) -> Self:
@@ -252,7 +256,11 @@ class ModelHost[T]:
             enqueued_ns=time.monotonic_ns(),
             cancelled=threading.Event(),
         )
-        self._queue.put((-int(priority), next(self._sequence), request))
+        with self._enqueue_lock:
+            if self._closed:
+                msg = f"model host {self.name!r} is closed"
+                raise HostClosedError(msg)
+            self._queue.put((-int(priority), next(self._sequence), request))
         try:
             return await future
         except asyncio.CancelledError:
