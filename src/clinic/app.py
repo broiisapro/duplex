@@ -34,13 +34,20 @@ from clinic.models import (
     CLINIC_NAME,
     CLINIC_TZ,
     AdminResetRequest,
+    Booking,
+    BookingConfirmed,
+    CancellationConfirmed,
     ClinicState,
+    ConfirmRequest,
     ErrorDetail,
     ErrorResponse,
     FAQMatch,
     FAQResponse,
     HealthResponse,
     Practitioner,
+    Proposal,
+    ProposalResponse,
+    ProposeBookingRequest,
     Service,
     Slot,
 )
@@ -203,6 +210,76 @@ def _register_read_routes(app: FastAPI, store: ClinicStore) -> None:
         return FAQResponse(query=query, answer=answer, matches=matches)
 
 
+def _proposal_response(proposal: Proposal) -> ProposalResponse:
+    return ProposalResponse(
+        proposal_id=proposal.proposal_id,
+        summary=proposal.summary,
+        expires_at=proposal.expires_at,
+    )
+
+
+def _register_booking_routes(app: FastAPI, store: ClinicStore) -> None:
+    @app.post(
+        "/bookings/propose",
+        response_model=ProposalResponse,
+        tags=["bookings"],
+        summary="Propose a booking",
+    )
+    async def propose_booking(payload: ProposeBookingRequest) -> ProposalResponse:
+        """Create an expiring read-back for a free slot; the agent speaks ``summary``."""
+        proposal = store.propose_booking(
+            service_id=payload.service,
+            slot_id=payload.slot_id,
+            caller_name=payload.caller_name,
+            phone=payload.phone,
+        )
+        return _proposal_response(proposal)
+
+    @app.post(
+        "/bookings/confirm",
+        response_model=BookingConfirmed,
+        tags=["bookings"],
+        summary="Confirm a booking",
+    )
+    async def confirm_booking(payload: ConfirmRequest) -> BookingConfirmed:
+        """Confirm the proposal; repeating the same confirm returns the same booking."""
+        booking = store.confirm_booking(payload.proposal_id)
+        return BookingConfirmed(booking_id=booking.booking_id)
+
+    @app.get(
+        "/bookings/{booking_id}",
+        response_model=Booking,
+        tags=["bookings"],
+        summary="Look up a booking",
+    )
+    async def get_booking(booking_id: str) -> Booking:
+        """A booking by id (booked or cancelled), with its slot, service and practitioner."""
+        return store.get_booking(booking_id)
+
+    @app.post(
+        "/bookings/{booking_id}/cancel/propose",
+        response_model=ProposalResponse,
+        tags=["bookings"],
+        summary="Propose a cancellation",
+    )
+    async def propose_cancellation(booking_id: str) -> ProposalResponse:
+        """Create an expiring read-back for cancelling a booked appointment."""
+        return _proposal_response(store.propose_cancellation(booking_id))
+
+    @app.post(
+        "/bookings/{booking_id}/cancel/confirm",
+        response_model=CancellationConfirmed,
+        tags=["bookings"],
+        summary="Confirm a cancellation",
+    )
+    async def confirm_cancellation(
+        booking_id: str, payload: ConfirmRequest
+    ) -> CancellationConfirmed:
+        """Cancel the booking; repeating the same confirm changes nothing further."""
+        booking = store.confirm_cancellation(booking_id, payload.proposal_id)
+        return CancellationConfirmed(booking_id=booking.booking_id)
+
+
 def _register_admin_routes(app: FastAPI, store: ClinicStore) -> None:
     @app.post(
         "/admin/reset",
@@ -249,6 +326,12 @@ def create_app(
             {"name": "meta", "description": "Liveness and configuration."},
             {"name": "clinic", "description": "Services and practitioners (invented)."},
             {"name": "scheduling", "description": "Free slot lookup."},
+            {
+                "name": "bookings",
+                "description": (
+                    "Booking and cancellation: propose a change, speak the read-back, confirm."
+                ),
+            },
             {"name": "faq", "description": "Informational questions about the fictional clinic."},
             {
                 "name": "admin",
@@ -259,6 +342,7 @@ def create_app(
     app.state.store = store
     _register_error_handlers(app)
     _register_read_routes(app, store)
+    _register_booking_routes(app, store)
     admin_on = admin_enabled() if admin is None else admin
     if admin_on:
         _register_admin_routes(app, store)
