@@ -83,7 +83,7 @@ ignore_missing_imports = true
 minversion = "9.0"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "--strict-markers --import-mode=importlib"
+addopts = "--strict-markers --import-mode=importlib -p duplex.testing.gpu_lock_plugin"
 testpaths = ["tests"]
 markers = [
     "mlx: requires Apple Silicon and real MLX models (never run in CI unit jobs)",
