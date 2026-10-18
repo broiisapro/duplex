@@ -1,11 +1,14 @@
 """Command-line entry point for the clinic backend.
 
 ``clinic serve`` starts the FastAPI app with uvicorn on the port scheme's
-clinic port (8100, or ``DUPLEX_PORT_BASE + 100``). Harbourview Physio is a
-fictional demo clinic.
+clinic port (8100, or ``DUPLEX_PORT_BASE + 100``). ``clinic openapi`` writes
+the committed OpenAPI document. Harbourview Physio is a fictional demo clinic.
 """
 
 from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated
 
 import typer
 
@@ -48,6 +51,20 @@ def serve(
     from clinic.server import run
 
     run(seed=seed, host=host, port=port)
+
+
+@app.command()
+def openapi(
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="Output path; defaults to <repo>/schemas/clinic.openapi.json."),
+    ] = None,
+) -> None:
+    """Write the committed OpenAPI document for the clinic API."""
+    from clinic.openapi import write_document
+
+    path = write_document(out)
+    typer.echo(f"clinic: wrote {path}")
 
 
 def main() -> None:
