@@ -1,0 +1,1317 @@
+{
+  "components": {
+    "schemas": {
+      "AdminResetRequest": {
+        "additionalProperties": false,
+        "description": "``POST /admin/reset``: both fields optional; omitted means keep the current value.",
+        "properties": {
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "today": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Today"
+          }
+        },
+        "title": "AdminResetRequest",
+        "type": "object"
+      },
+      "Booking": {
+        "description": "A confirmed appointment (or a cancelled one, kept for lookups).",
+        "properties": {
+          "booking_id": {
+            "title": "Booking Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "practitioner": {
+            "$ref": "#/components/schemas/Practitioner"
+          },
+          "service": {
+            "$ref": "#/components/schemas/Service"
+          },
+          "slot": {
+            "$ref": "#/components/schemas/Slot"
+          },
+          "status": {
+            "enum": [
+              "booked",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "booking_id",
+          "slot",
+          "service",
+          "practitioner",
+          "status",
+          "created_at"
+        ],
+        "title": "Booking",
+        "type": "object"
+      },
+      "BookingConfirmed": {
+        "description": "``POST /bookings/confirm`` response.",
+        "examples": [
+          {
+            "booking_id": "bk_9d2f0e7a1c33"
+          }
+        ],
+        "properties": {
+          "booking_id": {
+            "title": "Booking Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "booking_id"
+        ],
+        "title": "BookingConfirmed",
+        "type": "object"
+      },
+      "CancellationConfirmed": {
+        "description": "``POST /bookings/{booking_id}/cancel/confirm`` response.",
+        "examples": [
+          {
+            "booking_id": "bk_9d2f0e7a1c33",
+            "status": "cancelled"
+          }
+        ],
+        "properties": {
+          "booking_id": {
+            "title": "Booking Id",
+            "type": "string"
+          },
+          "status": {
+            "const": "cancelled",
+            "default": "cancelled",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "booking_id"
+        ],
+        "title": "CancellationConfirmed",
+        "type": "object"
+      },
+      "ClinicState": {
+        "description": "The full admin-visible state of the in-memory store.",
+        "properties": {
+          "bookings": {
+            "items": {
+              "$ref": "#/components/schemas/Booking"
+            },
+            "title": "Bookings",
+            "type": "array"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/ClinicStateCounts"
+          },
+          "practitioners": {
+            "items": {
+              "$ref": "#/components/schemas/Practitioner"
+            },
+            "title": "Practitioners",
+            "type": "array"
+          },
+          "seed": {
+            "title": "Seed",
+            "type": "integer"
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/Service"
+            },
+            "title": "Services",
+            "type": "array"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/SlotAvailability"
+            },
+            "title": "Slots",
+            "type": "array"
+          },
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seed",
+          "today",
+          "services",
+          "practitioners",
+          "slots",
+          "bookings",
+          "counts"
+        ],
+        "title": "ClinicState",
+        "type": "object"
+      },
+      "ClinicStateCounts": {
+        "description": "Summary counters of a clinic snapshot.",
+        "properties": {
+          "active_bookings": {
+            "title": "Active Bookings",
+            "type": "integer"
+          },
+          "bookings": {
+            "title": "Bookings",
+            "type": "integer"
+          },
+          "free_slots": {
+            "title": "Free Slots",
+            "type": "integer"
+          },
+          "practitioners": {
+            "title": "Practitioners",
+            "type": "integer"
+          },
+          "services": {
+            "title": "Services",
+            "type": "integer"
+          },
+          "slots": {
+            "title": "Slots",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "services",
+          "practitioners",
+          "slots",
+          "free_slots",
+          "bookings",
+          "active_bookings"
+        ],
+        "title": "ClinicStateCounts",
+        "type": "object"
+      },
+      "ConfirmRequest": {
+        "additionalProperties": false,
+        "description": "``POST /bookings/confirm`` and cancellation confirms.",
+        "examples": [
+          {
+            "proposal_id": "prop_3f9c1a2b4d5e"
+          }
+        ],
+        "properties": {
+          "proposal_id": {
+            "title": "Proposal Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "proposal_id"
+        ],
+        "title": "ConfirmRequest",
+        "type": "object"
+      },
+      "ErrorDetail": {
+        "description": "The ``error`` object of every clinic API error.",
+        "properties": {
+          "code": {
+            "description": "Stable machine-readable error code.",
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "description": "Human-readable description.",
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ErrorDetail",
+        "type": "object"
+      },
+      "ErrorResponse": {
+        "description": "The single error shape of the clinic API: ``{error: {code, message}}``.",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "ErrorResponse",
+        "type": "object"
+      },
+      "FAQMatch": {
+        "description": "One FAQ entry that matched a query.",
+        "properties": {
+          "answer": {
+            "title": "Answer",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "score": {
+            "description": "Match score; higher is better, only for ranking.",
+            "title": "Score",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "question",
+          "answer",
+          "score"
+        ],
+        "title": "FAQMatch",
+        "type": "object"
+      },
+      "FAQResponse": {
+        "description": "``GET /faq``.",
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The best matching answer, or null when nothing matched.",
+            "title": "Answer"
+          },
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/FAQMatch"
+            },
+            "title": "Matches",
+            "type": "array"
+          },
+          "query": {
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "FAQResponse",
+        "type": "object"
+      },
+      "HealthResponse": {
+        "description": "``GET /health``.",
+        "properties": {
+          "name": {
+            "default": "Harbourview Physio (fictional demo clinic)",
+            "title": "Name",
+            "type": "string"
+          },
+          "seed": {
+            "title": "Seed",
+            "type": "integer"
+          },
+          "status": {
+            "const": "ok",
+            "default": "ok",
+            "title": "Status",
+            "type": "string"
+          },
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "seed",
+          "today"
+        ],
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "Practitioner": {
+        "description": "A clinician working at the fictional clinic (invented person).",
+        "properties": {
+          "id": {
+            "description": "Stable slug, e.g. 'dana_whitfield'.",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "description": "Invented display name, e.g. 'Dana Whitfield'.",
+            "title": "Name",
+            "type": "string"
+          },
+          "service_ids": {
+            "description": "Ids of the services this practitioner offers, in a fixed order.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "title": {
+            "description": "Role, e.g. 'Physiotherapist'.",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "title",
+          "service_ids"
+        ],
+        "title": "Practitioner",
+        "type": "object"
+      },
+      "ProposalResponse": {
+        "description": "The propose endpoints' response: the read-back the agent must speak.",
+        "examples": [
+          {
+            "expires_at": "2026-10-19T08:35:00-04:00",
+            "proposal_id": "prop_3f9c1a2b4d5e",
+            "summary": "an Initial Assessment with Dana Whitfield on Tuesday, October 20 at 2:00 PM"
+          }
+        ],
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "proposal_id": {
+            "title": "Proposal Id",
+            "type": "string"
+          },
+          "summary": {
+            "description": "Speak this text before confirming.",
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "proposal_id",
+          "summary",
+          "expires_at"
+        ],
+        "title": "ProposalResponse",
+        "type": "object"
+      },
+      "ProposeBookingRequest": {
+        "additionalProperties": false,
+        "description": "``POST /bookings/propose``.",
+        "examples": [
+          {
+            "caller_name": "Alex Morgan",
+            "phone": "+1 555 010 0134",
+            "service": "initial_assessment",
+            "slot_id": "slot_dana_whitfield_20261020_1400"
+          }
+        ],
+        "properties": {
+          "caller_name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caller Name"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stored, never logged.",
+            "title": "Phone"
+          },
+          "service": {
+            "description": "Service id, e.g. 'initial_assessment'.",
+            "title": "Service",
+            "type": "string"
+          },
+          "slot_id": {
+            "description": "Free slot id returned by GET /slots.",
+            "title": "Slot Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "slot_id"
+        ],
+        "title": "ProposeBookingRequest",
+        "type": "object"
+      },
+      "Service": {
+        "description": "A bookable service offered by the fictional clinic, priced in CAD.",
+        "properties": {
+          "description": {
+            "description": "One-sentence description for the caller.",
+            "title": "Description",
+            "type": "string"
+          },
+          "duration_min": {
+            "description": "Appointment length in minutes.",
+            "minimum": 15.0,
+            "title": "Duration Min",
+            "type": "integer"
+          },
+          "id": {
+            "description": "Stable slug, e.g. 'initial_assessment'.",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display name shown to the caller.",
+            "title": "Name",
+            "type": "string"
+          },
+          "price_cents": {
+            "description": "Price in Canadian cents, tax excluded.",
+            "minimum": 0.0,
+            "title": "Price Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "duration_min",
+          "price_cents",
+          "description"
+        ],
+        "title": "Service",
+        "type": "object"
+      },
+      "Slot": {
+        "description": "One bookable interval of one practitioner's time.\n\nA slot is dedicated to exactly one service (``service_ids`` has a single\nentry) and slots of one practitioner never overlap, so booking any free\nslot can never double-book that practitioner.",
+        "properties": {
+          "end": {
+            "description": "Timezone-aware end in America/Toronto.",
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable id built from practitioner, date and start time.",
+            "title": "Id",
+            "type": "string"
+          },
+          "practitioner_id": {
+            "title": "Practitioner Id",
+            "type": "string"
+          },
+          "service_ids": {
+            "description": "The service this slot is for (exactly one).",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "start": {
+            "description": "Timezone-aware start in America/Toronto.",
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "practitioner_id",
+          "service_ids",
+          "start",
+          "end"
+        ],
+        "title": "Slot",
+        "type": "object"
+      },
+      "SlotAvailability": {
+        "description": "A slot plus its current availability, as exposed by the admin state.",
+        "properties": {
+          "end": {
+            "description": "Timezone-aware end in America/Toronto.",
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable id built from practitioner, date and start time.",
+            "title": "Id",
+            "type": "string"
+          },
+          "practitioner_id": {
+            "title": "Practitioner Id",
+            "type": "string"
+          },
+          "service_ids": {
+            "description": "The service this slot is for (exactly one).",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "start": {
+            "description": "Timezone-aware start in America/Toronto.",
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "free",
+              "booked"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "practitioner_id",
+          "service_ids",
+          "start",
+          "end",
+          "status"
+        ],
+        "title": "SlotAvailability",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Harbourview Physio is a **fictional demo clinic**. Every service, practitioner, slot and booking is invented for the Duplex demo, built deterministically from `(seed, today)` and kept in memory only. Admin endpoints exist only when `CLINIC_ADMIN=1`.",
+    "title": "Harbourview Physio (fictional demo clinic) API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/admin/reset": {
+      "post": {
+        "description": "Test-only administration. This endpoint exists only when the app runs with `CLINIC_ADMIN=1` (or is built with `create_app(admin=True)`); otherwise the route is not mounted and the request returns 404.",
+        "operationId": "admin_reset_admin_reset_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AdminResetRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "invalid seed or today"
+          }
+        },
+        "summary": "Admin Reset",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/state": {
+      "get": {
+        "description": "Test-only administration. This endpoint exists only when the app runs with `CLINIC_ADMIN=1` (or is built with `create_app(admin=True)`); otherwise the route is not mounted and the request returns 404.",
+        "operationId": "admin_state_admin_state_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Admin State",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/bookings/confirm": {
+      "post": {
+        "description": "Confirm the proposal; repeating the same confirm returns the same booking.",
+        "operationId": "confirm_booking_bookings_confirm_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingConfirmed"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unknown proposal id"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "wrong proposal kind or slot already taken"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "the proposal expired"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "invalid request"
+          }
+        },
+        "summary": "Confirm a booking",
+        "tags": [
+          "bookings"
+        ]
+      }
+    },
+    "/bookings/propose": {
+      "post": {
+        "description": "Create an expiring read-back for a free slot; the agent speaks ``summary``.",
+        "operationId": "propose_booking_bookings_propose_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposeBookingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unknown service or slot id"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "the slot is already booked"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "invalid request or service/slot mismatch"
+          }
+        },
+        "summary": "Propose a booking",
+        "tags": [
+          "bookings"
+        ]
+      }
+    },
+    "/bookings/{booking_id}": {
+      "get": {
+        "description": "A booking by id (booked or cancelled), with its slot, service and practitioner.",
+        "operationId": "get_booking_bookings__booking_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "booking_id",
+            "required": true,
+            "schema": {
+              "title": "Booking Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Booking"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unknown booking id"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "invalid booking id"
+          }
+        },
+        "summary": "Look up a booking",
+        "tags": [
+          "bookings"
+        ]
+      }
+    },
+    "/bookings/{booking_id}/cancel/confirm": {
+      "post": {
+        "description": "Cancel the booking; repeating the same confirm changes nothing further.",
+        "operationId": "confirm_cancellation_bookings__booking_id__cancel_confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "booking_id",
+            "required": true,
+            "schema": {
+              "title": "Booking Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancellationConfirmed"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unknown booking or proposal id"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "wrong proposal kind, booking mismatch or already cancelled"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "the proposal expired"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "invalid request"
+          }
+        },
+        "summary": "Confirm a cancellation",
+        "tags": [
+          "bookings"
+        ]
+      }
+    },
+    "/bookings/{booking_id}/cancel/propose": {
+      "post": {
+        "description": "Create an expiring read-back for cancelling a booked appointment.",
+        "operationId": "propose_cancellation_bookings__booking_id__cancel_propose_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "booking_id",
+            "required": true,
+            "schema": {
+              "title": "Booking Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unknown booking id"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "the booking is already cancelled"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "invalid booking id"
+          }
+        },
+        "summary": "Propose a cancellation",
+        "tags": [
+          "bookings"
+        ]
+      }
+    },
+    "/faq": {
+      "get": {
+        "description": "Keyword/fuzzy match over the clinic's FAQ; the best answer first.",
+        "operationId": "faq_faq_get",
+        "parameters": [
+          {
+            "description": "The caller's question.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The caller's question.",
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FAQResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "invalid request"
+          }
+        },
+        "summary": "Faq",
+        "tags": [
+          "faq"
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "description": "The app's liveness probe, including the loaded seed and window start.",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Liveness",
+        "tags": [
+          "meta"
+        ]
+      }
+    },
+    "/practitioners": {
+      "get": {
+        "description": "Every (invented) practitioner and the services they offer.",
+        "operationId": "list_practitioners_practitioners_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Practitioner"
+                  },
+                  "title": "Response List Practitioners Practitioners Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Practitioners",
+        "tags": [
+          "clinic"
+        ]
+      }
+    },
+    "/services": {
+      "get": {
+        "description": "Every service of the fictional clinic, in a stable order.",
+        "operationId": "list_services_services_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Service"
+                  },
+                  "title": "Response List Services Services Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Services",
+        "tags": [
+          "clinic"
+        ]
+      }
+    },
+    "/slots": {
+      "get": {
+        "description": "Free slots only, sorted by start time, at most 50 entries.",
+        "operationId": "list_slots_slots_get",
+        "parameters": [
+          {
+            "description": "Service id to filter by; unknown ids are 404.",
+            "in": "query",
+            "name": "service",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Service id to filter by; unknown ids are 404.",
+              "title": "Service"
+            }
+          },
+          {
+            "description": "ISO date or datetime; slots starting at or after.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "ISO date or datetime; slots starting at or after.",
+              "title": "From"
+            }
+          },
+          {
+            "description": "ISO date or datetime; slots starting at or before.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "ISO date or datetime; slots starting at or before.",
+              "title": "To"
+            }
+          },
+          {
+            "description": "Practitioner id to filter by; unknown ids are 404.",
+            "in": "query",
+            "name": "practitioner",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Practitioner id to filter by; unknown ids are 404.",
+              "title": "Practitioner"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Slot"
+                  },
+                  "title": "Response List Slots Slots Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unknown service or practitioner id"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unparseable date or datetime"
+          }
+        },
+        "summary": "List Slots",
+        "tags": [
+          "scheduling"
+        ]
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "Liveness and configuration.",
+      "name": "meta"
+    },
+    {
+      "description": "Services and practitioners (invented).",
+      "name": "clinic"
+    },
+    {
+      "description": "Free slot lookup.",
+      "name": "scheduling"
+    },
+    {
+      "description": "Booking and cancellation: propose a change, speak the read-back, confirm.",
+      "name": "bookings"
+    },
+    {
+      "description": "Informational questions about the fictional clinic.",
+      "name": "faq"
+    },
+    {
+      "description": "Test-only administration; only mounted when CLINIC_ADMIN=1.",
+      "name": "admin"
+    }
+  ]
+}

@@ -158,7 +158,15 @@ def _register_read_routes(app: FastAPI, store: ClinicStore) -> None:
         """Every (invented) practitioner and the services they offer."""
         return store.practitioners()
 
-    @app.get("/slots", response_model=list[Slot], tags=["scheduling"])
+    @app.get(
+        "/slots",
+        response_model=list[Slot],
+        tags=["scheduling"],
+        responses={
+            404: {"model": ErrorResponse, "description": "unknown service or practitioner id"},
+            422: {"model": ErrorResponse, "description": "unparseable date or datetime"},
+        },
+    )
     async def list_slots(
         service: Annotated[
             str | None, Query(description="Service id to filter by; unknown ids are 404.")
@@ -192,7 +200,12 @@ def _register_read_routes(app: FastAPI, store: ClinicStore) -> None:
             limit=MAX_SLOTS,
         )
 
-    @app.get("/faq", response_model=FAQResponse, tags=["faq"])
+    @app.get(
+        "/faq",
+        response_model=FAQResponse,
+        tags=["faq"],
+        responses={422: {"model": ErrorResponse, "description": "invalid request"}},
+    )
     async def faq(
         q: Annotated[str | None, Query(description="The caller's question.")] = None,
     ) -> FAQResponse:
@@ -224,6 +237,14 @@ def _register_booking_routes(app: FastAPI, store: ClinicStore) -> None:
         response_model=ProposalResponse,
         tags=["bookings"],
         summary="Propose a booking",
+        responses={
+            404: {"model": ErrorResponse, "description": "unknown service or slot id"},
+            409: {"model": ErrorResponse, "description": "the slot is already booked"},
+            422: {
+                "model": ErrorResponse,
+                "description": "invalid request or service/slot mismatch",
+            },
+        },
     )
     async def propose_booking(payload: ProposeBookingRequest) -> ProposalResponse:
         """Create an expiring read-back for a free slot; the agent speaks ``summary``."""
@@ -240,6 +261,15 @@ def _register_booking_routes(app: FastAPI, store: ClinicStore) -> None:
         response_model=BookingConfirmed,
         tags=["bookings"],
         summary="Confirm a booking",
+        responses={
+            404: {"model": ErrorResponse, "description": "unknown proposal id"},
+            409: {
+                "model": ErrorResponse,
+                "description": "wrong proposal kind or slot already taken",
+            },
+            410: {"model": ErrorResponse, "description": "the proposal expired"},
+            422: {"model": ErrorResponse, "description": "invalid request"},
+        },
     )
     async def confirm_booking(payload: ConfirmRequest) -> BookingConfirmed:
         """Confirm the proposal; repeating the same confirm returns the same booking."""
@@ -251,6 +281,10 @@ def _register_booking_routes(app: FastAPI, store: ClinicStore) -> None:
         response_model=Booking,
         tags=["bookings"],
         summary="Look up a booking",
+        responses={
+            404: {"model": ErrorResponse, "description": "unknown booking id"},
+            422: {"model": ErrorResponse, "description": "invalid booking id"},
+        },
     )
     async def get_booking(booking_id: str) -> Booking:
         """A booking by id (booked or cancelled), with its slot, service and practitioner."""
@@ -261,6 +295,11 @@ def _register_booking_routes(app: FastAPI, store: ClinicStore) -> None:
         response_model=ProposalResponse,
         tags=["bookings"],
         summary="Propose a cancellation",
+        responses={
+            404: {"model": ErrorResponse, "description": "unknown booking id"},
+            409: {"model": ErrorResponse, "description": "the booking is already cancelled"},
+            422: {"model": ErrorResponse, "description": "invalid booking id"},
+        },
     )
     async def propose_cancellation(booking_id: str) -> ProposalResponse:
         """Create an expiring read-back for cancelling a booked appointment."""
@@ -271,6 +310,15 @@ def _register_booking_routes(app: FastAPI, store: ClinicStore) -> None:
         response_model=CancellationConfirmed,
         tags=["bookings"],
         summary="Confirm a cancellation",
+        responses={
+            404: {"model": ErrorResponse, "description": "unknown booking or proposal id"},
+            409: {
+                "model": ErrorResponse,
+                "description": "wrong proposal kind, booking mismatch or already cancelled",
+            },
+            410: {"model": ErrorResponse, "description": "the proposal expired"},
+            422: {"model": ErrorResponse, "description": "invalid request"},
+        },
     )
     async def confirm_cancellation(
         booking_id: str, payload: ConfirmRequest
@@ -286,6 +334,7 @@ def _register_admin_routes(app: FastAPI, store: ClinicStore) -> None:
         response_model=ClinicState,
         tags=["admin"],
         description=ADMIN_ROUTE_DESCRIPTION,
+        responses={422: {"model": ErrorResponse, "description": "invalid seed or today"}},
     )
     async def admin_reset(payload: AdminResetRequest | None = None) -> ClinicState:
         """Reset the in-memory clinic; omitted fields keep their current values."""
