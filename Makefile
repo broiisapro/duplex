@@ -4,9 +4,14 @@
 UV ?= uv
 PNPM ?= pnpm
 
+# Banner for the generated web types. json-schema-to-typescript's default
+# banner names its own generator, which the attribution audit flags; this one
+# is also the marker the files carry for readers.
+SCHEMA_BANNER = /* This file is produced by make schemas from schemas/*.json; do not edit. */
+
 .DEFAULT_GOAL := setup
 
-.PHONY: setup lint test test-mlx web infra-up infra-down ports e2e-fake models-smoke eval-ci eval-full
+.PHONY: setup lint test test-mlx web infra-up infra-down ports e2e-fake models-smoke eval-ci eval-full schemas schemas-check
 
 # Install the Python workspace and the web app.
 setup:
@@ -16,7 +21,8 @@ setup:
 	$(PNPM) -C web install --frozen-lockfile
 	@echo "setup: Python workspace and web app ready"
 
-# Lint and type-check the Python workspace and the web app.
+# Lint and type-check the Python workspace and the web app, and fail when the
+# committed JSON schemas or generated web types have drifted from the models.
 lint:
 	$(UV) run ruff check .
 	$(UV) run ruff format --check .
@@ -24,6 +30,7 @@ lint:
 	@if [ ! -d web/node_modules ]; then echo "lint: web dependencies are missing - run 'make setup' first"; exit 1; fi
 	$(PNPM) -C web typecheck
 	$(PNPM) -C web lint
+	$(MAKE) --no-print-directory schemas-check
 
 # Unit tests. Fake/mocked engines only: no MLX models needed, safe on CI.
 test:
@@ -58,6 +65,26 @@ ports:
 # run the suite, always stop the stack again.
 e2e-fake:
 	@sh -c 'trap "sh infra/stack.sh down >/dev/null 2>&1 || true" EXIT; sh infra/stack.sh up && echo "e2e-fake: suite not implemented yet (Epic 04)"'
+
+# Export schemas/*.json from the pydantic contracts and regenerate the web
+# TypeScript types (deterministic; see src/duplex/schemas/export.py).
+schemas:
+	@mkdir -p web/src/gen
+	$(UV) run python -m duplex.schemas.export
+	$(PNPM) -C web exec json2ts -i ../schemas/events.v1.json -o src/gen/events.ts --bannerComment "$(SCHEMA_BANNER)"
+	$(PNPM) -C web exec json2ts -i ../schemas/trace.v1.json -o src/gen/trace.ts --bannerComment "$(SCHEMA_BANNER)"
+	$(PNPM) -C web exec json2ts -i ../schemas/eval-summary.v1.json -o src/gen/eval-summary.ts --bannerComment "$(SCHEMA_BANNER)"
+
+# Fail when schemas/*.json or web/src/gen/ differ from a fresh `make schemas`.
+# Part of `make lint`, so CI's lint job fails on drift.
+schemas-check:
+	@$(MAKE) --no-print-directory schemas >/dev/null
+	@if ! git diff --exit-code -- schemas web/src/gen >/dev/null; then \
+		echo "schemas-check: drift detected; run 'make schemas' and commit the result"; \
+		git diff --stat -- schemas web/src/gen; \
+		exit 1; \
+	fi
+	@echo "schemas-check: no drift"
 
 # Real-model smoke tests (Apple Silicon only; never a required check). Until
 # MLX tests exist, "no tests collected" (pytest exit 5) is success.

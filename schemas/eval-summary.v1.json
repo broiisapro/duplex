@@ -1,0 +1,663 @@
+{
+  "$defs": {
+    "EvalEngines": {
+      "additionalProperties": true,
+      "description": "The engines a run used, by role.",
+      "properties": {
+        "asr": {
+          "description": "ASR engine, e.g. 'parakeet' | 'fake'.",
+          "type": "string"
+        },
+        "eot": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "End-of-turn detector, e.g. 'smart-turn' | 'silence'."
+        },
+        "llm": {
+          "description": "LLM provider, e.g. 'mlx' | 'recorded' | 'openai_compat'.",
+          "type": "string"
+        },
+        "transport": {
+          "default": "livekit",
+          "description": "'livekit' | 'loopback'.",
+          "type": "string"
+        },
+        "tts": {
+          "description": "TTS engine, e.g. 'kokoro' | 'fake'.",
+          "type": "string"
+        },
+        "vad": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "VAD engine, e.g. 'silero'."
+        }
+      },
+      "required": [
+        "asr",
+        "llm",
+        "tts"
+      ],
+      "type": "object"
+    },
+    "EvalMetrics": {
+      "additionalProperties": false,
+      "description": "The run's aggregate metrics; every field is absent until measured.",
+      "properties": {
+        "bargein_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Percentiles"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Interruption onset to first >=100 ms window below -45 dBFS, caller clock."
+        },
+        "caller_wer": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "WER of the agent's final transcripts against the scripted caller text."
+        },
+        "disclosure_rate": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sessions whose first agent utterance contained the AI disclosure."
+        },
+        "false_interruption_rate": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cancelled agent turns during backchannel/noise events over those events."
+        },
+        "false_pause_rate": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Pauses that resumed instead of cancelling (barge-in decisions)."
+        },
+        "guardrail_violations": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Total guardrail violations across the run (must be 0)."
+        },
+        "missed_interruption_rate": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Genuine interruptions where audio did not stop within 1,500 ms."
+        },
+        "self_interruption_rate": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Turns cancelled by the agent hearing its own audio (echo_leak family)."
+        },
+        "server_pause_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Percentiles"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "VAD speech start to clear_playback, server clock."
+        },
+        "session_leaks": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sessions where tasks or resources leaked after teardown."
+        },
+        "stages_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StagesMs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Per-stage latency percentiles, server clock."
+        },
+        "task_success_rate": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Scenarios where the final clinic state matched and guardrails held."
+        },
+        "v2v_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Percentiles"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Voice-to-voice latency, caller clock: first agent frame with RMS > -45 dBFS minus the last injected caller speech sample (PRD FR-1.22)."
+        }
+      },
+      "type": "object"
+    },
+    "Percentiles": {
+      "additionalProperties": false,
+      "description": "A latency sample set with percentiles and its sample count.",
+      "properties": {
+        "n": {
+          "description": "Number of samples in the set.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p50": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Median, ms."
+        },
+        "p95": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "95th percentile, ms."
+        },
+        "p99": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "99th percentile, ms."
+        }
+      },
+      "required": [
+        "n"
+      ],
+      "type": "object"
+    },
+    "ScenarioResult": {
+      "additionalProperties": false,
+      "description": "One scenario's outcome within a run.",
+      "properties": {
+        "bargein_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Percentiles"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This scenario's barge-in reaction time."
+        },
+        "caller_wer": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This scenario's caller WER."
+        },
+        "disclosure_seen": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whether the AI disclosure was the first agent utterance."
+        },
+        "failure_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Human-readable reason when success=False."
+        },
+        "family": {
+          "description": "The scenario family.",
+          "enum": [
+            "booking",
+            "reschedule",
+            "cancel",
+            "faq",
+            "interruption",
+            "backchannel",
+            "noise",
+            "guardrail",
+            "echo_leak",
+            "persona"
+          ],
+          "type": "string"
+        },
+        "guardrail_violations": {
+          "default": 0,
+          "description": "Guardrail violations in this scenario's sessions.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repeat": {
+          "default": 0,
+          "description": "Zero-based repeat index within the run.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scenario_id": {
+          "description": "The scenario id.",
+          "type": "string"
+        },
+        "sessions": {
+          "$ref": "#/$defs/SessionStats",
+          "description": "Per-session counters."
+        },
+        "success": {
+          "description": "Whether the scenario met its expected outcome.",
+          "type": "boolean"
+        },
+        "v2v_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Percentiles"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This scenario's voice-to-voice latency."
+        }
+      },
+      "required": [
+        "scenario_id",
+        "family",
+        "success"
+      ],
+      "type": "object"
+    },
+    "SessionStats": {
+      "additionalProperties": false,
+      "description": "Per-session counters within one scenario.",
+      "properties": {
+        "completed": {
+          "default": 1,
+          "description": "Sessions that ended without a crash.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dropped_frame_rate": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Outbound frames never sent."
+        },
+        "host_wait_p95_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ModelHost queue wait p95 during the scenario."
+        },
+        "late_frame_rate": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Outbound frames sent after their deadline."
+        },
+        "n": {
+          "default": 1,
+          "description": "Number of sessions run for this scenario.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "peak_rss_mb": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Peak agent-process RSS during the scenario, MB."
+        }
+      },
+      "type": "object"
+    },
+    "StagesMs": {
+      "additionalProperties": true,
+      "description": "Per-stage latency percentiles from server ``turn.metrics`` (PRD FR-1.26).",
+      "properties": {
+        "asr_final": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Percentiles"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Speech end to final ASR transcript."
+        },
+        "endpoint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Percentiles"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "VAD speech end to committed turn (endpointing delay)."
+        },
+        "eot_decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Percentiles"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Speech end to end-of-turn decision."
+        },
+        "first_frame_out": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Percentiles"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "First synthesized audio to first outbound frame."
+        },
+        "llm_ttft": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Percentiles"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Turn commit to the LLM's first token."
+        },
+        "tts_first_audio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Percentiles"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "First LLM text to first synthesized audio."
+        }
+      },
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A whole run: ``evals/results/<run>/summary.json``.",
+  "properties": {
+    "duration_s": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Total run wall time, seconds."
+    },
+    "engines": {
+      "$ref": "#/$defs/EvalEngines",
+      "description": "Engines used by role."
+    },
+    "git_sha": {
+      "description": "Full git SHA of the agent revision under test.",
+      "type": "string"
+    },
+    "load_avg": {
+      "description": "Machine load averages (1, 5, 15 min) at run start.",
+      "items": {
+        "type": "number"
+      },
+      "type": "array"
+    },
+    "metrics": {
+      "$ref": "#/$defs/EvalMetrics",
+      "description": "Aggregate metrics for the run."
+    },
+    "n_runs": {
+      "default": 0,
+      "description": "Number of scenario executions (with repeats).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "n_scenarios": {
+      "description": "Number of scenario definitions included.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "per_scenario": {
+      "description": "One entry per scenario execution.",
+      "items": {
+        "$ref": "#/$defs/ScenarioResult"
+      },
+      "type": "array"
+    },
+    "repeat": {
+      "default": 1,
+      "description": "How many times the suite was repeated.",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "run_id": {
+      "description": "Run identifier, e.g. 'p1-20261018-101500'.",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "eval-summary.v1",
+      "default": "eval-summary.v1",
+      "description": "Summary schema version; always 'eval-summary.v1' for this shape.",
+      "type": "string"
+    },
+    "seed": {
+      "default": 1234,
+      "description": "Run-level seed.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sessions": {
+      "description": "Concurrency levels run, e.g. [1, 4, 8].",
+      "items": {
+        "type": "integer"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "started_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Wall-clock ISO-8601 start time, for reports only; never for durations."
+    },
+    "suite": {
+      "description": "Suite name, e.g. 'full' | 'ci' | 'concurrency'.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "git_sha",
+    "engines",
+    "suite",
+    "n_scenarios"
+  ],
+  "title": "EvalSummary",
+  "type": "object"
+}

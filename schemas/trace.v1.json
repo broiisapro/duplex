@@ -1,0 +1,243 @@
+{
+  "$defs": {
+    "ToolCallTrace": {
+      "additionalProperties": false,
+      "description": "One tool call made during a turn.",
+      "properties": {
+        "args_json": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "JSON-encoded tool arguments, as emitted by the LLM."
+        },
+        "call_id": {
+          "description": "Provider-assigned tool call id.",
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Tool error code or message when ok=False."
+        },
+        "name": {
+          "description": "Tool name as exposed to the LLM.",
+          "type": "string"
+        },
+        "ok": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "False when the tool returned an error."
+        },
+        "t_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Tool call duration in integer milliseconds (server monotonic)."
+        }
+      },
+      "required": [
+        "call_id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "TurnMarks": {
+      "additionalProperties": true,
+      "description": "Stage timing marks for one turn: int ns, server monotonic, from session start.",
+      "properties": {
+        "asr_final": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The turn's final ASR transcript was produced."
+        },
+        "eot": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "End-of-turn decision (the endpointer committed the turn)."
+        },
+        "first_frame_out": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The first outbound audio frame for the turn reached the transport."
+        },
+        "llm_first_token": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The LLM emitted its first output token (PRD 'llm_first_token')."
+        },
+        "speech_end": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Time of the last caller speech sample of the turn, per the VAD segment."
+        },
+        "tts_first_audio": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "First synthesized audio frame for the turn was ready."
+        }
+      },
+      "type": "object"
+    },
+    "TurnTrace": {
+      "additionalProperties": false,
+      "description": "One user turn: text, interruption flag, stage marks and tool calls.",
+      "properties": {
+        "agent_text_played": {
+          "default": "",
+          "description": "Agent text actually played, tracked at chunk granularity. When the turn was interrupted the entry ends with an em dash.",
+          "type": "string"
+        },
+        "interrupted": {
+          "default": false,
+          "description": "True when a confirmed barge-in cancelled the turn.",
+          "type": "boolean"
+        },
+        "t": {
+          "$ref": "#/$defs/TurnMarks",
+          "description": "Stage timing marks (int ns)."
+        },
+        "tool_calls": {
+          "description": "Every tool call attempted during the turn, in order.",
+          "items": {
+            "$ref": "#/$defs/ToolCallTrace"
+          },
+          "type": "array"
+        },
+        "turn_id": {
+          "description": "Monotonic per-session turn number.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "user_text": {
+          "default": "",
+          "description": "Final ASR transcript of the caller for this turn ('' when none).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "turn_id"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A whole session trace: ``runs/<session_id>/trace.v1.json``.",
+  "properties": {
+    "engines": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Engines used by role, e.g. {'asr': 'parakeet', 'llm': 'qwen3-4b'}.",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": "trace.v1",
+      "default": "trace.v1",
+      "description": "Trace schema version; always 'trace.v1' for this shape.",
+      "type": "string"
+    },
+    "session_end_reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Why the session ended: caller_hangup | agent_end_call | max_turns | error | timeout."
+    },
+    "session_id": {
+      "description": "Session identifier, e.g. 's-0001'.",
+      "type": "string"
+    },
+    "turns": {
+      "description": "Turns in session order.",
+      "items": {
+        "$ref": "#/$defs/TurnTrace"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "session_id"
+  ],
+  "title": "TraceFile",
+  "type": "object"
+}
