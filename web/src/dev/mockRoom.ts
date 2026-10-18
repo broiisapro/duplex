@@ -7,6 +7,7 @@
  */
 
 import type { ClientEvent, ServerEvent } from "../gen/events";
+import { withClientMeta, type ClientEventBody } from "../validate";
 
 export interface MockStep {
   /** Milliseconds after `start()` at which the event is emitted. */
@@ -18,7 +19,7 @@ export interface MockRoom {
   /** Client events the UI sent, in order. */
   readonly sent: ClientEvent[];
   start(): void;
-  send(event: ClientEvent): void;
+  send(body: ClientEventBody): void;
   stop(): void;
 }
 
@@ -286,6 +287,7 @@ export function createMockRoom(options: MockRoomOptions): MockRoom {
   const sent: ClientEvent[] = [];
   const timers: ReturnType<typeof setTimeout>[] = [];
   let running = false;
+  let clientSeq = 1;
 
   return {
     sent,
@@ -300,8 +302,9 @@ export function createMockRoom(options: MockRoomOptions): MockRoom {
         );
       }
     },
-    send(event: ClientEvent): void {
-      sent.push(event);
+    send(body: ClientEventBody): void {
+      sent.push(withClientMeta(body, clientSeq, SESSION_ID));
+      clientSeq += 1;
     },
     stop(): void {
       running = false;

@@ -73,17 +73,26 @@ describe("createMockRoom", () => {
     expect(metrics.map((event) => event.interrupted)).toEqual([true, false]);
   });
 
-  it("captures client events sent through the room", () => {
+  it("captures client events with connection metadata filled in", () => {
     const room = createMockRoom({ onEvent: () => {} });
-    room.send({
-      type: "consent.update",
-      v: 1,
-      seq: 1,
-      session_id: "mock-session-0001",
-      recording: true,
-    });
-    expect(room.sent).toHaveLength(1);
-    expect(room.sent[0]?.type).toBe("consent.update");
+    room.send({ type: "consent.update", recording: true });
+    room.send({ type: "consent.update", recording: false });
+    expect(room.sent).toEqual([
+      {
+        type: "consent.update",
+        v: 1,
+        seq: 1,
+        session_id: "mock-session-0001",
+        recording: true,
+      },
+      {
+        type: "consent.update",
+        v: 1,
+        seq: 2,
+        session_id: "mock-session-0001",
+        recording: false,
+      },
+    ]);
   });
 
   it("stops emitting after stop()", () => {

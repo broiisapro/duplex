@@ -8,9 +8,22 @@
  * warning by `parseServerEventPayload`.
  */
 
-import type { AgentState, ServerEvent } from "./gen/events";
+import type { AgentState, ClientEvent, ServerEvent } from "./gen/events";
 
 type ServerEventType = Exclude<ServerEvent["type"], undefined>;
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+/** A client event before the connection fills in its `v`/`seq`/`session_id`. */
+export type ClientEventBody = DistributiveOmit<ClientEvent, "seq" | "session_id" | "v">;
+
+export function withClientMeta(
+  body: ClientEventBody,
+  seq: number,
+  sessionId: string,
+): ClientEvent {
+  return { ...body, v: 1, seq, session_id: sessionId };
+}
 
 const AGENT_STATES: readonly AgentState[] = [
   "listening",

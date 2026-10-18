@@ -55,7 +55,8 @@ export type SessionAction =
   | { type: "connect-requested" }
   | { type: "session-event"; event: ServerEvent }
   | { type: "recording-consent"; recording: boolean }
-  | { type: "disconnected"; reason: string };
+  | { type: "disconnected"; reason: string }
+  | { type: "failed"; message: string };
 
 export function initialSessionState(): SessionState {
   return {
@@ -254,6 +255,15 @@ export function reduceSession(state: SessionState, action: SessionAction): Sessi
         phase: "ended",
         agentState: null,
         statusLine: `Call ended (${action.reason})`,
+        statusKind: "end",
+      };
+    }
+    case "failed": {
+      return {
+        ...state,
+        phase: "ended",
+        agentState: null,
+        statusLine: action.message,
         statusKind: "end",
       };
     }

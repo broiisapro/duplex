@@ -196,6 +196,16 @@ describe("reduceSession", () => {
     expect(state.statusLine).toBe("Call ended (caller_hangup)");
   });
 
+  it("shows a failure message from the call layer", () => {
+    const state = reduceSession(initialSessionState(), {
+      type: "failed",
+      message: "capacity: the demo line is full",
+    });
+    expect(state.phase).toBe("ended");
+    expect(state.statusLine).toBe("capacity: the demo line is full");
+    expect(state.statusKind).toBe("end");
+  });
+
   it("does not mutate the previous state", () => {
     const before = initialSessionState();
     const after = feed(before, partial(0, "hello"));

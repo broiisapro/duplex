@@ -1,7 +1,6 @@
 import "./style.css";
 
 import { createMockRoom, type MockRoom } from "./dev/mockRoom";
-import type { ClientEvent } from "./gen/events";
 import {
   initialSessionState,
   reduceSession,
@@ -9,6 +8,7 @@ import {
   type SessionState,
 } from "./state";
 import { renderSession } from "./ui";
+import type { ClientEventBody } from "./validate";
 
 declare global {
   interface Window {
@@ -23,16 +23,15 @@ const MOCK_MODE = new URLSearchParams(window.location.search).get("mock") === "1
 
 let state: SessionState = initialSessionState();
 let mockRoom: MockRoom | null = null;
-let clientSeq = 1;
 
 function apply(action: SessionAction): void {
   state = reduceSession(state, action);
   renderSession(state);
 }
 
-function sendClientEvent(event: ClientEvent): void {
+function sendClientEvent(body: ClientEventBody): void {
   // The real LiveKit room takes over this dispatch in the room-client change.
-  mockRoom?.send(event);
+  mockRoom?.send(body);
 }
 
 function startSession(): void {
@@ -66,14 +65,7 @@ function toggleSession(): void {
 function onConsentChange(recording: boolean): void {
   apply({ type: "recording-consent", recording });
   if (state.phase !== "live") return;
-  sendClientEvent({
-    type: "consent.update",
-    v: 1,
-    seq: clientSeq,
-    session_id: state.sessionId ?? "",
-    recording,
-  });
-  clientSeq += 1;
+  sendClientEvent({ type: "consent.update", recording });
 }
 
 export function init(): void {

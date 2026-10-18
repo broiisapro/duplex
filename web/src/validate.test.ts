@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { SessionReadyEvent, TurnMetricsEvent } from "./gen/events";
-import { parseServerEventPayload, validateServerEvent } from "./validate";
+import { parseServerEventPayload, validateServerEvent, withClientMeta } from "./validate";
 
 function turnMetrics(): TurnMetricsEvent {
   return {
@@ -106,6 +106,18 @@ describe("validateServerEvent", () => {
     delete stages["llm_ttft"];
     const result = validateServerEvent(event);
     expect(result).toEqual({ ok: false, error: "field 'stages_ms.llm_ttft' must be number" });
+  });
+});
+
+describe("withClientMeta", () => {
+  it("fills in the version, sequence and session id", () => {
+    expect(withClientMeta({ type: "consent.update", recording: true }, 3, "s-1")).toEqual({
+      type: "consent.update",
+      v: 1,
+      seq: 3,
+      session_id: "s-1",
+      recording: true,
+    });
   });
 });
 
