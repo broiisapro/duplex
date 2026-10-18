@@ -1,8 +1,9 @@
 """Command-line entry point for the Duplex agent.
 
-Subcommands are pre-registered in a later wave of the foundation; this module
-currently provides the ``duplex`` console script with ``--help``,
-``--version`` and ``doctor``.
+Every Phase 1 sub-command is registered here so the CLI surface is frozen;
+the command bodies land in later epics (stubs exit 2 with a message naming
+their epic). Registration stays import-light: heavy modules are imported
+inside command bodies, so ``duplex --help`` is fast.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import typer
 
 from duplex import __version__
+from duplex.cli import dev, host, models, recordings, serve
 from duplex.cli.doctor import doctor_command
 
 app = typer.Typer(
@@ -19,6 +21,11 @@ app = typer.Typer(
 )
 
 app.command("doctor")(doctor_command)
+app.command("dev")(dev.dev_command)
+app.command("serve")(serve.serve_command)
+app.add_typer(models.models_app, name="models")
+app.add_typer(recordings.recordings_app, name="recordings")
+app.command("host", help="(Phase 2) Run the outbound-only public demo host.")(host.host_command)
 
 
 @app.callback(invoke_without_command=True)
