@@ -125,3 +125,21 @@ def lock_entry_command(
     except RegistryError as exc:
         _fail(exc)
     typer.echo(entry)
+
+
+@models_app.command("bench")
+def bench_command(
+    engines: str = typer.Option(
+        "kokoro,parakeet,qwen",
+        help="Comma-separated engines to benchmark: kokoro | parakeet | qwen.",
+    ),
+    runs: int = typer.Option(5, help="Timed runs per metric."),
+) -> None:
+    """Measure real-engine latency (Kokoro TTFA, Parakeet finalize, Qwen TTFT)."""
+    from duplex.models.bench import BenchError, run_bench
+
+    try:
+        code = run_bench(engines, runs=runs)
+    except BenchError as exc:
+        _fail(exc)
+    raise typer.Exit(code)
