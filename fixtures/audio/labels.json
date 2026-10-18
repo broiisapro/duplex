@@ -1,0 +1,50 @@
+{
+  "model": "mlx-community/Kokoro-82M-bf16",
+  "revision": "a71e4d38b236d968966a2002c4c895dbd12b1c3c",
+  "script": "fixtures/audio/make_fixtures.py",
+  "silence_ms": 500,
+  "files": {
+    "book_tuesday.wav": {
+      "text": "Hi, I'd like to book an initial assessment next Tuesday afternoon.",
+      "voice": "am_michael",
+      "sample_rate": 16000,
+      "speech_start_ms": 930.0,
+      "speech_end_ms": 4830.0
+    },
+    "hours.wav": {
+      "text": "What are your hours on Saturday?",
+      "voice": "af_bella",
+      "sample_rate": 16000,
+      "speech_start_ms": 920.0,
+      "speech_end_ms": 2320.0
+    },
+    "complete.wav": {
+      "text": "I'd like to book an appointment on Tuesday.",
+      "voice": "am_adam",
+      "sample_rate": 16000,
+      "speech_start_ms": 810.0,
+      "speech_end_ms": 2880.0
+    },
+    "incomplete.wav": {
+      "text": "I'd like to book on\u2026 um\u2026",
+      "voice": "bf_emma",
+      "sample_rate": 16000,
+      "speech_start_ms": 760.0,
+      "speech_end_ms": 2120.0
+    },
+    "mmhm.wav": {
+      "text": "mm-hm",
+      "voice": "bm_george",
+      "sample_rate": 16000,
+      "speech_start_ms": 730.0,
+      "speech_end_ms": 1220.0
+    },
+    "noise_only.wav": {
+      "text": "",
+      "voice": null,
+      "sample_rate": 16000,
+      "speech_start_ms": null,
+      "speech_end_ms": null
+    }
+  }
+}
