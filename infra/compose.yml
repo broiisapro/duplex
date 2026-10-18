@@ -13,6 +13,7 @@ services:
     image: livekit/livekit-server:v1.13.10@sha256:89ca9ce0791e18d6e03bf6e2c49ceb27e1c754eae8bd50c989386c1a5963791a
     command: ["--config", "/etc/livekit.yaml"]
     restart: unless-stopped
+    cpus: "${DUPLEX_INFRA_CPUS:-0}"
     environment:
       # These override the values in livekit.yaml (environment wins over the
       # config file) so the container listens on the same derived ports the
@@ -39,6 +40,7 @@ services:
     image: jaegertracing/jaeger:2.22.0@sha256:836b967b5abcf1f7758066aa6b348619267a2f1459f72d472840570f9bd88a17
     command: ["--config", "/etc/jaeger/config.yaml"]
     restart: unless-stopped
+    cpus: "${DUPLEX_INFRA_CPUS:-0}"
     ports:
       - "${OTLP_GRPC_PORT:-4317}:4317"
       - "${JAEGER_UI_PORT:-16686}:16686"
