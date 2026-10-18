@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 import { defineConfig, devices } from "@playwright/test";
 
 import { resolveWebPort } from "./src/ports.ts";
@@ -8,6 +10,12 @@ const ci = !!process.env.CI;
 
 const webPort = resolveWebPort(process.env.DUPLEX_PORT_BASE);
 const baseURL = `http://127.0.0.1:${webPort}`;
+
+// The `real` project (wave-05) feeds the browser a fake microphone playing
+// this fixture; it is not part of the default `pnpm e2e` run.
+const fakeAudioCapture = fileURLToPath(
+  new URL("../fixtures/audio/hours.wav", import.meta.url),
+);
 
 export default defineConfig({
   testDir: "./e2e",
@@ -25,7 +33,25 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
+      testIgnore: /real\//,
       use: { ...devices["Desktop Chrome"] },
+    },
+    {
+      // Fake-mic variant for the wave-05 real-agent spec; run explicitly
+      // with `pnpm e2e:real`.
+      name: "real",
+      testDir: "./e2e/real",
+      use: {
+        ...devices["Desktop Chrome"],
+        launchOptions: {
+          args: [
+            "--use-fake-ui-for-media-stream",
+            "--use-fake-device-for-media-stream",
+            `--use-file-for-fake-audio-capture=${fakeAudioCapture}`,
+            "--autoplay-policy=no-user-gesture-required",
+          ],
+        },
+      },
     },
   ],
   webServer: {

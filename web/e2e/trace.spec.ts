@@ -1,0 +1,67 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import { expect, test } from "@playwright/test";
+
+/**
+ * The standalone trace explorer, served by the Vite preview server. The
+ * trace JSON itself is the repo-root fixture, served to the page by the
+ * test (the file is never copied into web/), exactly as `trace.html?src=`
+ * would load it from any URL.
+ */
+
+const FIXTURE_PATH = fileURLToPath(
+  new URL("../../fixtures/traces/sample.trace.json", import.meta.url),
+);
+
+test("the trace explorer renders the sample trace", async ({ page }) => {
+  await page.route(
+    (url) => url.pathname === "/sample.trace.json",
+    async (route) => {
+      await route.fulfill({
+        body: readFileSync(FIXTURE_PATH, "utf8"),
+        contentType: "application/json",
+      });
+    },
+  );
+
+  await page.goto("/trace.html?src=/sample.trace.json");
+
+  await expect(page.locator(".timeline-row")).toHaveCount(6);
+  await expect(page.locator(".timeline-row.interrupted")).toHaveCount(1);
+  await expect(page.locator("#trace-status")).toContainText(
+    "Session sample-booking-0001: 6 turns",
+  );
+
+  // Hover values: every mark carries its ms value as an SVG title.
+  await expect(
+    page.locator(".timeline-row[data-turn-id='0'] .timeline-mark.mark-eot title"),
+  ).toHaveText("eot: 260 ms");
+  await expect(
+    page.locator(".timeline-row[data-turn-id='1'] .timeline-tool title").first(),
+  ).toHaveText("find_slots: 12230 ms +38 ms");
+
+  // The interrupted turn keeps its played text.
+  await expect(page.locator(".timeline-row.interrupted .timeline-played")).toContainText(
+    "played:",
+  );
+
+  // The time axis is scrubbable and zoomable.
+  await expect(page.getByRole("button", { name: "Zoom in" })).toBeVisible();
+  await expect(page.getByLabel("Scrub through the session")).toBeVisible();
+});
+
+test("a trace URL without ?src shows a readable error", async ({ page }) => {
+  await page.goto("/trace.html");
+  await expect(page.locator("#trace-status")).toContainText("Missing ?src= parameter");
+  await expect(page.locator(".timeline-svg")).toHaveCount(0);
+});
+
+test("a broken trace URL shows the HTTP failure", async ({ page }) => {
+  await page.route(
+    (url) => url.pathname === "/broken.json",
+    (route) => route.fulfill({ status: 404, body: "missing" }),
+  );
+  await page.goto("/trace.html?src=/broken.json");
+  await expect(page.locator("#trace-status")).toContainText("HTTP 404");
+});
