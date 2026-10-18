@@ -37,10 +37,28 @@ concurrency:
 permissions:
   contents: read
 
+# CI runs on one self-hosted runner whose whole process tree is capped at one
+# CPU core (decision K25). Keep every native thread pool and build tool at one
+# worker so nothing thrashes, and cap the compose containers too: LiveKit and
+# Jaeger run in Docker Desktop's VM, which cpulimit cannot reach, so the CPU
+# budget is enforced through the compose file (DUPLEX_INFRA_CPUS).
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  VECLIB_MAXIMUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  NUMEXPR_NUM_THREADS: "1"
+  UV_CONCURRENT_BUILDS: "1"
+  UV_CONCURRENT_INSTALLS: "1"
+  MAKEFLAGS: -j1
+  DUPLEX_INFRA_CPUS: "0.5"
+
 jobs:
   lint:
     runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 20
+    # Timeouts are doubled relative to the multi-runner era: with one
+    # CPU-capped runner, a cold cache plus queued jobs make every job slower.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Per-runner cache paths
@@ -60,7 +78,7 @@ jobs:
 
   test-unit:
     runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Per-runner cache paths
@@ -77,7 +95,7 @@ jobs:
 
   e2e-fake:
     runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Derive this job's port base
@@ -102,7 +120,7 @@ jobs:
 
   web:
     runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Derive this job's port base
