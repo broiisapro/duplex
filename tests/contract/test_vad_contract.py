@@ -1,8 +1,11 @@
 """VAD contract (frozen semantics: event times are first/last speech frame times).
 
 Both fake modes are parameterized: a scripted schedule and an energy threshold.
-Real engines (Silero ONNX) append themselves to :data:`IMPLEMENTATIONS` in a
-later workstream behind their marker.
+The real engines (Silero ONNX and the energy fallback) join through
+:data:`IMPLEMENTATIONS`; the Silero entry injects a scripted ONNX session so
+the engine's windowing, hysteresis and timestamp arithmetic are exercised
+deterministically (the contract's 40 ms synthetic tone is far from real
+speech, so the configs below tighten the run thresholds to the scenario).
 """
 
 from __future__ import annotations
@@ -12,6 +15,8 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 
+from duplex.audio.energy_vad import EnergyVAD, EnergyVADConfig
+from duplex.audio.vad import ScriptedOnnxSession, SileroVAD, VADConfig
 from duplex.core.protocols import VADEngine
 from duplex.core.types import AudioFrame, SpeechEnd, SpeechStart, VADEvent
 from duplex.testing.fakes import FakeVAD
@@ -26,6 +31,21 @@ VAD_SCRIPT: list[tuple[int, VADEvent]] = [
 IMPLEMENTATIONS: list[tuple[str, Callable[[], VADEngine]]] = [
     ("fake-scripted", lambda: FakeVAD(script=VAD_SCRIPT)),
     ("fake-energy", lambda: FakeVAD(energy_threshold=3000)),
+    (
+        "energy-vad",
+        lambda: EnergyVAD(
+            config=EnergyVADConfig(
+                speech_dbfs=-45.0, exit_dbfs=-50.0, min_speech_ms=20, min_silence_ms=20
+            )
+        ),
+    ),
+    (
+        "silero-vad",
+        lambda: SileroVAD(
+            config=VADConfig(exit_threshold=0.25, min_speech_ms=32, min_silence_ms=32),
+            session=ScriptedOnnxSession([0.1, 0.1, 0.9, 0.2, 0.1]),
+        ),
+    ),
 ]
 
 
