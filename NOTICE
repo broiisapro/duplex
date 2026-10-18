@@ -40,3 +40,8 @@ Third-party models used (downloaded at runtime, not vendored):
 - Whisper large-v3-turbo (optional speech recognition)
   https://huggingface.co/openai/whisper-large-v3-turbo
   Licence: MIT
+
+- spaCy English pipeline en_core_web_sm (tokenization for Kokoro's G2P; ships as a
+  pinned dependency wheel, not downloaded at runtime)
+  https://github.com/explosion/spacy-models
+  Licence: MIT
