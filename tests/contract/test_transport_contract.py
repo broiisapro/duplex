@@ -1,0 +1,247 @@
+"""Transport contract (frozen semantics: backpressure, epoch drops, clear_playback).
+
+Parameterized over :data:`IMPLEMENTATIONS`; later workstreams append their real
+transports (for example ``LoopbackTransport``) with a factory of the same shape.
+The observation helpers used here (``played_frames``, ``sent_events``, …) are
+part of the in-memory fake's test API.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+
+import numpy as np
+import pytest
+
+from duplex.core.clock import Clock, FakeClock
+from duplex.core.events import AgentStateEvent, ClientEvent, ClientHelloEvent
+from duplex.core.protocols import Transport
+from duplex.core.types import AudioFrame
+from duplex.testing.fakes import INBOUND_QUEUE_FRAMES, FakeTransport
+from duplex.testing.fixtures import drain, silence_frames, tone_frames
+
+IMPLEMENTATIONS: list[tuple[str, Callable[[Clock], Transport]]] = [
+    ("fake", FakeTransport),
+]
+
+
+@pytest.fixture(
+    params=[factory for _, factory in IMPLEMENTATIONS], ids=[name for name, _ in IMPLEMENTATIONS]
+)
+def harness(request: pytest.FixtureRequest) -> tuple[FakeClock, FakeTransport]:
+    clock = FakeClock()
+    factory: Callable[[Clock], Transport] = request.param
+    transport = factory(clock)
+    assert isinstance(transport, FakeTransport)
+    return clock, transport
+
+
+def outbound_frame(turn_id: int | None = None, *, t_mono_ns: int = 0) -> AudioFrame:
+    return AudioFrame(
+        pcm=np.zeros(480, dtype=np.int16),
+        sample_rate=24000,
+        t_mono_ns=t_mono_ns,
+        turn_id=turn_id,
+    )
+
+
+def test_fake_satisfies_the_transport_protocol() -> None:
+    transport: Transport = FakeTransport(FakeClock())
+    assert transport is not None
+
+
+async def test_incoming_audio_yields_injected_frames_in_order(
+    harness: tuple[FakeClock, FakeTransport],
+) -> None:
+    _, transport = harness
+    await transport.start()
+    frames = tone_frames(3, sample_rate=16000, start_ns=1_000)
+    for frame in frames:
+        transport.inject_audio(frame)
+    received: list[AudioFrame] = []
+
+    async def consume() -> None:
+        await drain(transport.incoming_audio(), received)
+
+    task = asyncio.create_task(consume())
+    await asyncio.sleep(0)
+    await transport.close()
+    await asyncio.wait_for(task, timeout=1.0)
+    assert received == frames
+    assert all(frame.sample_rate == 16000 for frame in received)
+    assert all(len(frame.pcm) == 320 for frame in received)
+
+
+async def test_play_publishes_frames_with_their_turn_id(
+    harness: tuple[FakeClock, FakeTransport],
+) -> None:
+    clock, transport = harness
+    await transport.start()
+    frame = outbound_frame(turn_id=7)
+    await transport.play(frame)
+    played = transport.played_frames()
+    assert len(played) == 1
+    assert played[0].frame is frame
+    assert played[0].frame.turn_id == 7
+    assert played[0].play_at_ns == clock.now_ns()
+    assert transport.playback_stats().played_samples == 480
+
+
+async def test_play_awaits_while_lookahead_exceeds_200ms(
+    harness: tuple[FakeClock, FakeTransport],
+) -> None:
+    clock, transport = harness
+    await transport.start()
+    frame = outbound_frame(turn_id=1)
+
+    async def play_many(count: int) -> None:
+        for _ in range(count):
+            await transport.play(frame)
+
+    task = asyncio.create_task(play_many(11))
+    await clock.settle()
+    assert task.done() is False, "the 11th frame must wait for the lookahead bound"
+    assert len(transport.pending_frames()) == 9
+    assert transport.playback_stats().queued_samples == 480 * 9
+
+    clock.advance(20)
+    await clock.settle()
+    await asyncio.wait_for(task, timeout=1.0)
+    stats = transport.playback_stats()
+    assert stats.played_samples == 480 * 2
+    assert stats.queued_samples == 480 * 9
+    assert stats.queued_samples <= 480 * 10  # never more than 200 ms buffered ahead
+
+
+async def test_play_drops_frames_older_than_the_playback_epoch(
+    harness: tuple[FakeClock, FakeTransport],
+) -> None:
+    clock, transport = harness
+    await transport.start()
+    await transport.play(outbound_frame(turn_id=2))
+    await transport.play(outbound_frame(turn_id=1))  # stale: dropped
+    await transport.play(outbound_frame(turn_id=2))  # same epoch: accepted
+    await transport.play(outbound_frame(turn_id=3))  # newer epoch: accepted
+    await transport.play(outbound_frame(turn_id=2))  # now stale again: dropped
+
+    accepted_turns = [outbound.frame.turn_id for outbound in transport.accepted_frames()]
+    assert accepted_turns == [2, 2, 3]
+    assert transport.playback_stats().dropped_samples == 480 * 2
+    assert clock.now_ns() == 0  # stale frames never wait on backpressure
+
+
+async def test_play_accepts_frames_without_a_turn_id(
+    harness: tuple[FakeClock, FakeTransport],
+) -> None:
+    _, transport = harness
+    await transport.start()
+    await transport.play(outbound_frame(turn_id=1))
+    await transport.play(outbound_frame(turn_id=None))
+    assert [outbound.frame.turn_id for outbound in transport.accepted_frames()] == [1, None]
+
+
+async def test_clear_playback_drops_queued_audio_synchronously_and_idempotently(
+    harness: tuple[FakeClock, FakeTransport],
+) -> None:
+    _, transport = harness
+    await transport.start()
+    frame = outbound_frame(turn_id=1)
+    for _ in range(10):
+        await transport.play(frame)
+    assert len(transport.pending_frames()) == 9
+
+    transport.clear_playback()  # synchronous, returns None
+    assert transport.pending_frames() == []
+    assert len(transport.played_frames()) == 1
+    assert transport.playback_stats().dropped_samples == 480 * 9
+
+    transport.clear_playback()  # idempotent: nothing left to drop
+    assert transport.playback_stats().dropped_samples == 480 * 9
+    assert transport.playback_stats().queued_samples == 0
+
+
+async def test_resume_after_clear_plays_the_new_turn(
+    harness: tuple[FakeClock, FakeTransport],
+) -> None:
+    _, transport = harness
+    await transport.start()
+    for _ in range(5):
+        await transport.play(outbound_frame(turn_id=1))
+    transport.clear_playback()
+    await transport.play(outbound_frame(turn_id=1))  # same turn resumes from here
+    assert [outbound.frame.turn_id for outbound in transport.played_frames()] == [1, 1]
+
+
+async def test_events_are_recorded_and_client_events_are_delivered(
+    harness: tuple[FakeClock, FakeTransport],
+) -> None:
+    _, transport = harness
+    await transport.start()
+    server_event = AgentStateEvent(session_id="s1", seq=0, state="listening")
+    await transport.send_event(server_event)
+    assert transport.sent_events == [server_event]
+
+    received: list[ClientEvent] = []
+
+    async def consume() -> None:
+        await drain(transport.client_events(), received)
+
+    task = asyncio.create_task(consume())
+    await asyncio.sleep(0)
+    hello = ClientHelloEvent(session_id="s1", seq=1, ua="pytest", aec=True, headphones=None)
+    transport.inject_client_event(hello)
+    await asyncio.sleep(0)
+    await transport.close()
+    await asyncio.wait_for(task, timeout=1.0)
+    assert received == [hello]
+
+
+async def test_close_is_idempotent(harness: tuple[FakeClock, FakeTransport]) -> None:
+    _, transport = harness
+    await transport.start()
+    await transport.close()
+    await transport.close()
+
+
+async def test_inbound_queue_is_bounded_at_50_frames(
+    harness: tuple[FakeClock, FakeTransport],
+) -> None:
+    _, transport = harness
+    await transport.start()
+    frames = silence_frames(INBOUND_QUEUE_FRAMES + 10, sample_rate=16000)
+    for frame in frames:
+        transport.inject_audio(frame)
+    assert transport.inbound_dropped_frames == 10
+
+    received: list[AudioFrame] = []
+
+    async def consume() -> None:
+        await drain(transport.incoming_audio(), received)
+
+    task = asyncio.create_task(consume())
+    await asyncio.sleep(0)
+    await transport.close()
+    await asyncio.wait_for(task, timeout=1.0)
+    assert received == frames[10:]
+
+
+async def test_fake_play_rejects_frames_that_are_not_24khz_20ms(
+    harness: tuple[FakeClock, FakeTransport],
+) -> None:
+    _, transport = harness
+    await transport.start()
+    with pytest.raises(ValueError, match="24 kHz"):
+        await transport.play(
+            AudioFrame(pcm=np.zeros(320, dtype=np.int16), sample_rate=16000, t_mono_ns=0)
+        )
+    with pytest.raises(ValueError, match="480 samples"):
+        await transport.play(
+            AudioFrame(pcm=np.zeros(481, dtype=np.int16), sample_rate=24000, t_mono_ns=0)
+        )
+
+
+def test_fake_inject_audio_rejects_non_16k(harness: tuple[FakeClock, FakeTransport]) -> None:
+    _, transport = harness
+    with pytest.raises(ValueError, match="16 kHz"):
+        transport.inject_audio(outbound_frame(turn_id=None))
