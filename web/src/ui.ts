@@ -3,6 +3,7 @@
  * `SessionState`, so main.ts can call it after every reducer step.
  */
 
+import { buildHudLayout, renderHud } from "./hud";
 import type { SessionState, TurnView } from "./state";
 
 export const AI_BANNER_TEXT = "You are talking to an AI";
@@ -83,4 +84,7 @@ export function renderSession(state: SessionState): void {
 
   renderCallerTranscript(state);
   renderAgentTranscript(state);
+
+  const metrics = state.turns.flatMap((turn) => (turn.metrics === null ? [] : [turn.metrics]));
+  renderHud(byId<HTMLElement>("hud"), buildHudLayout(metrics));
 }

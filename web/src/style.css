@@ -198,3 +198,65 @@ button#connect:disabled {
 .hud {
   margin-top: 1.25rem;
 }
+
+.hud-svg {
+  width: 100%;
+  height: auto;
+  font-size: 11px;
+}
+
+.hud-heading {
+  fill: #9fb0cc;
+  font-size: 12px;
+}
+
+.hud-label,
+.hud-total {
+  fill: #c9d4e8;
+}
+
+.hud-total {
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-bar {
+  fill: #4c7dff;
+}
+
+.hud-bar.stage-endpoint {
+  fill: #3f8f5f;
+}
+
+.hud-bar.stage-asr_final {
+  fill: #5b8dd9;
+}
+
+.hud-bar.stage-eot_decision {
+  fill: #8a7fd4;
+}
+
+.hud-bar.stage-llm_ttft {
+  fill: #d9a441;
+}
+
+.hud-bar.stage-tts_first_audio {
+  fill: #c96a9b;
+}
+
+.hud-bar.stage-first_frame_out {
+  fill: #4fbfa8;
+}
+
+.hud-bar.missing {
+  fill: transparent;
+  stroke: #6d6f85;
+  stroke-dasharray: 2 2;
+}
+
+.hud-row.interrupted .hud-bar {
+  opacity: 0.75;
+}
+
+.hud-row.interrupted .hud-total {
+  fill: #ffc9b3;
+}
