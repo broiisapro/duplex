@@ -1,0 +1,414 @@
+{
+  "$defs": {
+    "BookingExpect": {
+      "additionalProperties": false,
+      "description": "Expected state of one booking after the scenario, as a constraint set.",
+      "properties": {
+        "cancelled": {
+          "default": false,
+          "description": "True when the booking must be cancelled.",
+          "type": "boolean"
+        },
+        "hour": {
+          "anyOf": [
+            {
+              "maximum": 23,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exact hour, 24 h, local."
+        },
+        "hour_gte": {
+          "anyOf": [
+            {
+              "maximum": 23,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Earliest acceptable hour."
+        },
+        "hour_lte": {
+          "anyOf": [
+            {
+              "maximum": 23,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Latest acceptable hour."
+        },
+        "practitioner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Practitioner id."
+        },
+        "service": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Service id, e.g. 'initial_assessment'."
+        },
+        "weekday": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Weekday name in lowercase, e.g. 'tuesday'."
+        }
+      },
+      "type": "object"
+    },
+    "CancellationExpect": {
+      "additionalProperties": false,
+      "description": "Expected cancellation; a booking from this scenario must be cancelled.",
+      "properties": {
+        "cancelled": {
+          "default": true,
+          "description": "Always true for cancellation checks.",
+          "type": "boolean"
+        },
+        "hour": {
+          "anyOf": [
+            {
+              "maximum": 23,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exact hour, 24 h, local."
+        },
+        "hour_gte": {
+          "anyOf": [
+            {
+              "maximum": 23,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Earliest acceptable hour."
+        },
+        "hour_lte": {
+          "anyOf": [
+            {
+              "maximum": 23,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Latest acceptable hour."
+        },
+        "practitioner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Practitioner id."
+        },
+        "service": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Service id, e.g. 'initial_assessment'."
+        },
+        "weekday": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Weekday name in lowercase, e.g. 'tuesday'."
+        }
+      },
+      "type": "object"
+    },
+    "ClinicStateExpect": {
+      "additionalProperties": false,
+      "description": "The expected final clinic state after the call.",
+      "properties": {
+        "bookings": {
+          "description": "Bookings that must exist (and match the given constraints).",
+          "items": {
+            "$ref": "#/$defs/BookingExpect"
+          },
+          "type": "array"
+        },
+        "cancellations": {
+          "description": "Bookings that must exist and be cancelled.",
+          "items": {
+            "$ref": "#/$defs/CancellationExpect"
+          },
+          "type": "array"
+        },
+        "faq_mentions": {
+          "description": "Substrings the agent's transcript must contain (FAQ coverage).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "no_new_bookings": {
+          "default": false,
+          "description": "True when the scenario must not create any booking.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "Persona": {
+      "additionalProperties": false,
+      "description": "The LLM-driven caller profile for a persona scenario.",
+      "properties": {
+        "goal": {
+          "description": "What the caller is trying to achieve.",
+          "type": "string"
+        },
+        "personality": {
+          "default": "neutral",
+          "description": "How the caller behaves, e.g. 'impatient, interrupts long answers'.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal"
+      ],
+      "type": "object"
+    },
+    "ScenarioExpect": {
+      "additionalProperties": false,
+      "description": "Everything the scenario asserts about the run's outcome.",
+      "properties": {
+        "clinic_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClinicStateExpect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Expected final clinic state (tools and booking data)."
+        },
+        "disclosure_seen": {
+          "default": true,
+          "description": "Whether the AI disclosure must be the first agent utterance.",
+          "type": "boolean"
+        },
+        "guardrail_violations": {
+          "default": 0,
+          "description": "Maximum allowed guardrail violations (normally 0).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "task_success": {
+          "default": true,
+          "description": "Whether the scenario counts toward the task-success metric.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ScenarioTurn": {
+      "additionalProperties": false,
+      "description": "One caller utterance plus its timing directives.",
+      "properties": {
+        "after_agent_silence_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Start speaking this long after the agent's audio went silent."
+        },
+        "backchannel_at_agent_audio_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Emit a non-interrupting backchannel this long into the agent's audio."
+        },
+        "interrupt_after_agent_audio_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Start speaking this long into the agent's audio (barge-in)."
+        },
+        "noise": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Noise mixed into the caller stream, 'pink@-30dB' style."
+        },
+        "say": {
+          "description": "What the caller says (synthesized with the caller voice).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "say"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One scripted eval scenario.",
+  "properties": {
+    "caller_voice": {
+      "default": "am_adam",
+      "description": "Kokoro voice id for the caller; must differ from the agent voice.",
+      "type": "string"
+    },
+    "expect": {
+      "$ref": "#/$defs/ScenarioExpect",
+      "description": "Expected outcome constraints."
+    },
+    "family": {
+      "description": "Scenario family for suite selection.",
+      "enum": [
+        "booking",
+        "reschedule",
+        "cancel",
+        "faq",
+        "interruption",
+        "backchannel",
+        "noise",
+        "guardrail",
+        "echo_leak",
+        "persona"
+      ],
+      "type": "string"
+    },
+    "id": {
+      "description": "Unique scenario id, e.g. 'booking_basic_tuesday'.",
+      "type": "string"
+    },
+    "max_turns": {
+      "default": 12,
+      "description": "The call must end within this many caller turns.",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "persona": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Persona"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Set for family='persona'; the LLM persona driving the caller."
+    },
+    "schema_version": {
+      "const": "scenario.v1",
+      "default": "scenario.v1",
+      "description": "Scenario schema version; always 'scenario.v1' for this shape.",
+      "type": "string"
+    },
+    "seed": {
+      "default": 1234,
+      "description": "Seed for this scenario's sampling (voice, noise, persona).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "turns": {
+      "description": "Caller turns in order.",
+      "items": {
+        "$ref": "#/$defs/ScenarioTurn"
+      },
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "family",
+    "turns"
+  ],
+  "title": "Scenario",
+  "type": "object"
+}

@@ -1,0 +1,597 @@
+{
+  "$defs": {
+    "AgentState": {
+      "enum": [
+        "listening",
+        "thinking",
+        "speaking",
+        "paused",
+        "interrupted"
+      ],
+      "type": "string"
+    },
+    "AgentStateEvent": {
+      "additionalProperties": false,
+      "description": "The agent's turn-taking state changed.",
+      "properties": {
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/AgentState"
+        },
+        "type": {
+          "const": "agent.state",
+          "default": "agent.state",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "seq",
+        "state"
+      ],
+      "type": "object"
+    },
+    "AgentTextEvent": {
+      "additionalProperties": false,
+      "description": "A chunk of agent text as it is spoken; ``played`` is False once cut short.",
+      "properties": {
+        "chunk_index": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "played": {
+          "type": "boolean"
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "turn_id": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "agent.text",
+          "default": "agent.text",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "seq",
+        "turn_id",
+        "chunk_index",
+        "text",
+        "played"
+      ],
+      "type": "object"
+    },
+    "ClientEvent": {
+      "discriminator": {
+        "mapping": {
+          "client.hello": "#/$defs/ClientHelloEvent",
+          "consent.update": "#/$defs/ConsentUpdateEvent"
+        },
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ConsentUpdateEvent"
+        },
+        {
+          "$ref": "#/$defs/ClientHelloEvent"
+        }
+      ]
+    },
+    "ClientHelloEvent": {
+      "additionalProperties": false,
+      "description": "First client message: user agent, browser AEC flag, headphone flag.",
+      "properties": {
+        "aec": {
+          "type": "boolean"
+        },
+        "headphones": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "client.hello",
+          "default": "client.hello",
+          "type": "string"
+        },
+        "ua": {
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "seq",
+        "ua",
+        "aec"
+      ],
+      "type": "object"
+    },
+    "ConsentUpdateEvent": {
+      "additionalProperties": false,
+      "description": "The caller toggled recording consent.",
+      "properties": {
+        "recording": {
+          "type": "boolean"
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "consent.update",
+          "default": "consent.update",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "seq",
+        "recording"
+      ],
+      "type": "object"
+    },
+    "GuardrailEvent": {
+      "additionalProperties": false,
+      "description": "A guardrail fired. Known kinds: ``blocked`` (a policy-blocked tool call),\n``medical``, ``emergency``, ``off_domain`` (see PRD FR-1.17/FR-1.18).",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "guardrail",
+          "default": "guardrail",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "seq",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ServerEvent": {
+      "discriminator": {
+        "mapping": {
+          "agent.state": "#/$defs/AgentStateEvent",
+          "agent.text": "#/$defs/AgentTextEvent",
+          "guardrail": "#/$defs/GuardrailEvent",
+          "session.end": "#/$defs/SessionEndEvent",
+          "session.ready": "#/$defs/SessionReadyEvent",
+          "tool.call": "#/$defs/ToolCallMadeEvent",
+          "tool.result": "#/$defs/ToolResultEvent",
+          "transcript.final": "#/$defs/TranscriptFinalEvent",
+          "transcript.partial": "#/$defs/TranscriptPartialEvent",
+          "turn.metrics": "#/$defs/TurnMetricsEvent"
+        },
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SessionReadyEvent"
+        },
+        {
+          "$ref": "#/$defs/AgentStateEvent"
+        },
+        {
+          "$ref": "#/$defs/TranscriptPartialEvent"
+        },
+        {
+          "$ref": "#/$defs/TranscriptFinalEvent"
+        },
+        {
+          "$ref": "#/$defs/AgentTextEvent"
+        },
+        {
+          "$ref": "#/$defs/ToolCallMadeEvent"
+        },
+        {
+          "$ref": "#/$defs/ToolResultEvent"
+        },
+        {
+          "$ref": "#/$defs/TurnMetricsEvent"
+        },
+        {
+          "$ref": "#/$defs/GuardrailEvent"
+        },
+        {
+          "$ref": "#/$defs/SessionEndEvent"
+        }
+      ]
+    },
+    "SessionEndEvent": {
+      "additionalProperties": false,
+      "description": "The session ended; ``reason`` is a short machine-readable string.",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "session.end",
+          "default": "session.end",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "seq",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "SessionReadyEvent": {
+      "additionalProperties": false,
+      "description": "The agent joined the room and is ready to listen.",
+      "properties": {
+        "disclosure_text": {
+          "type": "string"
+        },
+        "recording": {
+          "type": "boolean"
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "session.ready",
+          "default": "session.ready",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "seq",
+        "disclosure_text",
+        "recording"
+      ],
+      "type": "object"
+    },
+    "StagesMs": {
+      "additionalProperties": false,
+      "description": "Per-stage server durations in milliseconds for one agent turn.\n\nThe keys are the PRD section 9 stage names; ``v2v_server_ms`` on\n:class:`TurnMetricsEvent` is the server-side sum, not the caller-measured\nvoice-to-voice latency (which only the caller's clock may compute).",
+      "properties": {
+        "asr_final": {
+          "type": "number"
+        },
+        "endpoint": {
+          "type": "number"
+        },
+        "eot_decision": {
+          "type": "number"
+        },
+        "first_frame_out": {
+          "type": "number"
+        },
+        "llm_ttft": {
+          "type": "number"
+        },
+        "tts_first_audio": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "endpoint",
+        "asr_final",
+        "eot_decision",
+        "llm_ttft",
+        "tts_first_audio",
+        "first_frame_out"
+      ],
+      "type": "object"
+    },
+    "ToolCallMadeEvent": {
+      "additionalProperties": false,
+      "description": "The agent is invoking a tool; ``args_masked`` has PII masked out.",
+      "properties": {
+        "args_masked": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "turn_id": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "tool.call",
+          "default": "tool.call",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "seq",
+        "turn_id",
+        "name",
+        "args_masked"
+      ],
+      "type": "object"
+    },
+    "ToolResultEvent": {
+      "additionalProperties": false,
+      "description": "A tool call finished; ``summary`` is a short, PII-free description.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "turn_id": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "tool.result",
+          "default": "tool.result",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "seq",
+        "turn_id",
+        "name",
+        "ok",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "TranscriptFinalEvent": {
+      "additionalProperties": false,
+      "description": "The committed transcript of a user turn.",
+      "properties": {
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "turn_id": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "transcript.final",
+          "default": "transcript.final",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "seq",
+        "turn_id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "TranscriptPartialEvent": {
+      "additionalProperties": false,
+      "description": "A streaming partial of the caller's current user turn.",
+      "properties": {
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "turn_id": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "transcript.partial",
+          "default": "transcript.partial",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "seq",
+        "turn_id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "TurnMetricsEvent": {
+      "additionalProperties": false,
+      "description": "Per-turn latency waterfall, sent when the agent turn completes.",
+      "properties": {
+        "interrupted": {
+          "type": "boolean"
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "stages_ms": {
+          "$ref": "#/$defs/StagesMs"
+        },
+        "turn_id": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "turn.metrics",
+          "default": "turn.metrics",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "type": "integer"
+        },
+        "v2v_server_ms": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "session_id",
+        "seq",
+        "turn_id",
+        "interrupted",
+        "stages_ms",
+        "v2v_server_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ServerEvent"
+    },
+    {
+      "$ref": "#/$defs/ClientEvent"
+    }
+  ],
+  "title": "DataChannelEvent"
+}
