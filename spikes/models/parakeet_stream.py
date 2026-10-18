@@ -129,7 +129,7 @@ def main() -> None:
         # Batch baseline: full-context decode of the same clip.
         batch_timing = Timings("batch_transcribe_ms")
         batch_text = ""
-        for _ in range(3):
+        for _ in range(5):
             t0 = now_ns()
             batch = model.transcribe(str(TMP_DIR / "book_tuesday.wav"))
             batch_timing.add_ns(now_ns() - t0)
@@ -159,7 +159,7 @@ def main() -> None:
         write_wav16(extended_wav, extended, 16000)
         extended_batch = Timings("batch_extended_ms")
         extended_batch_text = ""
-        for _ in range(3):
+        for _ in range(5):
             t0 = now_ns()
             extended_batch_text = model.transcribe(str(extended_wav)).text
             extended_batch.add_ns(now_ns() - t0)
