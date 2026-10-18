@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_WEB_PORT, MAX_PORT_BASE, resolveWebPort } from "./ports";
+import {
+  DEFAULT_AGENT_PORT,
+  DEFAULT_WEB_PORT,
+  MAX_PORT_BASE,
+  resolveAgentPort,
+  resolveWebPort,
+} from "./ports";
 
 describe("resolveWebPort", () => {
   it("uses the documented default when the base is unset or empty", () => {
@@ -31,5 +37,19 @@ describe("resolveWebPort", () => {
     expect(() => resolveWebPort(String(MAX_PORT_BASE + 1))).toThrow(
       new RegExp(String(MAX_PORT_BASE)),
     );
+  });
+});
+
+describe("resolveAgentPort", () => {
+  it("uses 8080 when the base is unset and base + 80 otherwise", () => {
+    expect(resolveAgentPort(undefined)).toBe(DEFAULT_AGENT_PORT);
+    expect(resolveAgentPort("")).toBe(DEFAULT_AGENT_PORT);
+    expect(resolveAgentPort("18000")).toBe(18080);
+    expect(resolveAgentPort("10000")).toBe(10080);
+  });
+
+  it("validates the base like the web port does", () => {
+    expect(() => resolveAgentPort("abc")).toThrow(/DUPLEX_PORT_BASE/);
+    expect(() => resolveAgentPort(String(MAX_PORT_BASE + 1))).toThrow(/at most/);
   });
 });

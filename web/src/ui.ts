@@ -7,7 +7,7 @@ import type { SessionState, TurnView } from "./state";
 
 export const AI_BANNER_TEXT = "You are talking to an AI";
 
-function byId<T extends HTMLElement>(id: string): T {
+export function byId<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
   if (element === null) {
     throw new Error(`missing element #${id}`);
