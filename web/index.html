@@ -7,8 +7,36 @@
   </head>
   <body>
     <main id="app">
-      <h1>Duplex</h1>
-      <p class="clinic-note">Harbourview Physio (fictional demo clinic)</p>
+      <header class="app-header">
+        <h1>Duplex</h1>
+        <p class="clinic-note">Harbourview Physio (fictional demo clinic)</p>
+      </header>
+
+      <p id="ai-banner" class="ai-banner" role="status">You are talking to an AI</p>
+
+      <section class="controls" aria-label="Call controls">
+        <button id="connect" type="button">Connect</button>
+        <label class="consent">
+          <input id="consent" type="checkbox" />
+          Record this call (consent)
+        </label>
+        <span id="agent-state" class="agent-state" data-state="idle">idle</span>
+      </section>
+
+      <p id="session-status" class="status-line status-info" role="status">Not connected.</p>
+
+      <section class="panels">
+        <section class="panel">
+          <h2>Caller</h2>
+          <ol id="caller-transcript" class="transcript"></ol>
+        </section>
+        <section class="panel">
+          <h2>Agent</h2>
+          <ol id="agent-transcript" class="transcript"></ol>
+        </section>
+      </section>
+
+      <section id="hud" class="hud" aria-label="Latency"></section>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>
