@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
+from typing import Any
 
 import numpy as np
 import pytest
@@ -19,9 +20,14 @@ from duplex.core.protocols import TTSEngine
 from duplex.core.types import AudioFrame
 from duplex.testing.fakes import FAKE_TTS_VOICES, FakeTTS
 from duplex.testing.fixtures import drain
+from duplex.tts.kokoro_mlx import KokoroTTS
 
-IMPLEMENTATIONS: list[tuple[str, Callable[[], TTSEngine]]] = [
+IMPLEMENTATIONS: list[tuple[str, Any]] = [
     ("fake", FakeTTS),
+    (
+        "kokoro",
+        pytest.param(lambda: KokoroTTS(), marks=pytest.mark.mlx),
+    ),
 ]
 
 
@@ -53,6 +59,8 @@ async def test_frames_are_exactly_480_samples_at_24khz(tts: TTSEngine) -> None:
 
 
 async def test_total_audio_is_60ms_per_word(tts: TTSEngine) -> None:
+    if not isinstance(tts, FakeTTS):
+        pytest.skip("a fixed 60 ms per word is a FakeTTS behaviour; real engines vary")
     frames = await collect(tts.synthesize("one two three four", "af_heart", CancelToken()))
     total_samples = sum(len(frame.pcm) for frame in frames)
     assert total_samples == 4 * 1440  # 60 ms at 24 kHz per word
@@ -79,7 +87,11 @@ async def test_audio_is_deterministic(tts: TTSEngine) -> None:
     second = await collect(tts.synthesize("hello there", "af_heart", CancelToken()))
     assert len(first) == len(second)
     for left, right in zip(first, second, strict=True):
-        assert np.array_equal(left.pcm, right.pcm)
+        if not np.array_equal(left.pcm, right.pcm):
+            # Real engines may differ by one LSB on a handful of samples from
+            # Metal's non-deterministic float reduction order.
+            delta = np.abs(left.pcm.astype(np.int32) - right.pcm.astype(np.int32))
+            assert int(delta.max()) <= 1, f"max sample delta {int(delta.max())}"
 
 
 def test_voices_are_preset_ids(tts: TTSEngine) -> None:
