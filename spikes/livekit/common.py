@@ -12,7 +12,6 @@ import contextlib
 import json
 import math
 import os
-import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -243,23 +242,6 @@ async def connect(url: str, token: str, *, ice_tcp_only: bool = False) -> rtc.Ro
         )
     await room.connect(url, token, options)
     return room
-
-
-def stack_state() -> str:
-    result = subprocess.run(
-        ["docker", "ps", "--filter", f"name={PORT_BASE}", "--format", "{{.Names}}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return result.stdout.strip() or "(no containers for this base)"
-
-
-def dump(path: str, payload: dict[str, Any]) -> Path:
-    out = Path(path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(payload, indent=2, sort_keys=True))
-    return out
 
 
 def loadavg() -> list[float]:
