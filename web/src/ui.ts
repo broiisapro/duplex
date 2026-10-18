@@ -67,9 +67,9 @@ export function renderSession(state: SessionState): void {
 
   banner.textContent = AI_BANNER_TEXT;
 
+  // Stays enabled while connecting so an in-flight join can be cancelled.
   const inCall = state.phase === "live" || state.phase === "connecting";
   connect.textContent = inCall ? "Hang up" : "Connect";
-  connect.disabled = state.phase === "connecting";
 
   consent.checked = state.recording;
   consent.disabled = state.phase !== "live";

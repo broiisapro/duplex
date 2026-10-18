@@ -27,6 +27,9 @@ const MOCK_MODE = search.get("mock") === "1";
 let state: SessionState = initialSessionState();
 let mockRoom: MockRoom | null = null;
 let connection: RoomConnection | null = null;
+// Incremented on every start/end so an in-flight join that resolves after
+// the caller hung up disconnects itself instead of coming alive.
+let sessionTicket = 0;
 
 function apply(action: SessionAction): void {
   state = reduceSession(state, action);
@@ -51,6 +54,7 @@ function describeFailure(error: unknown): string {
 }
 
 async function startSession(): Promise<void> {
+  const ticket = ++sessionTicket;
   apply({ type: "connect-requested" });
 
   if (MOCK_MODE) {
@@ -63,21 +67,28 @@ async function startSession(): Promise<void> {
   }
 
   try {
-    connection = await connect({
+    const joining = await connect({
       agentBase: resolveAgentBaseUrl(window.location, search),
       audioElement: byId<HTMLAudioElement>("agent-audio"),
       onEvent: (event) => apply({ type: "session-event", event }),
       onDisconnected: (reason) => {
-        connection = null;
+        if (connection === joining) connection = null;
         apply({ type: "disconnected", reason });
       },
     });
+    if (ticket !== sessionTicket) {
+      void joining.disconnect();
+      return;
+    }
+    connection = joining;
   } catch (error) {
+    if (ticket !== sessionTicket) return;
     apply({ type: "failed", message: describeFailure(error) });
   }
 }
 
 function endSession(reason: string): void {
+  sessionTicket += 1;
   mockRoom?.stop();
   mockRoom = null;
   window.__duplexMock = undefined;
