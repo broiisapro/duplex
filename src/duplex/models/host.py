@@ -193,6 +193,13 @@ class ModelHost[T]:
             )
             self._thread.start()
 
+    def _ensure_open(self) -> None:
+        # Read through a call: the flag can change from another thread, so
+        # static analysis must not elide either check.
+        if self._closed:
+            msg = f"model host {self.name!r} is closed"
+            raise HostClosedError(msg)
+
     async def close(self) -> None:
         """Stop the worker and fail every pending request; idempotent.
 
@@ -237,9 +244,7 @@ class ModelHost[T]:
         starts, :class:`HostClosedError` after :meth:`close`, and re-raises
         whatever ``fn`` raises.
         """
-        if self._closed:
-            msg = f"model host {self.name!r} is closed"
-            raise HostClosedError(msg)
+        self._ensure_open()
         self.start()
         if self._load_error is not None:
             raise self._load_error
@@ -257,9 +262,7 @@ class ModelHost[T]:
             cancelled=threading.Event(),
         )
         with self._enqueue_lock:
-            if self._closed:
-                msg = f"model host {self.name!r} is closed"
-                raise HostClosedError(msg)
+            self._ensure_open()
             self._queue.put((-int(priority), next(self._sequence), request))
         try:
             return await future
