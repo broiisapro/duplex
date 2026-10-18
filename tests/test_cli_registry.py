@@ -9,6 +9,7 @@ stays fast.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import time
@@ -20,6 +21,14 @@ from duplex.cli import app as duplex_app
 from duplex_eval.cli import app as duplex_eval_app
 
 runner = CliRunner()
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def plain(text: str) -> str:
+    """Help output without ANSI colour: Rich forces colour when CI=true is set."""
+    return _ANSI_RE.sub("", text)
+
 
 # (sub)command argv for `duplex`, as listed in its help output.
 DUPLEX_COMMANDS: list[tuple[str, ...]] = [
@@ -75,8 +84,8 @@ def test_duplex_commands_registered(argv: tuple[str, ...]) -> None:
     """Every listed (sub)command answers --help with its own usage line."""
     result = runner.invoke(duplex_app, [*argv, "--help"])
     assert result.exit_code == 0, result.output
-    assert "Usage" in result.output
-    assert argv[-1] in result.output
+    assert "Usage" in plain(result.output)
+    assert argv[-1] in plain(result.output)
 
 
 @pytest.mark.parametrize("argv", DUPLEX_EVAL_COMMANDS, ids=lambda argv: " ".join(argv))
@@ -84,8 +93,8 @@ def test_duplex_eval_commands_registered(argv: tuple[str, ...]) -> None:
     """Every listed (sub)command answers --help with its own usage line."""
     result = runner.invoke(duplex_eval_app, [*argv, "--help"])
     assert result.exit_code == 0, result.output
-    assert "Usage" in result.output
-    assert argv[-1] in result.output
+    assert "Usage" in plain(result.output)
+    assert argv[-1] in plain(result.output)
 
 
 @pytest.mark.parametrize(
@@ -97,7 +106,7 @@ def test_duplex_stubs_exit_2(argv: tuple[str, ...], name: str, epic: str) -> Non
     """Stubs exit 2 and name their epic on stderr."""
     result = runner.invoke(duplex_app, list(argv))
     assert result.exit_code == 2, result.output
-    assert f"{name}: {STUB_HELP} (Epic {epic})" in result.stderr
+    assert f"{name}: {STUB_HELP} (Epic {epic})" in plain(result.stderr)
 
 
 @pytest.mark.parametrize(
@@ -109,18 +118,19 @@ def test_duplex_eval_stubs_exit_2(argv: tuple[str, ...], name: str, epic: str) -
     """Stubs exit 2 and name their epic on stderr."""
     result = runner.invoke(duplex_eval_app, list(argv))
     assert result.exit_code == 2, result.output
-    assert f"{name}: {STUB_HELP} (Epic {epic})" in result.stderr
+    assert f"{name}: {STUB_HELP} (Epic {epic})" in plain(result.stderr)
 
 
 def test_duplex_options_match_the_prd() -> None:
     """Option names match the PRD spelling exactly (later agents fill bodies)."""
     result = runner.invoke(duplex_app, ["models", "pull", "--help"])
-    assert "--profile" in result.output
+    assert "--profile" in plain(result.output)
 
     result = runner.invoke(duplex_app, ["recordings", "purge", "--help"])
-    assert "--older-than" in result.output
+    assert "--older-than" in plain(result.output)
 
     result = runner.invoke(duplex_eval_app, ["run", "--help"])
+    help_text = plain(result.output)
     for option in (
         "--suite",
         "--engines",
@@ -132,11 +142,12 @@ def test_duplex_options_match_the_prd() -> None:
         "--repeat",
         "--caller-hears",
     ):
-        assert option in result.output, option
+        assert option in help_text, option
 
     result = runner.invoke(duplex_eval_app, ["asr-bench", "--help"])
+    help_text = plain(result.output)
     for option in ("--dataset", "--n", "--seed", "--max-wer"):
-        assert option in result.output, option
+        assert option in help_text, option
 
 
 def test_cli_import_does_not_pull_heavy_modules() -> None:
@@ -164,5 +175,5 @@ def test_help_stays_fast() -> None:
     result = runner.invoke(duplex_app, ["--help"])
     elapsed = time.perf_counter() - start
     assert result.exit_code == 0, result.output
-    assert "Usage" in result.output
+    assert "Usage" in plain(result.output)
     assert elapsed < 1.0, f"duplex --help took {elapsed:.3f}s"
