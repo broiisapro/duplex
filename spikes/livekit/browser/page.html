@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Duplex spike — LiveKit browser participant</title>
+    <script type="importmap">
+      {"imports": {"livekit-client": "/web/node_modules/livekit-client/dist/livekit-client.esm.mjs"}}
+    </script>
+  </head>
+  <body>
+    <p id="status">connecting…</p>
+    <script type="module">
+      import {
+        Room,
+        RoomEvent,
+        Track,
+        createLocalAudioTrack,
+      } from "livekit-client";
+
+      const params = new URLSearchParams(location.search);
+      const mode = params.get("mode");
+      const url = params.get("url");
+      const token = params.get("token");
+      const holdMs = Number(params.get("hold_ms") ?? "8000");
+
+      const state = {
+        mode,
+        connected: false,
+        published: false,
+        subscribed: false,
+        error: null,
+      };
+      window.__state = state;
+      const status = document.getElementById("status");
+
+      const room = new Room({ dynacast: false });
+      window.__room = room;
+
+      room.on(RoomEvent.Connected, () => {
+        state.connected = true;
+        status.textContent = "connected";
+      });
+      room.on(RoomEvent.Disconnected, () => {
+        state.connected = false;
+      });
+      room.on(RoomEvent.TrackSubscribed, (track) => {
+        if (track.kind !== Track.Kind.Audio) return;
+        state.subscribed = true;
+        window.__remoteTrack = track;
+        const element = track.attach();
+        document.body.appendChild(element);
+      });
+      room.on(RoomEvent.TrackUnsubscribed, (track) => {
+        state.subscribed = false;
+      });
+
+      async function collectStats() {
+        const track = window.__remoteTrack ?? window.__localTrack;
+        if (!track) return null;
+        const report = await track.getRTCStatsReport();
+        if (!report) return null;
+        const entries = new Map();
+        report.forEach((entry) => entries.set(entry.id, entry));
+        const result = {
+          inbound: [],
+          outbound: [],
+          selected_pairs: [],
+        };
+        report.forEach((entry) => {
+          if (entry.type === "inbound-rtp" && entry.kind === "audio") {
+            result.inbound.push({
+              bytesReceived: entry.bytesReceived,
+              packetsReceived: entry.packetsReceived,
+              totalSamplesReceived: entry.totalSamplesReceived ?? null,
+              audioLevel: entry.audioLevel ?? null,
+              jitter: entry.jitter ?? null,
+              codecId: entry.codecId ?? null,
+            });
+          } else if (entry.type === "outbound-rtp" && entry.kind === "audio") {
+            result.outbound.push({
+              bytesSent: entry.bytesSent,
+              packetsSent: entry.packetsSent,
+              totalSamplesSent: entry.totalSamplesSent ?? null,
+              audioLevel: entry.audioLevel ?? null,
+            });
+          } else if (entry.type === "candidate-pair" && entry.nominated) {
+            const local = entries.get(entry.localCandidateId);
+            const remote = entries.get(entry.remoteCandidateId);
+            result.selected_pairs.push({
+              state: entry.state,
+              protocol: local?.protocol ?? remote?.protocol ?? null,
+              local: local ? `${local.address}:${local.port}` : null,
+              remote: remote ? `${remote.address}:${remote.port}` : null,
+            });
+          }
+        });
+        return result;
+      }
+
+      async function main() {
+        state.stage = "connecting";
+        await room.connect(url, token);
+        if (mode === "publish") {
+          state.stage = "get-user-media";
+          const track = await createLocalAudioTrack({
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+          });
+          state.stage = "publishing";
+          await room.localParticipant.publishTrack(track);
+          window.__localTrack = track;
+          state.published = true;
+          status.textContent = "publishing";
+        } else {
+          state.stage = "subscribed";
+          status.textContent = "subscribed";
+        }
+        await new Promise((resolve) => setTimeout(resolve, holdMs));
+        state.stats = await collectStats();
+        state.hold_done = true;
+        status.textContent = "stats collected";
+      }
+
+      main().catch((error) => {
+        state.error = String(error && error.stack ? error.stack : error);
+        status.textContent = "error: " + error;
+      });
+    </script>
+  </body>
+</html>
