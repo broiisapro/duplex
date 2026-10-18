@@ -10,15 +10,23 @@ Availability is derived, not stored on the shared slot objects: a slot is
 booked when ``_active_booking_by_slot`` maps it to a booking with status
 ``booked``. Cancelling removes that mapping, which frees the slot again.
 Rescheduling is modelled as a cancellation followed by a new booking.
+
+Booking and cancellation follow the propose/confirm protocol: propose creates
+an expiring :class:`~clinic.models.Proposal` with the read-back summary the
+agent must speak; confirm creates exactly one booking (or cancellation) even
+when the same proposal is confirmed many times concurrently. Confirmed
+proposals are remembered forever, so a repeated confirm is idempotent and
+returns the same ``booking_id``.
 """
 
 from __future__ import annotations
 
 import threading
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from uuid import uuid4
 
-from clinic.errors import not_found
+from clinic.errors import conflict, gone, not_found, unprocessable
 from clinic.models import (
     CLINIC_TZ,
     Booking,
@@ -32,14 +40,23 @@ from clinic.models import (
     SlotAvailability,
 )
 from clinic.seed import DEFAULT_SEED, generate, resolve_today
+from clinic.summary import format_cancellation_summary, format_summary
 
 #: How "now" is read for proposal expiry (injectable for tests).
 Clock = Callable[[], datetime]
+
+#: How long a proposal stays confirmable.
+PROPOSAL_TTL = timedelta(minutes=5)
 
 
 def _default_clock() -> datetime:
     """The real current time, aware, in the clinic timezone."""
     return datetime.now(CLINIC_TZ)
+
+
+def _new_id(prefix: str) -> str:
+    """A fresh opaque id, e.g. ``prop_3f9c1a2b4d5e``."""
+    return f"{prefix}_{uuid4().hex[:12]}"
 
 
 class ClinicStore:
@@ -183,6 +200,139 @@ class ClinicStore:
             if active_only:
                 bookings = [booking for booking in bookings if booking.status == "booked"]
             return bookings
+
+    # -- booking and cancellation -------------------------------------------
+
+    def propose_booking(
+        self,
+        *,
+        service_id: str,
+        slot_id: str,
+        caller_name: str | None = None,
+        phone: str | None = None,
+    ) -> Proposal:
+        """Create an expiring proposal for a free slot.
+
+        Errors: ``unknown_service`` / ``unknown_slot`` (404),
+        ``slot_service_mismatch`` (422) and ``slot_taken`` (409).
+        """
+        with self._lock:
+            service = self.get_service(service_id)
+            slot = self.get_slot(slot_id)
+            if service_id not in slot.service_ids:
+                raise unprocessable(
+                    "slot_service_mismatch",
+                    f"slot {slot_id!r} is for {list(slot.service_ids)!r}, not {service_id!r}",
+                )
+            if slot.id in self._active_booking_by_slot:
+                raise conflict("slot_taken", f"slot {slot_id!r} is already booked")
+            practitioner = self._practitioners_by_id[slot.practitioner_id]
+            proposal = Proposal(
+                proposal_id=_new_id("prop"),
+                kind="book",
+                slot_id=slot.id,
+                caller_name=caller_name,
+                phone=phone,
+                summary=format_summary(service, practitioner, slot),
+                expires_at=self.now() + PROPOSAL_TTL,
+            )
+            self._proposals[proposal.proposal_id] = proposal
+            return proposal
+
+    def confirm_booking(self, proposal_id: str) -> Booking:
+        """Confirm a booking proposal; idempotent per proposal.
+
+        Errors: ``proposal_not_found`` (404), ``wrong_proposal_kind`` (409),
+        ``proposal_expired`` (410) and ``slot_taken`` (409, when another
+        proposal for the same slot was confirmed first).
+        """
+        with self._lock:
+            proposal = self._proposals.get(proposal_id)
+            if proposal is None:
+                raise not_found("proposal_not_found", f"no proposal with id {proposal_id!r}")
+            if proposal.kind != "book":
+                raise conflict(
+                    "wrong_proposal_kind",
+                    f"proposal {proposal_id!r} is a {proposal.kind} proposal",
+                )
+            confirmed = self._proposal_results.get(proposal_id)
+            if confirmed is not None:
+                return self._bookings_by_id[confirmed]
+            if self.now() >= proposal.expires_at:
+                raise gone("proposal_expired", f"proposal {proposal_id!r} has expired")
+            slot_id = proposal.slot_id
+            if slot_id is None:  # pragma: no cover - the model validator forbids this
+                raise conflict("wrong_proposal_kind", f"proposal {proposal_id!r} has no slot")
+            slot = self._slots_by_id[slot_id]
+            holder = self._active_booking_by_slot.get(slot.id)
+            if holder is not None:
+                raise conflict("slot_taken", f"slot {slot.id!r} is already booked")
+            booking = Booking(
+                booking_id=_new_id("bk"),
+                slot=slot,
+                service=self._services_by_id[slot.service_ids[0]],
+                practitioner=self._practitioners_by_id[slot.practitioner_id],
+                status="booked",
+                created_at=self.now(),
+            )
+            self._bookings_by_id[booking.booking_id] = booking
+            self._active_booking_by_slot[slot.id] = booking.booking_id
+            self._proposal_results[proposal_id] = booking.booking_id
+            return booking
+
+    def propose_cancellation(self, booking_id: str) -> Proposal:
+        """Create an expiring proposal to cancel a booked appointment.
+
+        Errors: ``unknown_booking`` (404) and ``already_cancelled`` (409).
+        """
+        with self._lock:
+            booking = self.get_booking(booking_id)
+            if booking.status != "booked":
+                raise conflict("already_cancelled", f"booking {booking_id!r} is already cancelled")
+            proposal = Proposal(
+                proposal_id=_new_id("prop"),
+                kind="cancel",
+                booking_id=booking.booking_id,
+                summary=format_cancellation_summary(booking),
+                expires_at=self.now() + PROPOSAL_TTL,
+            )
+            self._proposals[proposal.proposal_id] = proposal
+            return proposal
+
+    def confirm_cancellation(self, booking_id: str, proposal_id: str) -> Booking:
+        """Confirm a cancellation proposal; idempotent per proposal.
+
+        Errors: ``unknown_booking`` / ``proposal_not_found`` (404),
+        ``wrong_proposal_kind`` / ``proposal_booking_mismatch`` /
+        ``already_cancelled`` (409) and ``proposal_expired`` (410).
+        """
+        with self._lock:
+            booking = self.get_booking(booking_id)
+            proposal = self._proposals.get(proposal_id)
+            if proposal is None:
+                raise not_found("proposal_not_found", f"no proposal with id {proposal_id!r}")
+            if proposal.kind != "cancel":
+                raise conflict(
+                    "wrong_proposal_kind",
+                    f"proposal {proposal_id!r} is a {proposal.kind} proposal",
+                )
+            if proposal.booking_id != booking.booking_id:
+                raise conflict(
+                    "proposal_booking_mismatch",
+                    f"proposal {proposal_id!r} is not for booking {booking_id!r}",
+                )
+            confirmed = self._proposal_results.get(proposal_id)
+            if confirmed is not None:
+                return self._bookings_by_id[confirmed]
+            if self.now() >= proposal.expires_at:
+                raise gone("proposal_expired", f"proposal {proposal_id!r} has expired")
+            if booking.status != "booked":
+                raise conflict("already_cancelled", f"booking {booking_id!r} is already cancelled")
+            cancelled = booking.model_copy(update={"status": "cancelled"})
+            self._bookings_by_id[booking.booking_id] = cancelled
+            self._active_booking_by_slot.pop(booking.slot.id, None)
+            self._proposal_results[proposal_id] = booking.booking_id
+            return cancelled
 
     # -- state ---------------------------------------------------------------
 
