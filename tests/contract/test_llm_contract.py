@@ -1,8 +1,10 @@
 """LLMProvider contract (frozen semantics: Done unless cancelled, one-token cancel).
 
-Parameterized over :data:`IMPLEMENTATIONS`; the MLX, remote and recorded
-providers join later (MLX behind the ``mlx`` marker, the remote one against a
-mock server).
+Parameterized over :data:`IMPLEMENTATIONS`; the MLX provider joins behind the
+``mlx`` marker and the remote one against a mock server in later issues.
+Assertions that a provider's *content* equals the fake's script are kept on
+``ScriptedProvider`` directly, so every implementation only has to satisfy the
+frozen shape of the protocol.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 
 import pytest
 
@@ -17,6 +20,7 @@ from duplex.core.cancel import CancelToken
 from duplex.core.clock import FakeClock
 from duplex.core.protocols import LLMProvider
 from duplex.core.types import Done, LLMEvent, TextDelta, ToolCallEvent, ToolSpec
+from duplex.llm.recorded import RecordedProvider
 from duplex.testing.fakes import ScriptedProvider
 from duplex.testing.fixtures import drain
 
@@ -35,8 +39,22 @@ TOOLS: list[ToolSpec] = [
     )
 ]
 
+#: Recorded fixture for the two requests this suite makes, generated from
+#: SCRIPT through the real ``RecordingProvider`` record path (the committed
+#: ``evals/fixtures/llm/sample.jsonl`` keys real conversations, so it cannot
+#: answer these synthetic requests). Replay is keyed by the request hash.
+RECORDED_FIXTURE = (
+    Path(__file__).resolve().parents[1] / "llm" / "fixtures" / "contract_recorded.jsonl"
+)
+
+
+def _recorded_implementation() -> LLMProvider:
+    return RecordedProvider(RECORDED_FIXTURE)
+
+
 IMPLEMENTATIONS: list[tuple[str, Callable[[], LLMProvider]]] = [
     ("scripted", lambda: ScriptedProvider([SCRIPT])),
+    ("recorded", _recorded_implementation),
 ]
 
 
@@ -74,10 +92,10 @@ async def test_tool_call_arguments_are_json_parseable(provider: LLMProvider) -> 
             assert isinstance(json.loads(event.args_json), dict)
 
 
-async def test_stream_records_the_request(provider: LLMProvider) -> None:
+async def test_stream_records_the_request() -> None:
+    provider = ScriptedProvider([SCRIPT])
     cancel = CancelToken()
     await collect(provider.stream([], TOOLS, cancel))
-    assert isinstance(provider, ScriptedProvider)
     messages, tools = provider.requests[-1]
     assert messages == []
     assert tools == TOOLS
