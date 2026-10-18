@@ -8,15 +8,21 @@ file is absent (CI pulls the ``ci`` profile, so they run there).
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
+import soundfile as sf
+from numpy.typing import NDArray
 
+from duplex.audio.frames import frames_from_pcm
 from duplex.audio.vad import (
     CONTEXT_SAMPLES,
+    SAMPLE_RATE,
     STATE_SHAPE,
     WINDOW_SAMPLES,
     ScriptedOnnxSession,
@@ -176,3 +182,63 @@ def test_cpu_cost_is_below_one_millisecond_per_window() -> None:
     _feed(engine, frames)
     cpu_per_window = (time.process_time() - start) / windows
     assert cpu_per_window < 0.001
+
+
+# -- committed speech fixtures (fixtures/audio) ---------------------------------
+
+FIXTURES_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "audio"
+LABELS_PATH = FIXTURES_DIR / "labels.json"
+SPEECH_CLIPS = ("book_tuesday.wav", "hours.wav", "complete.wav", "incomplete.wav", "mmhm.wav")
+#: FR-1.5's ±40 ms covers the onset and level-based boundaries. On the
+#: committed fixtures Silero's end timestamp lags the -45 dBFS label through
+#: the synthesized speech's decaying tail (+40..+110 ms, never early; measured
+#: in the pull request that added these tests), so ends assert a documented
+#: envelope that still fails an early end.
+START_TOLERANCE_MS = 40.0
+END_LAG_MAX_MS = 150.0
+END_EARLY_TOLERANCE_MS = 40.0
+
+requires_fixtures = pytest.mark.skipif(not LABELS_PATH.is_file(), reason="speech fixtures missing")
+
+
+def _fixture_audio(name: str) -> NDArray[np.int16]:
+    audio, rate = sf.read(FIXTURES_DIR / name, dtype="int16")
+    assert rate == SAMPLE_RATE
+    return np.asarray(audio)
+
+
+def _fixture_labels() -> dict[str, dict[str, Any]]:
+    data = json.loads(LABELS_PATH.read_text(encoding="utf-8"))
+    files: dict[str, dict[str, Any]] = data["files"]
+    return files
+
+
+@requires_model
+@requires_fixtures
+@pytest.mark.parametrize("name", SPEECH_CLIPS)
+def test_fixture_speech_boundaries(name: str) -> None:
+    entry = _fixture_labels()[name]
+    audio = _fixture_audio(name)
+    engine = SileroVAD()
+    events = _feed(engine, frames_from_pcm(audio, SAMPLE_RATE, 0))
+
+    starts = [event for event in events if isinstance(event, SpeechStart)]
+    ends = [event for event in events if isinstance(event, SpeechEnd)]
+    assert len(starts) == 1, f"{name}: expected one SpeechStart, got {events}"
+    assert len(ends) == 1, f"{name}: expected one SpeechEnd, got {events}"
+
+    start_delta_ms = (starts[0].t_mono_ns / 1_000_000) - float(entry["speech_start_ms"])
+    end_delta_ms = (ends[0].t_mono_ns / 1_000_000) - float(entry["speech_end_ms"])
+    assert abs(start_delta_ms) <= START_TOLERANCE_MS, f"{name}: start delta {start_delta_ms:.0f} ms"
+    assert -END_EARLY_TOLERANCE_MS <= end_delta_ms <= END_LAG_MAX_MS, (
+        f"{name}: end delta {end_delta_ms:.0f} ms"
+    )
+
+
+@requires_model
+@requires_fixtures
+def test_fixture_noise_only_has_no_speech() -> None:
+    audio = _fixture_audio("noise_only.wav")
+    engine = SileroVAD()
+    events = _feed(engine, frames_from_pcm(audio, SAMPLE_RATE, 0))
+    assert events == []

@@ -16,6 +16,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import soundfile as sf
 from numpy.typing import NDArray
 
 from duplex.turn.features import whisper_log_mel
@@ -168,3 +169,39 @@ def test_close_is_idempotent_and_stops_new_calls() -> None:
             asyncio.run(detector.p_complete(np.zeros(1600, dtype=np.int16)))
     finally:
         executor.shutdown(wait=True)
+
+
+# -- committed speech fixtures (fixtures/audio) ---------------------------------
+
+FIXTURES_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "audio"
+requires_fixtures = pytest.mark.skipif(
+    not (FIXTURES_DIR / "labels.json").is_file(), reason="speech fixtures missing"
+)
+
+
+def _fixture_clip(name: str) -> NDArray[np.int16]:
+    audio, rate = sf.read(FIXTURES_DIR / name, dtype="int16")
+    assert rate == 16000
+    return np.asarray(audio)
+
+
+@requires_model
+@requires_fixtures
+def test_complete_fixture_is_probably_complete() -> None:
+    detector = SmartTurn()
+    try:
+        probability = asyncio.run(detector.p_complete(_fixture_clip("complete.wav")))
+    finally:
+        detector.close()
+    assert probability >= 0.5, probability
+
+
+@requires_model
+@requires_fixtures
+def test_incomplete_fixture_is_not_probably_complete() -> None:
+    detector = SmartTurn()
+    try:
+        probability = asyncio.run(detector.p_complete(_fixture_clip("incomplete.wav")))
+    finally:
+        detector.close()
+    assert probability < 0.5, probability
