@@ -1,0 +1,12 @@
+# Preset voice ids the agent and the eval caller may use. One id per line;
+# `#` starts a comment. The set must equal the voice files pinned in
+# config/models.lock.toml, and no other voice id is ever accepted.
+#
+# Agent voice:
+af_heart
+# Caller voices (the eval harness and the fixtures):
+am_adam
+am_michael
+bf_emma
+af_bella
+bm_george
