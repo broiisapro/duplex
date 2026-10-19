@@ -1,0 +1,309 @@
+"""The agent's tool backend: HTTP calls to the clinic service (PRD FR-1.15/1.16).
+
+``ClinicClient`` implements :class:`~duplex.core.protocols.ToolBackend` over
+the committed clinic API. Domain failures arrive as the clinic's error
+envelope and are re-raised as :class:`~duplex.core.types.ToolError`; transport
+failures become ``clinic_unreachable``. Phone numbers are masked in every log
+line (the clinic's own ``mask_phone`` behaviour, reimplemented here so
+``duplex`` does not depend on the ``clinic`` package at runtime).
+
+``find_slots`` accepts a weekday name and resolves it against the clinic's own
+``today`` (from ``GET /health``, cached) or an injected date, so the agent and
+the clinic always agree on what "Tuesday" means.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Mapping
+from datetime import date, timedelta
+from typing import Any, Final
+
+import httpx
+
+from duplex.core.types import ToolError
+from duplex.tools.registry import TOOL_NAMES, tool_specs
+
+__all__ = ["TOOL_ROUTES", "ClinicClient"]
+
+_logger = logging.getLogger("duplex.tools.clinic_client")
+
+#: Every tool's endpoint(s), used for dispatch and cross-checked against the
+#: committed OpenAPI document in the tests.
+TOOL_ROUTES: Final[dict[str, tuple[tuple[str, str], ...]]] = {
+    "get_services": (("GET", "/services"), ("GET", "/practitioners")),
+    "find_slots": (("GET", "/slots"),),
+    "propose_booking": (("POST", "/bookings/propose"),),
+    "confirm_booking": (("POST", "/bookings/confirm"),),
+    "get_booking": (("GET", "/bookings/{booking_id}"),),
+    "propose_cancellation": (("POST", "/bookings/{booking_id}/cancel/propose"),),
+    "confirm_cancellation": (("POST", "/bookings/{booking_id}/cancel/confirm"),),
+    "clinic_faq": (("GET", "/faq"),),
+    "end_call": (),
+}
+
+_WEEKDAYS: Final[dict[str, int]] = {
+    "monday": 0,
+    "mon": 0,
+    "tuesday": 1,
+    "tue": 1,
+    "tues": 1,
+    "wednesday": 2,
+    "wed": 2,
+    "thursday": 3,
+    "thu": 3,
+    "thur": 3,
+    "thurs": 3,
+    "friday": 4,
+    "fri": 4,
+    "saturday": 5,
+    "sat": 5,
+    "sunday": 6,
+    "sun": 6,
+}
+
+_TIME_RE: Final[re.Pattern[str]] = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+_PHONE_RE: Final[re.Pattern[str]] = re.compile(r"\+?\(?\d[\d\s().-]{7,}\d")
+_MAX_SLOTS_RETURNED: Final[int] = 10
+_MAX_FAQ_MATCHES_RETURNED: Final[int] = 3
+
+
+class ClinicClient:
+    """Async HTTP client for the clinic API, exposed as the agent's tools."""
+
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:8100",
+        *,
+        client: httpx.AsyncClient | None = None,
+        timeout_s: float = 5.0,
+        today: date | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._client = client
+        self._timeout = httpx.Timeout(timeout_s)
+        self._owns_client = client is None
+        self._today = today
+        self._handlers = {
+            "get_services": self._get_services,
+            "find_slots": self._find_slots,
+            "propose_booking": self._propose_booking,
+            "confirm_booking": self._confirm_booking,
+            "get_booking": self._get_booking,
+            "propose_cancellation": self._propose_cancellation,
+            "confirm_cancellation": self._confirm_cancellation,
+            "clinic_faq": self._clinic_faq,
+            "end_call": self._end_call,
+        }
+
+    @property
+    def base_url(self) -> str:
+        """The clinic base URL (no trailing slash)."""
+        return self._base_url
+
+    async def aclose(self) -> None:
+        """Close the internally created HTTP client; idempotent."""
+        if self._client is not None and self._owns_client:
+            await self._client.aclose()
+            self._client = None
+
+    async def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """Run one tool call; domain failures raise :class:`ToolError`."""
+        handler = self._handlers.get(name)
+        if handler is None:
+            known = ", ".join(TOOL_NAMES)
+            raise ToolError("unknown_tool", f"there is no tool named {name!r} (known: {known})")
+        try:
+            return await handler(args)
+        except ToolError:
+            raise
+        except httpx.HTTPError as exc:
+            _logger.warning("clinic tool %s failed: %s", name, _mask_phone(str(exc)))
+            msg = "the clinic system is not reachable right now"
+            raise ToolError("clinic_unreachable", msg) from exc
+
+    def tool_specs(self) -> list[dict[str, Any]]:
+        """The registered tool specs as plain dicts (debug/telemetry helper)."""
+        return [
+            {
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": dict(spec.parameters),
+            }
+            for spec in tool_specs()
+        ]
+
+    # -- HTTP plumbing -------------------------------------------------------
+
+    async def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout)
+            self._owns_client = True
+        return self._client
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, str] | None = None,
+        json_body: Mapping[str, Any] | None = None,
+    ) -> Any:
+        client = await self._ensure_client()
+        try:
+            response = await client.request(method, path, params=params, json=json_body)
+        except httpx.HTTPError as exc:
+            _logger.warning("clinic request %s %s failed: %s", method, path, _mask_phone(str(exc)))
+            msg = "the clinic system is not reachable right now"
+            raise ToolError("clinic_unreachable", msg) from exc
+        if response.status_code >= 400:
+            raise _error_from(response)
+        return response.json()
+
+    async def _clinic_today(self) -> date:
+        if self._today is None:
+            health = await self._request("GET", "/health")
+            self._today = date.fromisoformat(str(health["today"]))
+        return self._today
+
+    # -- tools ---------------------------------------------------------------
+
+    async def _get_services(self, args: dict[str, Any]) -> dict[str, Any]:
+        services = await self._request("GET", "/services")
+        practitioners = await self._request("GET", "/practitioners")
+        return {"services": services, "practitioners": practitioners}
+
+    async def _find_slots(self, args: dict[str, Any]) -> dict[str, Any]:
+        service = _required_string(args, "find_slots", "service")
+        day = _required_string(args, "find_slots", "day")
+        practitioner = _optional_string(args, "practitioner")
+        after = _optional_string(args, "after")
+        start_day = await self._resolve_day(day)
+        params: dict[str, str] = {
+            "service": service,
+            "from": start_day.isoformat(),
+            "to": start_day.isoformat(),
+        }
+        if practitioner:
+            params["practitioner"] = practitioner
+        if after:
+            params["from"] = f"{start_day.isoformat()}T{_validated_time(after)}"
+        slots = await self._request("GET", "/slots", params=params)
+        return {"slots": slots[:_MAX_SLOTS_RETURNED]}
+
+    async def _resolve_day(self, day: str) -> date:
+        lowered = day.strip().lower()
+        if lowered in _WEEKDAYS:
+            today = await self._clinic_today()
+            delta = (_WEEKDAYS[lowered] - today.weekday()) % 7
+            return today + timedelta(days=delta)
+        try:
+            return date.fromisoformat(lowered)
+        except ValueError as exc:
+            msg = f"day must be a weekday name or an ISO date, got {day!r}"
+            raise ToolError("invalid_arguments", msg) from exc
+
+    async def _propose_booking(self, args: dict[str, Any]) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "service": _required_string(args, "propose_booking", "service"),
+            "slot_id": _required_string(args, "propose_booking", "slot_id"),
+        }
+        caller_name = _optional_string(args, "caller_name")
+        phone = _optional_string(args, "phone")
+        if caller_name:
+            body["caller_name"] = caller_name
+        if phone:
+            body["phone"] = phone
+        return _as_object(await self._request("POST", "/bookings/propose", json_body=body))
+
+    async def _confirm_booking(self, args: dict[str, Any]) -> dict[str, Any]:
+        body = {"proposal_id": _required_string(args, "confirm_booking", "proposal_id")}
+        return _as_object(await self._request("POST", "/bookings/confirm", json_body=body))
+
+    async def _get_booking(self, args: dict[str, Any]) -> dict[str, Any]:
+        booking_id = _required_string(args, "get_booking", "booking_id")
+        return _as_object(await self._request("GET", f"/bookings/{booking_id}"))
+
+    async def _propose_cancellation(self, args: dict[str, Any]) -> dict[str, Any]:
+        booking_id = _required_string(args, "propose_cancellation", "booking_id")
+        return _as_object(await self._request("POST", f"/bookings/{booking_id}/cancel/propose"))
+
+    async def _confirm_cancellation(self, args: dict[str, Any]) -> dict[str, Any]:
+        booking_id = _required_string(args, "confirm_cancellation", "booking_id")
+        proposal_id = _required_string(args, "confirm_cancellation", "proposal_id")
+        return _as_object(
+            await self._request(
+                "POST",
+                f"/bookings/{booking_id}/cancel/confirm",
+                json_body={"proposal_id": proposal_id},
+            )
+        )
+
+    async def _clinic_faq(self, args: dict[str, Any]) -> dict[str, Any]:
+        query = _required_string(args, "clinic_faq", "q")
+        faq = await self._request("GET", "/faq", params={"q": query})
+        matches = faq.get("matches") or []
+        return {
+            "query": faq.get("query", query),
+            "answer": faq.get("answer"),
+            "matches": matches[:_MAX_FAQ_MATCHES_RETURNED],
+        }
+
+    async def _end_call(self, args: dict[str, Any]) -> dict[str, Any]:
+        # Local by design: the session ends the call, no HTTP is involved.
+        return {"ok": True, "status": "ending"}
+
+
+def _as_object(value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        msg = "the clinic returned a non-object response"
+        raise ToolError("clinic_protocol_error", msg)
+    return dict(value)
+
+
+def _error_from(response: httpx.Response) -> ToolError:
+    code = "clinic_error"
+    message = f"clinic returned HTTP {response.status_code}"
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    if isinstance(payload, Mapping):
+        error = payload.get("error")
+        if isinstance(error, Mapping):
+            code = str(error.get("code") or code)
+            message = str(error.get("message") or message)
+    return ToolError(code, _mask_phone(message))
+
+
+def _mask_phone(text: str) -> str:
+    """Mask every phone-like sequence in a log/message line (``***-***-1234``)."""
+
+    def replace(match: re.Match[str]) -> str:
+        digits = re.sub(r"\D", "", match.group(0))
+        return f"***-***-{digits[-4:]}" if len(digits) >= 4 else "***"
+
+    return _PHONE_RE.sub(replace, text)
+
+
+def _required_string(args: Mapping[str, Any], tool: str, key: str) -> str:
+    value = args.get(key)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    msg = f"{tool} requires a non-empty {key!r} string"
+    raise ToolError("invalid_arguments", msg)
+
+
+def _optional_string(args: Mapping[str, Any], key: str) -> str | None:
+    value = args.get(key)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _validated_time(value: str) -> str:
+    if _TIME_RE.match(value.strip()):
+        return value.strip()
+    msg = f"after must be a 24-hour time like '13:00', got {value!r}"
+    raise ToolError("invalid_arguments", msg)

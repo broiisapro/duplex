@@ -1,0 +1,203 @@
+"""``ClinicClient`` against a live in-process clinic (httpx ASGI transport)."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from datetime import date
+
+import httpx
+import pytest
+
+from clinic.app import create_app
+from duplex.core.types import ToolError
+from duplex.tools.clinic_client import ClinicClient, _mask_phone
+
+TODAY = date(2026, 10, 18)  # a Sunday; Tuesday is the 20th
+BASE = "http://clinic.test"
+
+
+@pytest.fixture
+async def http_client() -> AsyncIterator[httpx.AsyncClient]:
+    app = create_app(seed=1234, today=TODAY, admin=True)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
+        yield client
+
+
+@pytest.fixture
+async def clinic(http_client: httpx.AsyncClient) -> AsyncIterator[ClinicClient]:
+    client = ClinicClient(BASE, client=http_client)
+    yield client
+    await client.aclose()
+
+
+def test_mask_phone_masks_every_phone_like_sequence() -> None:
+    assert _mask_phone("call +1 555 010 0134 now") == "call ***-***-0134 now"
+    assert _mask_phone("(416) 555-0199") == "***-***-0199"
+    assert _mask_phone("no phone here") == "no phone here"
+
+
+async def test_get_services_returns_services_and_practitioners(
+    clinic: ClinicClient,
+) -> None:
+    result = await clinic.call("get_services", {})
+    service_ids = {service["id"] for service in result["services"]}
+    assert {"initial_assessment", "follow_up", "sports_massage"} <= service_ids
+    assert any(p["name"] == "Dana Whitfield" for p in result["practitioners"])
+
+
+async def test_find_slots_resolves_a_weekday_against_the_clinic_today(
+    clinic: ClinicClient,
+) -> None:
+    result = await clinic.call("find_slots", {"service": "initial_assessment", "day": "tuesday"})
+    slots = result["slots"]
+    assert slots
+    assert all(slot["start"].startswith("2026-10-20") for slot in slots)
+
+
+async def test_find_slots_accepts_an_iso_date_and_filters_by_time(
+    clinic: ClinicClient,
+) -> None:
+    result = await clinic.call(
+        "find_slots",
+        {"service": "initial_assessment", "day": "2026-10-21", "after": "13:00"},
+    )
+    slots = result["slots"]
+    assert slots
+    assert all(slot["start"].startswith("2026-10-21T1") for slot in slots)
+    assert all(int(slot["start"][11:13]) >= 13 for slot in slots)
+
+
+async def test_find_slots_caps_the_number_of_options(clinic: ClinicClient) -> None:
+    result = await clinic.call("find_slots", {"service": "follow_up", "day": "monday"})
+    assert 0 < len(result["slots"]) <= 10
+
+
+async def test_find_slots_rejects_an_unparseable_day(clinic: ClinicClient) -> None:
+    with pytest.raises(ToolError) as excinfo:
+        await clinic.call("find_slots", {"service": "follow_up", "day": "someday"})
+    assert excinfo.value.code == "invalid_arguments"
+
+
+async def test_find_slots_rejects_a_bad_time(clinic: ClinicClient) -> None:
+    with pytest.raises(ToolError) as excinfo:
+        await clinic.call(
+            "find_slots", {"service": "follow_up", "day": "tuesday", "after": "25:99"}
+        )
+    assert excinfo.value.code == "invalid_arguments"
+
+
+async def test_propose_then_confirm_creates_a_booking(clinic: ClinicClient) -> None:
+    slots = (await clinic.call("find_slots", {"service": "follow_up", "day": "tuesday"}))["slots"]
+    proposal = await clinic.call(
+        "propose_booking",
+        {
+            "service": "follow_up",
+            "slot_id": slots[0]["id"],
+            "caller_name": "Alex Morgan",
+            "phone": "+1 555 010 0134",
+        },
+    )
+    assert set(proposal) == {"proposal_id", "summary", "expires_at"}
+    assert "Tuesday" in proposal["summary"]
+    confirmed = await clinic.call("confirm_booking", {"proposal_id": proposal["proposal_id"]})
+    booking = await clinic.call("get_booking", {"booking_id": confirmed["booking_id"]})
+    assert booking["status"] == "booked"
+    assert booking["service"]["id"] == "follow_up"
+
+
+async def test_cancellation_flow(clinic: ClinicClient) -> None:
+    slots = (await clinic.call("find_slots", {"service": "follow_up", "day": "wednesday"}))["slots"]
+    proposal = await clinic.call(
+        "propose_booking", {"service": "follow_up", "slot_id": slots[0]["id"]}
+    )
+    confirmed = await clinic.call("confirm_booking", {"proposal_id": proposal["proposal_id"]})
+    booking_id = confirmed["booking_id"]
+
+    cancel_proposal = await clinic.call("propose_cancellation", {"booking_id": booking_id})
+    assert cancel_proposal["summary"].startswith("cancel the")
+    await clinic.call(
+        "confirm_cancellation",
+        {"booking_id": booking_id, "proposal_id": cancel_proposal["proposal_id"]},
+    )
+    booking = await clinic.call("get_booking", {"booking_id": booking_id})
+    assert booking["status"] == "cancelled"
+
+
+async def test_clinic_faq_returns_the_best_answer(clinic: ClinicClient) -> None:
+    result = await clinic.call("clinic_faq", {"q": "is there parking at the clinic?"})
+    assert result["answer"]
+    assert len(result["matches"]) <= 3
+
+
+async def test_clinic_domain_errors_keep_the_clinic_code(clinic: ClinicClient) -> None:
+    with pytest.raises(ToolError) as excinfo:
+        await clinic.call("propose_booking", {"service": "follow_up", "slot_id": "slot_nope"})
+    assert excinfo.value.code == "unknown_slot"
+
+    with pytest.raises(ToolError) as excinfo:
+        await clinic.call("confirm_booking", {"proposal_id": "prop_nope"})
+    assert excinfo.value.code == "proposal_not_found"
+
+
+async def test_missing_arguments_raise_invalid_arguments(clinic: ClinicClient) -> None:
+    with pytest.raises(ToolError) as excinfo:
+        await clinic.call("find_slots", {"day": "tuesday"})
+    assert excinfo.value.code == "invalid_arguments"
+    with pytest.raises(ToolError) as excinfo:
+        await clinic.call("clinic_faq", {})
+    assert excinfo.value.code == "invalid_arguments"
+
+
+async def test_unknown_tool_raises_unknown_tool(clinic: ClinicClient) -> None:
+    with pytest.raises(ToolError) as excinfo:
+        await clinic.call("order_pizza", {})
+    assert excinfo.value.code == "unknown_tool"
+
+
+async def test_end_call_is_handled_locally() -> None:
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(500)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=BASE)
+    client = ClinicClient(BASE, client=http)
+    assert await client.call("end_call", {}) == {"ok": True, "status": "ending"}
+    assert requests == []
+    await client.aclose()
+
+
+async def test_transport_failure_maps_to_clinic_unreachable() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=BASE)
+    client = ClinicClient(BASE, client=http)
+    with pytest.raises(ToolError) as excinfo:
+        await client.call("get_services", {})
+    assert excinfo.value.code == "clinic_unreachable"
+    await client.aclose()
+
+
+async def test_clinic_error_messages_are_phone_masked(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/services":
+            return httpx.Response(
+                404,
+                json={"error": {"code": "nope", "message": "call +1 555 010 0134"}},
+            )
+        return httpx.Response(200, json=[])
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=BASE)
+    client = ClinicClient(BASE, client=http)
+    with caplog.at_level(logging.WARNING), pytest.raises(ToolError) as excinfo:
+        await client.call("get_services", {})
+    assert "555 010 0134" not in str(excinfo.value)
+    assert "***-***-0134" in str(excinfo.value)
+    assert "555 010 0134" not in caplog.text
+    await client.aclose()
