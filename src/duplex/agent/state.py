@@ -23,8 +23,9 @@ turn takes the next id. The session tags partials of an open user turn with
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Final, Literal, get_args
 
 from duplex.core.events import AgentState
@@ -59,48 +60,51 @@ type TurnInput = Literal[
 TURN_INPUTS: Final[tuple[TurnInput, ...]] = get_args(TurnInput.__value__)
 
 #: ``(state, input) -> next state``. ``session_closed`` is handled separately
-#: because it does not change the state; it only closes the machine.
-LEGAL_TRANSITIONS: Final[dict[tuple[AgentState, TurnInput], AgentState]] = {
-    # A new user turn starts: the caller's committed turn begins processing.
-    ("listening", "user_turn_committed"): "thinking",
-    # The opening disclosure (or any agent generation that no user turn
-    # triggered, e.g. the emergency notice) starts from listening.
-    ("listening", "llm_started"): "thinking",
-    # Informational markers around an LLM generation or a tool call.
-    ("thinking", "llm_started"): "thinking",
-    ("thinking", "tool_started"): "thinking",
-    ("thinking", "tool_finished"): "thinking",
-    # The first audio frame of the turn leaves the agent.
-    ("thinking", "first_audio_out"): "speaking",
-    # A turn may produce no audio at all (empty response, tool-only turn).
-    ("thinking", "playback_finished"): "listening",
-    # A caller SpeechStart while the agent speaks pauses playback immediately;
-    # the barge-in decision then resumes or confirms.
-    ("speaking", "speech_detected_while_speaking"): "paused",
-    # Tool calls can happen between TTS chunks while audio is already playing.
-    ("speaking", "tool_started"): "speaking",
-    ("speaking", "tool_finished"): "speaking",
-    ("speaking", "playback_finished"): "listening",
-    # The caller spoke while the agent was generating but before any audio
-    # reached the transport (filler or first chunk not out yet).
-    ("speaking", "bargein_confirmed"): "interrupted",
-    ("thinking", "bargein_confirmed"): "interrupted",
-    ("paused", "bargein_confirmed"): "interrupted",
-    # A backchannel (or a sub-400 ms noise) does not cancel the turn: playback
-    # resumes where it paused.
-    ("paused", "bargein_rejected"): "speaking",
-    # A tool can finish while the pause decision is pending.
-    ("paused", "tool_finished"): "paused",
-    # The turn's audio finished while the decision was pending (e.g. the pause
-    # raced the natural end of the turn).
-    ("paused", "playback_finished"): "listening",
-    # After a confirmed interruption the teardown reports the turn finished and
-    # the agent listens for the caller's next turn.
-    ("interrupted", "playback_finished"): "listening",
-    # Defensive: the caller's interrupting speech may commit before the
-    # session published the teardown completion.
-    ("interrupted", "user_turn_committed"): "thinking",
-}
+#: because it does not change the state; it only closes the machine. The
+#: mapping is read-only: the table itself is the contract.
+LEGAL_TRANSITIONS: Final[Mapping[tuple[AgentState, TurnInput], AgentState]] = MappingProxyType(
+    {
+        # A new user turn starts: the caller's committed turn begins processing.
+        ("listening", "user_turn_committed"): "thinking",
+        # The opening disclosure (or any agent generation that no user turn
+        # triggered, e.g. the emergency notice) starts from listening.
+        ("listening", "llm_started"): "thinking",
+        # Informational markers around an LLM generation or a tool call.
+        ("thinking", "llm_started"): "thinking",
+        ("thinking", "tool_started"): "thinking",
+        ("thinking", "tool_finished"): "thinking",
+        # The first audio frame of the turn leaves the agent.
+        ("thinking", "first_audio_out"): "speaking",
+        # A turn may produce no audio at all (empty response, tool-only turn).
+        ("thinking", "playback_finished"): "listening",
+        # A caller SpeechStart while the agent speaks pauses playback immediately;
+        # the barge-in decision then resumes or confirms.
+        ("speaking", "speech_detected_while_speaking"): "paused",
+        # Tool calls can happen between TTS chunks while audio is already playing.
+        ("speaking", "tool_started"): "speaking",
+        ("speaking", "tool_finished"): "speaking",
+        ("speaking", "playback_finished"): "listening",
+        # The caller spoke while the agent was generating but before any audio
+        # reached the transport (filler or first chunk not out yet).
+        ("speaking", "bargein_confirmed"): "interrupted",
+        ("thinking", "bargein_confirmed"): "interrupted",
+        ("paused", "bargein_confirmed"): "interrupted",
+        # A backchannel (or a sub-400 ms noise) does not cancel the turn: playback
+        # resumes where it paused.
+        ("paused", "bargein_rejected"): "speaking",
+        # A tool can finish while the pause decision is pending.
+        ("paused", "tool_finished"): "paused",
+        # The turn's audio finished while the decision was pending (e.g. the pause
+        # raced the natural end of the turn).
+        ("paused", "playback_finished"): "listening",
+        # After a confirmed interruption the teardown reports the turn finished and
+        # the agent listens for the caller's next turn.
+        ("interrupted", "playback_finished"): "listening",
+        # Defensive: the caller's interrupting speech may commit before the
+        # session published the teardown completion.
+        ("interrupted", "user_turn_committed"): "thinking",
+    }
+)
 
 #: Inputs that turn a committed user turn into a new turn id.
 _TURN_COMMITTING_INPUTS: Final[frozenset[TurnInput]] = frozenset({"user_turn_committed"})
