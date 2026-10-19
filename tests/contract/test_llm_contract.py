@@ -1,10 +1,12 @@
 """LLMProvider contract (frozen semantics: Done unless cancelled, one-token cancel).
 
-Parameterized over :data:`IMPLEMENTATIONS`; the MLX provider joins behind the
-``mlx`` marker and the remote one against a mock server in later issues.
-Assertions that a provider's *content* equals the fake's script are kept on
-``ScriptedProvider`` directly, so every implementation only has to satisfy the
-frozen shape of the protocol.
+Parameterized over :data:`IMPLEMENTATIONS`: the scripted fake, the recorded
+replayer and — behind the ``mlx`` marker — the real local model. Assertions
+that a provider's *content* equals the fake's script are kept on
+``ScriptedProvider`` directly, and a provider that needs a real prompt (a
+model rejects an empty conversation) adds its messages to
+:data:`CONVERSATIONS`, so every implementation only has to satisfy the frozen
+shape of the protocol.
 """
 
 from __future__ import annotations
@@ -19,7 +21,8 @@ import pytest
 from duplex.core.cancel import CancelToken
 from duplex.core.clock import FakeClock
 from duplex.core.protocols import LLMProvider
-from duplex.core.types import Done, LLMEvent, TextDelta, ToolCallEvent, ToolSpec
+from duplex.core.types import Done, LLMEvent, Message, TextDelta, ToolCallEvent, ToolSpec
+from duplex.llm.mlx_local import MLXLocalProvider
 from duplex.llm.recorded import RecordedProvider
 from duplex.testing.fakes import ScriptedProvider
 from duplex.testing.fixtures import drain
@@ -52,18 +55,36 @@ def _recorded_implementation() -> LLMProvider:
     return RecordedProvider(RECORDED_FIXTURE)
 
 
+def _mlx_implementation() -> LLMProvider:
+    return MLXLocalProvider(max_tokens=32)
+
+
 IMPLEMENTATIONS: list[tuple[str, Callable[[], LLMProvider]]] = [
     ("scripted", lambda: ScriptedProvider([SCRIPT])),
     ("recorded", _recorded_implementation),
+    ("mlx", _mlx_implementation),
 ]
+
+#: Providers that cannot answer an empty conversation get a real prompt here.
+CONVERSATIONS: dict[str, list[Message]] = {
+    "mlx": [Message(role="user", content="Hello!")],
+}
 
 
 @pytest.fixture(
-    params=[factory for _, factory in IMPLEMENTATIONS], ids=[name for name, _ in IMPLEMENTATIONS]
+    params=[
+        pytest.param(factory, id=name, marks=pytest.mark.mlx if name == "mlx" else ())
+        for name, factory in IMPLEMENTATIONS
+    ]
 )
 def provider(request: pytest.FixtureRequest) -> LLMProvider:
     factory: Callable[[], LLMProvider] = request.param
     return factory()
+
+
+@pytest.fixture
+def conversation(provider: LLMProvider) -> list[Message]:
+    return list(CONVERSATIONS.get(provider.name, []))
 
 
 def test_fake_satisfies_the_llm_provider_protocol() -> None:
@@ -75,7 +96,8 @@ async def collect(iterator: AsyncIterator[LLMEvent]) -> list[LLMEvent]:
     return [event async for event in iterator]
 
 
-async def test_stream_yields_text_then_tool_call_then_done(provider: LLMProvider) -> None:
+async def test_scripted_stream_yields_text_then_tool_call_then_done() -> None:
+    provider = ScriptedProvider([SCRIPT])
     events = await collect(provider.stream([], [], CancelToken()))
     assert events[:2] == [TextDelta("Hel"), TextDelta("lo ")]
     tool_call = events[2]
@@ -85,11 +107,24 @@ async def test_stream_yields_text_then_tool_call_then_done(provider: LLMProvider
     assert events[-1] == Done(usage={"completion_tokens": 4}, finish_reason="stop")
 
 
-async def test_tool_call_arguments_are_json_parseable(provider: LLMProvider) -> None:
-    events = await collect(provider.stream([], TOOLS, CancelToken()))
+async def test_stream_ends_with_exactly_one_done(
+    provider: LLMProvider, conversation: list[Message]
+) -> None:
+    events = await collect(provider.stream(conversation, [], CancelToken()))
+    dones = [event for event in events if isinstance(event, Done)]
+    assert len(dones) == 1
+    assert events[-1] is dones[0]
+
+
+async def test_tool_call_arguments_are_json_parseable(
+    provider: LLMProvider, conversation: list[Message]
+) -> None:
+    events = await collect(provider.stream(conversation, TOOLS, CancelToken()))
     for event in events:
         if isinstance(event, ToolCallEvent):
             assert isinstance(json.loads(event.args_json), dict)
+            assert event.id
+            assert event.name
 
 
 async def test_stream_records_the_request() -> None:
@@ -101,21 +136,24 @@ async def test_stream_records_the_request() -> None:
     assert tools == TOOLS
 
 
-async def test_cancel_stops_within_one_token(provider: LLMProvider) -> None:
+async def test_cancel_stops_within_one_token(
+    provider: LLMProvider, conversation: list[Message]
+) -> None:
     cancel = CancelToken()
     received: list[LLMEvent] = []
-    async for event in provider.stream([], [], cancel):
+    async for event in provider.stream(conversation, [], cancel):
         received.append(event)
         cancel.set()
     assert len(received) == 1
-    assert received == [TextDelta("Hel")]
     assert not any(isinstance(event, Done) for event in received)
 
 
-async def test_cancel_before_start_yields_nothing(provider: LLMProvider) -> None:
+async def test_cancel_before_start_yields_nothing(
+    provider: LLMProvider, conversation: list[Message]
+) -> None:
     cancel = CancelToken()
     cancel.set()
-    assert await collect(provider.stream([], [], cancel)) == []
+    assert await collect(provider.stream(conversation, [], cancel)) == []
 
 
 async def test_a_script_without_done_still_ends_with_done() -> None:

@@ -1,0 +1,303 @@
+"""``MLXLocalProvider``: pure-helper and bridge tests on every platform, the
+real-model tests behind the ``mlx`` marker (GPU lock, never in CI).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+
+import pytest
+
+from duplex.agent.prompts import system_prompt
+from duplex.core.cancel import CancelToken
+from duplex.core.types import (
+    Done,
+    LLMEvent,
+    Message,
+    TextDelta,
+    ToolCall,
+    ToolCallEvent,
+    ToolSpec,
+)
+from duplex.llm.mlx_local import (
+    MLXLocalProvider,
+    _common_prefix_len,
+    _to_chat_message,
+    _to_chat_tool,
+    _TokenBridge,
+)
+
+FIND_SLOTS_TOOLS: list[ToolSpec] = [
+    ToolSpec(
+        name="find_slots",
+        description="Find free appointment slots for a service on a day.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "service": {"type": "string", "description": "Service id, e.g. initial_assessment"},
+                "day": {"type": "string", "description": "Weekday name or ISO date"},
+            },
+            "required": ["service", "day"],
+        },
+    )
+]
+
+
+# --- pure helpers -----------------------------------------------------------
+
+
+def test_chat_message_conversion_covers_every_field() -> None:
+    assistant = Message(
+        role="assistant",
+        content="Sure.",
+        tool_calls=(ToolCall(id="c1", name="find_slots", args_json='{"day": "tuesday"}'),),
+    )
+    assert _to_chat_message(assistant) == {
+        "role": "assistant",
+        "content": "Sure.",
+        "tool_calls": [
+            {
+                "type": "function",
+                "function": {"name": "find_slots", "arguments": {"day": "tuesday"}},
+            }
+        ],
+    }
+    tool_result = Message(role="tool", content='{"slots": []}', tool_call_id="c1")
+    assert _to_chat_message(tool_result) == {
+        "role": "tool",
+        "content": '{"slots": []}',
+        "tool_call_id": "c1",
+    }
+    user = Message(role="user", content="Hello")
+    assert _to_chat_message(user) == {"role": "user", "content": "Hello"}
+
+
+def test_chat_tool_conversion_is_openai_style() -> None:
+    payload = _to_chat_tool(FIND_SLOTS_TOOLS[0])
+    assert payload["type"] == "function"
+    function = payload["function"]
+    assert function["name"] == "find_slots"
+    assert function["description"] == "Find free appointment slots for a service on a day."
+    assert function["parameters"]["required"] == ["service", "day"]
+
+
+def test_common_prefix_len() -> None:
+    assert _common_prefix_len([], []) == 0
+    assert _common_prefix_len([1, 2, 3], [1, 2, 3]) == 3
+    assert _common_prefix_len([1, 2, 3], [1, 9, 3]) == 1
+    assert _common_prefix_len([1, 2], [1, 2, 3]) == 2
+    assert _common_prefix_len([9], [1, 2, 3]) == 0
+
+
+def test_constructor_rejects_nonsense_bounds() -> None:
+    with pytest.raises(ValueError, match="max_tokens"):
+        MLXLocalProvider(max_tokens=0)
+    with pytest.raises(ValueError, match="queue_capacity"):
+        MLXLocalProvider(queue_capacity=0)
+
+
+# --- the worker/loop bridge -------------------------------------------------
+
+
+async def test_bridge_preserves_order_and_closes() -> None:
+    bridge = _TokenBridge(asyncio.get_running_loop(), 4)
+    assert bridge.put("a")
+    assert bridge.put("b")
+    assert await bridge.get() == "a"
+    assert await bridge.get() == "b"
+    bridge.close()
+    assert await bridge.get() is None
+    assert bridge.put("c") is False
+
+
+async def test_bridge_applies_backpressure_until_the_consumer_drains() -> None:
+    loop = asyncio.get_running_loop()
+    bridge = _TokenBridge(loop, capacity=1)
+    assert bridge.put("a")
+    third_done = asyncio.Event()
+
+    def worker() -> None:
+        bridge.put("b")
+        loop.call_soon_threadsafe(third_done.set)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    await asyncio.sleep(0.05)
+    assert not third_done.is_set()  # the producer is blocked while full
+    assert await bridge.get() == "a"
+    await asyncio.wait_for(third_done.wait(), timeout=1.0)
+    thread.join(timeout=1.0)
+    assert await bridge.get() == "b"
+
+
+async def test_bridge_close_releases_a_blocked_producer() -> None:
+    loop = asyncio.get_running_loop()
+    bridge = _TokenBridge(loop, capacity=1)
+    assert bridge.put("a")
+    result: list[bool] = []
+
+    def worker() -> None:
+        result.append(bridge.put("b"))
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    await asyncio.sleep(0.05)
+    bridge.close()
+    thread.join(timeout=1.0)
+    assert result == [False]
+
+
+async def test_bridge_fail_jumps_the_queue() -> None:
+    bridge = _TokenBridge(asyncio.get_running_loop(), 4)
+    assert bridge.put("a")
+    error = RuntimeError("boom")
+    bridge.fail(error)
+    assert await bridge.get() is error
+
+
+# --- real model (mlx marker, GPU lock) --------------------------------------
+
+
+async def _collect(
+    provider: MLXLocalProvider,
+    messages: list[Message],
+    tools: list[ToolSpec],
+    cancel: CancelToken | None = None,
+) -> list[LLMEvent]:
+    return [event async for event in provider.stream(messages, tools, cancel or CancelToken())]
+
+
+async def _collect_with_ttft(
+    provider: MLXLocalProvider,
+    messages: list[Message],
+    tools: list[ToolSpec],
+) -> tuple[list[LLMEvent], int | None]:
+    start_ns = time.monotonic_ns()
+    ttft_ns: int | None = None
+    events: list[LLMEvent] = []
+    async for event in provider.stream(messages, tools, CancelToken()):
+        if ttft_ns is None and isinstance(event, TextDelta) and event.text:
+            ttft_ns = time.monotonic_ns() - start_ns
+        events.append(event)
+    return events, ttft_ns
+
+
+def _reply(events: list[LLMEvent]) -> str:
+    return "".join(event.text for event in events if isinstance(event, TextDelta))
+
+
+@pytest.mark.mlx
+async def test_find_slots_tool_call_from_a_real_prompt() -> None:
+    provider = MLXLocalProvider(max_tokens=128)
+    messages = [
+        Message(role="system", content=system_prompt("2026-10-18")),
+        Message(
+            role="user",
+            content="Hi, I'd like an initial assessment on Tuesday. What times are free?",
+        ),
+    ]
+    events = await _collect(provider, messages, FIND_SLOTS_TOOLS)
+    calls = [event for event in events if isinstance(event, ToolCallEvent)]
+    assert calls, f"expected a tool call, got {events!r}"
+    assert all(call.name == "find_slots" for call in calls)
+    for call in calls:
+        assert isinstance(json.loads(call.args_json), dict)
+    assert isinstance(events[-1], Done)
+
+
+@pytest.mark.mlx
+async def test_two_turns_reuse_the_prompt_cache() -> None:
+    provider = MLXLocalProvider(max_tokens=48)
+    messages = [
+        Message(role="system", content=system_prompt("2026-10-18")),
+        Message(role="user", content="Hello! What does the clinic offer?"),
+    ]
+    first, ttft_cold = await _collect_with_ttft(provider, messages, [])
+    assert isinstance(first[-1], Done)
+    reply = _reply(first)
+    assert reply
+    prefill_cold = provider.last_prefill_tokens
+    cached_after_first = provider.cached_prompt_tokens
+
+    messages2 = [
+        *messages,
+        Message(role="assistant", content=reply),
+        Message(role="user", content="Thanks! Are you open on Saturday?"),
+    ]
+    second, ttft_warm = await _collect_with_ttft(provider, messages2, [])
+    assert isinstance(second[-1], Done)
+    assert _reply(second)
+    prefill_warm = provider.last_prefill_tokens
+    assert provider.last_common_prefix == cached_after_first  # the whole cache was reused
+    assert prefill_warm < prefill_cold
+
+    cold_ms = (ttft_cold or 0) / 1e6
+    warm_ms = (ttft_warm or 0) / 1e6
+    print(
+        f"TTFT cold={cold_ms:.0f} ms ({prefill_cold} prefill tokens), "
+        f"warm={warm_ms:.0f} ms ({prefill_warm} prefill tokens, "
+        f"{provider.last_common_prefix} cached)"
+    )
+
+
+@pytest.mark.mlx
+async def test_interrupted_history_trims_the_cache_to_the_common_prefix() -> None:
+    provider = MLXLocalProvider(max_tokens=48)
+    messages = [
+        Message(role="system", content=system_prompt("2026-10-18")),
+        Message(role="user", content="Hello! Please tell me about the clinic."),
+    ]
+    first = await _collect(provider, messages, [])
+    assert isinstance(first[-1], Done)
+    reply = _reply(first)
+    assert reply
+    cached_before = provider.cached_prompt_tokens
+
+    truncated = reply[: max(1, len(reply) // 2)].rstrip() + "—"
+    messages2 = [
+        *messages,
+        Message(role="assistant", content=truncated, interrupted=True),
+        Message(role="user", content="Sorry, go on — are you open on Saturday?"),
+    ]
+    second = await _collect(provider, messages2, [])
+    assert isinstance(second[-1], Done)
+    assert _reply(second)
+    assert provider.last_common_prefix < cached_before
+    assert provider.last_prefill_tokens > 0
+
+
+@pytest.mark.mlx
+async def test_cancel_stops_generation_without_done() -> None:
+    provider = MLXLocalProvider(max_tokens=256)
+    cancel = CancelToken()
+    received: list[LLMEvent] = []
+    async for event in provider.stream(
+        [Message(role="user", content="Tell me a long story about the clinic.")], [], cancel
+    ):
+        received.append(event)
+        cancel.set()
+    assert len(received) <= 1
+    assert not any(isinstance(event, Done) for event in received)
+
+
+@pytest.mark.mlx
+async def test_done_carries_usage_and_tool_calls_get_sequential_ids() -> None:
+    provider = MLXLocalProvider(max_tokens=128)
+    events = await _collect(
+        provider,
+        [
+            Message(role="system", content=system_prompt("2026-10-18")),
+            Message(role="user", content="Find me a follow-up slot on Thursday, please."),
+        ],
+        FIND_SLOTS_TOOLS,
+    )
+    done = events[-1]
+    assert isinstance(done, Done)
+    assert done.usage["prompt_tokens"] > 0
+    assert done.usage["completion_tokens"] > 0
+    calls = [event for event in events if isinstance(event, ToolCallEvent)]
+    assert len({call.id for call in calls}) == len(calls)  # ids are unique
+    assert all(call.id.startswith("call_") for call in calls)
