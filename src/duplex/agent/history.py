@@ -80,8 +80,18 @@ class History:
         return self._events is not None
 
     def messages_for_llm(self) -> list[Message]:
-        """The exact message list the next LLM request receives."""
-        return [Message(role="system", content=self._system_prompt), *self._messages]
+        """The exact message list the next LLM request receives.
+
+        While an assistant turn is open its events so far (text, tool calls and
+        tool results) are rendered after the committed messages: a tool-call
+        round's continuation must see -- and answer -- its own tool messages.
+        """
+        messages = [Message(role="system", content=self._system_prompt), *self._messages]
+        if self._events is not None:
+            messages.extend(
+                self._render(self._events, played_text=self.current_text(), interrupted=False)
+            )
+        return messages
 
     def last_user_text(self) -> str:
         """The latest committed user turn's text (for ``ToolPolicy``)."""
