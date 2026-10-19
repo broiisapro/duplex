@@ -1,0 +1,248 @@
+"""History tests: played-text truncation, tool messages, prompt-cache version.
+
+The PRD section 12 named test lives here:
+``test_interrupted_turn_history_truncated_to_played_text``.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from duplex.agent.history import INTERRUPTED_SUFFIX, History
+from duplex.core.types import Message, ToolCall
+
+SYSTEM = "You are the Harbourview Physio demo line assistant."
+CHUNK_ONE = "One moment please."
+CHUNK_TWO = "I can book that for you."
+CHUNK_THREE = "Anything else?"
+
+
+def call(name: str = "propose_booking", call_id: str = "call_1") -> ToolCall:
+    return ToolCall(id=call_id, name=name, args_json='{"service": "initial_assessment"}')
+
+
+def new_history() -> History:
+    return History(SYSTEM)
+
+
+def assistant(history: History, pieces: list[str], played: str, interrupted: bool) -> None:
+    history.begin_assistant_turn(1)
+    for piece in pieces:
+        history.append_assistant_text(piece)
+    history.commit_assistant_turn(played, interrupted=interrupted)
+
+
+def test_system_prompt_is_always_first() -> None:
+    history = new_history()
+    history.append_user_turn("Hi there.")
+    assistant(history, [CHUNK_ONE], CHUNK_ONE, interrupted=False)
+    messages = history.messages_for_llm()
+    assert messages[0] == Message(role="system", content=SYSTEM)
+    assert messages[1] == Message(role="user", content="Hi there.")
+    assert messages[2] == Message(role="assistant", content=CHUNK_ONE)
+
+
+def test_version_increases_on_every_mutation() -> None:
+    history = new_history()
+    seen = [history.version]
+    history.append_user_turn("Hello.")
+    seen.append(history.version)
+    history.begin_assistant_turn(1)
+    seen.append(history.version)
+    history.append_assistant_text(CHUNK_ONE)
+    seen.append(history.version)
+    history.record_tool_call(call())
+    seen.append(history.version)
+    history.record_tool_result("call_1", "ok")
+    seen.append(history.version)
+    history.commit_assistant_turn("", interrupted=True)
+    seen.append(history.version)
+    assert seen == sorted(seen)
+    assert len(set(seen)) == len(seen)  # strictly increasing
+
+
+def test_tool_calls_and_results_are_recorded_in_order() -> None:
+    history = new_history()
+    history.append_user_turn("Book me Tuesday.")
+    history.begin_assistant_turn(4)
+    history.append_assistant_text("Let me check.")
+    history.record_tool_call(call())
+    history.record_tool_result("call_1", '{"proposal_id": "prop_1"}')
+    history.append_assistant_text("Shall I book it?")
+    history.commit_assistant_turn("Let me check. Shall I book it?", interrupted=False)
+    messages = history.messages_for_llm()
+    assert messages[1:] == [
+        Message(role="user", content="Book me Tuesday."),
+        Message(role="assistant", content="Let me check.", tool_calls=(call(),)),
+        Message(role="tool", content='{"proposal_id": "prop_1"}', tool_call_id="call_1"),
+        Message(role="assistant", content="Shall I book it?"),
+    ]
+    assert history.version > 0
+
+
+def test_interrupted_turn_history_truncated_to_played_text() -> None:
+    """The LLM never remembers saying words the caller never heard (PRD §12)."""
+    # 1. Interrupted before the first chunk finished: only its played prefix.
+    history = new_history()
+    history.append_user_turn("Hello.")
+    history.begin_assistant_turn(1)
+    history.append_assistant_text("one moment")
+    history.append_assistant_text("please.")
+    history.commit_assistant_turn("one", interrupted=True)
+    assert history.messages_for_llm()[2] == Message(
+        role="assistant", content=f"one {INTERRUPTED_SUFFIX}", interrupted=True
+    )
+
+    # 2. Interrupted between chunks: the whole first chunk, nothing of the second.
+    history = new_history()
+    history.append_user_turn("Hello.")
+    assistant(history, [CHUNK_ONE, CHUNK_TWO], CHUNK_ONE, interrupted=True)
+    content = history.messages_for_llm()[2].content
+    assert content == f"{CHUNK_ONE} {INTERRUPTED_SUFFIX}"
+    assert "book" not in content
+    assert history.messages_for_llm()[2].interrupted is True
+
+    # 3. Interrupted mid-second chunk: proportional words of the partial chunk.
+    history = new_history()
+    history.append_user_turn("Hello.")
+    history.begin_assistant_turn(1)
+    history.append_assistant_text(CHUNK_ONE)
+    history.append_assistant_text("I can book that for you")
+    history.commit_assistant_turn(f"{CHUNK_ONE} I can book", interrupted=True)
+    content = history.messages_for_llm()[2].content
+    assert content == f"{CHUNK_ONE} I can book {INTERRUPTED_SUFFIX}"
+    assert "for you" not in content
+
+
+def test_interrupted_turn_drops_every_never_produced_word() -> None:
+    history = new_history()
+    history.begin_assistant_turn(1)
+    history.append_assistant_text(CHUNK_ONE)
+    history.append_assistant_text(CHUNK_TWO)
+    history.append_assistant_text(CHUNK_THREE)
+    history.commit_assistant_turn(CHUNK_ONE, interrupted=True)
+    content = history.messages_for_llm()[1].content
+    for unheard in ("book", "Anything", "else"):
+        assert unheard not in content
+
+
+def test_interrupted_turn_keeps_tool_calls_with_synthetic_results() -> None:
+    history = new_history()
+    history.append_user_turn("Book it.")
+    history.begin_assistant_turn(2)
+    history.append_assistant_text("Let me check.")
+    history.record_tool_call(call("confirm_booking"))
+    history.commit_assistant_turn("Let me check.", interrupted=True)
+    messages = history.messages_for_llm()
+    assert messages[1] == Message(role="user", content="Book it.")
+    assert messages[2].tool_calls == (call("confirm_booking"),)
+    assert messages[3].role == "tool"
+    assert messages[3].tool_call_id == "call_1"
+    assert "interrupted" in messages[3].content
+    assert messages[2].interrupted is True
+
+
+def test_interrupted_turn_keeps_recorded_tool_results() -> None:
+    history = new_history()
+    history.begin_assistant_turn(2)
+    history.append_assistant_text("Checking.")
+    history.record_tool_call(call())
+    history.record_tool_result("call_1", '{"ok": true}')
+    history.commit_assistant_turn("Checking.", interrupted=True)
+    messages = history.messages_for_llm()
+    roles = [message.role for message in messages]
+    assert roles == ["system", "assistant", "tool"]
+    assert messages[2] == Message(role="tool", content='{"ok": true}', tool_call_id="call_1")
+
+
+def test_an_interrupted_turn_with_no_played_text_adds_nothing() -> None:
+    history = new_history()
+    history.begin_assistant_turn(1)
+    history.append_assistant_text(CHUNK_ONE)
+    history.commit_assistant_turn("", interrupted=True)
+    assert history.messages_for_llm() == [Message(role="system", content=SYSTEM)]
+
+
+def test_multiple_interrupted_turns_stay_in_order() -> None:
+    history = new_history()
+    history.append_user_turn("First.")
+    assistant(history, [CHUNK_ONE, CHUNK_TWO], CHUNK_ONE, interrupted=True)
+    history.append_user_turn("Second.")
+    assistant(history, [CHUNK_THREE], "Anything", interrupted=True)
+    contents = [message.content for message in history.messages_for_llm()]
+    assert contents == [
+        SYSTEM,
+        "First.",
+        f"{CHUNK_ONE} {INTERRUPTED_SUFFIX}",
+        "Second.",
+        f"Anything {INTERRUPTED_SUFFIX}",
+    ]
+    assert all(
+        message.interrupted for message in history.messages_for_llm() if message.role == "assistant"
+    )
+
+
+def test_previous_agent_text_played_comes_from_the_last_commit() -> None:
+    history = new_history()
+    assert history.previous_agent_text_played() == ""
+    history.begin_assistant_turn(1)
+    history.append_assistant_text(CHUNK_ONE)
+    history.commit_assistant_turn(CHUNK_ONE, interrupted=False)
+    assert history.previous_agent_text_played() == CHUNK_ONE
+    history.begin_assistant_turn(2)
+    history.append_assistant_text(f"{CHUNK_TWO} {CHUNK_THREE}")
+    history.commit_assistant_turn("I can book that", interrupted=True)
+    assert history.previous_agent_text_played() == "I can book that"
+
+
+def test_last_user_text_is_the_latest_user_turn() -> None:
+    history = new_history()
+    assert history.last_user_text() == ""
+    history.append_user_turn("One.")
+    history.append_user_turn("Two.")
+    assert history.last_user_text() == "Two."
+
+
+def test_current_text_is_the_open_turns_full_text() -> None:
+    history = new_history()
+    history.begin_assistant_turn(1)
+    assert history.current_text() == ""
+    history.append_assistant_text(CHUNK_ONE)
+    history.append_assistant_text(CHUNK_TWO)
+    assert history.current_text() == f"{CHUNK_ONE} {CHUNK_TWO}"
+    history.commit_assistant_turn(history.current_text(), interrupted=False)
+
+
+def test_out_of_order_use_is_rejected() -> None:
+    history = new_history()
+    with pytest.raises(RuntimeError, match="no assistant turn is open"):
+        history.append_assistant_text("hello")
+    history.begin_assistant_turn(1)
+    with pytest.raises(RuntimeError, match="already open"):
+        history.begin_assistant_turn(2)
+    with pytest.raises(RuntimeError, match="assistant turn is open"):
+        history.append_user_turn("hi")
+    history.commit_assistant_turn("", interrupted=True)
+    with pytest.raises(RuntimeError, match="no assistant turn is open"):
+        history.commit_assistant_turn("", interrupted=True)
+
+
+def test_turn_id_tracks_the_open_turn() -> None:
+    history = new_history()
+    initial = history.turn_id
+    assert initial is None
+    history.begin_assistant_turn(7)
+    opened = history.turn_id
+    assert opened == 7
+    history.commit_assistant_turn("", interrupted=True)
+    committed = history.turn_id
+    assert committed == 7  # the id of the last committed turn
+
+
+def test_committed_messages_are_not_mutated_by_later_turns() -> None:
+    history = new_history()
+    assistant(history, [CHUNK_ONE], CHUNK_ONE, interrupted=False)
+    assistant(history, [CHUNK_TWO], CHUNK_TWO, interrupted=False)
+    messages = history.messages_for_llm()
+    assert [message.content for message in messages] == [SYSTEM, CHUNK_ONE, CHUNK_TWO]
+    assert history.version > 0
