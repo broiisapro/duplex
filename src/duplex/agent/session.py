@@ -1,0 +1,636 @@
+"""The agent session loop: one response per committed user turn.
+
+``AgentSession`` wires the frozen components of PRD section 9 into one
+structured-concurrency pipeline: inbound 16 kHz frames fan out to the VAD, the
+endpointer and (while a user turn is open) the streaming ASR; an
+``EndOfTurn`` commits the turn, finalizes the transcript, records it in the
+:class:`~duplex.agent.history.History`, streams the LLM through the
+``SentenceChunker``, synthesizes and paces each chunk through
+:class:`~duplex.agent.playback.Playback`, and returns to ``listening`` when the
+audio has played. ``agent.state``, ``transcript.*`` and ``agent.text`` events
+go out on the data channel as they happen.
+
+Invariants this module owns:
+
+* **exactly one response per committed user turn** (FR-1.10): the EOT reader
+  is the only producer of committed turns and it resolves once per turn; if a
+  new turn commits while a response is still in flight, the old response is
+  torn down before the new one starts;
+* **the first utterance of every session is the AI disclosure**, spoken via
+  TTS and recorded in history, and ``session.ready`` carries it (FR-1.27);
+* **structured concurrency**: every producer is a task in the session's
+  ``TaskGroup`` and every turn worker is its own ``TaskGroup``, so a close (or
+  a hard-cancelled turn) cancels the subtree deterministically within the
+  configured teardown budget;
+* **bounded queues**: the internal queues are fixed-capacity and count drops,
+  and the LLM-to-TTS queue bound is enforced with a semaphore before a
+  synthesis task is created.
+
+Barge-in (issue #70) and the tool/guardrail flow (issue #71) extend this
+module; this revision ships the core loop and its extension points.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+from collections.abc import AsyncIterator, Sequence
+from typing import Any, Final
+
+from duplex.agent.config import SessionConfig, resolve_today_iso
+from duplex.agent.history import History
+from duplex.agent.playback import Playback
+from duplex.agent.ports import EndOfTurnPort, EndpointerPort, NullTracer, ToolPolicyPort, Tracer
+from duplex.agent.prompts import DISCLOSURE_TEXT, system_prompt
+from duplex.agent.state import StateChange, TurnStateMachine
+from duplex.core.cancel import CancelToken
+from duplex.core.clock import Clock
+from duplex.core.events import (
+    AgentStateEvent,
+    AgentTextEvent,
+    ClientEvent,
+    ConsentUpdateEvent,
+    ServerEvent,
+    SessionEndEvent,
+    SessionReadyEvent,
+    TranscriptFinalEvent,
+    TranscriptPartialEvent,
+)
+from duplex.core.protocols import (
+    ASRStream,
+    LLMProvider,
+    StreamingASR,
+    ToolBackend,
+    Transport,
+    TTSEngine,
+    VADEngine,
+)
+from duplex.core.types import (
+    ASREvent,
+    AudioFrame,
+    LLMEvent,
+    TextDelta,
+    ToolCall,
+    ToolCallEvent,
+    ToolError,
+    ToolSpec,
+    VADEvent,
+)
+from duplex.tts.chunker import SentenceChunker
+
+__all__ = ["AgentSession", "EventQueueMetrics"]
+
+logger = logging.getLogger(__name__)
+
+#: Internal bounded-queue capacities; drops are counted, never silent.
+OUTBOX_CAPACITY: Final = 256
+ASR_QUEUE_CAPACITY: Final = 16
+EOT_QUEUE_CAPACITY: Final = 16
+CLIENT_QUEUE_CAPACITY: Final = 16
+CONTROL_QUEUE_CAPACITY: Final = 16
+#: Safety valve: a model that keeps calling tools forever is cut off.
+MAX_TOOL_ROUNDS: Final = 8
+#: Default config singleton (B008: no call in an argument default).
+_DEFAULT_CONFIG: Final = SessionConfig()
+
+
+class EventQueueMetrics:
+    """Drops on the bounded internal queues, for the metrics workstream."""
+
+    def __init__(self) -> None:
+        self.dropped_events = 0
+        self.dropped_asr = 0
+        self.dropped_eot = 0
+        self.dropped_client = 0
+        self.dropped_control = 0
+
+
+class AgentSession:
+    """One call: the pipeline from inbound frames to paced outbound audio.
+
+    Built against the structural ports in :mod:`duplex.agent.ports`, so the
+    real ``Endpointer`` (agent-a) and ``ToolPolicy`` (agent-d) plug in without
+    imports between their modules. ``tool_specs``/``slow_tools`` default from
+    ``duplex.tools.registry`` when that module is importable and can always be
+    passed explicitly (tests and the eval harness do).
+    """
+
+    def __init__(
+        self,
+        transport: Transport,
+        vad: VADEngine,
+        endpointer: EndpointerPort,
+        asr: StreamingASR,
+        llm: LLMProvider,
+        tts: TTSEngine,
+        tools: ToolBackend,
+        policy: ToolPolicyPort,
+        clock: Clock,
+        config: SessionConfig = _DEFAULT_CONFIG,
+        tracer: Tracer | None = None,
+        *,
+        tool_specs: Sequence[ToolSpec] | None = None,
+        slow_tools: frozenset[str] | None = None,
+    ) -> None:
+        self._transport = transport
+        self._vad = vad
+        self._endpointer = endpointer
+        self._asr = asr
+        self._llm = llm
+        self._tts = tts
+        self._tools = tools
+        self._policy = policy
+        self._clock = clock
+        self._config = config
+        self._tracer: Tracer = tracer if tracer is not None else NullTracer()
+        self._tool_specs: list[ToolSpec] = list(tool_specs) if tool_specs is not None else []
+        self._slow_tools: frozenset[str] = slow_tools if slow_tools is not None else frozenset()
+
+        self._history = History(system_prompt(resolve_today_iso(config.today_iso)))
+        self._machine = TurnStateMachine(listener=self._on_state_change)
+        self._playback = Playback(
+            transport,
+            clock,
+            config.playback_lookahead_ms,
+            max_chunks=config.chunk_queue_max,
+            on_first_frame=self._on_first_frame_out,
+        )
+        self._chunker = SentenceChunker()
+        self._chunk_slots = asyncio.Semaphore(config.chunk_queue_max)
+        self.metrics = EventQueueMetrics()
+
+        self._outbox: asyncio.Queue[ServerEvent | None] = asyncio.Queue(maxsize=OUTBOX_CAPACITY)
+        self._asr_q: asyncio.Queue[ASREvent] = asyncio.Queue(maxsize=ASR_QUEUE_CAPACITY)
+        self._eot_q: asyncio.Queue[EndOfTurnPort] = asyncio.Queue(maxsize=EOT_QUEUE_CAPACITY)
+        self._client_q: asyncio.Queue[ConsentUpdateEvent] = asyncio.Queue(
+            maxsize=CLIENT_QUEUE_CAPACITY
+        )
+        self._ctl_q: asyncio.Queue[str] = asyncio.Queue(maxsize=CONTROL_QUEUE_CAPACITY)
+        self._closing_event = asyncio.Event()
+        self._group: asyncio.TaskGroup | None = None
+        self._asr_stream: ASRStream | None = None
+        self._turn_task: asyncio.Task[None] | None = None
+        self._turn_group: asyncio.TaskGroup | None = None
+        self._turn_cancel: CancelToken | None = None
+        self._next_chunk_index = 0
+        self._seq = 0
+        self._closing_reason: str | None = None
+        self._recording = False
+        #: Session-scoped counters the eval metrics consume.
+        self.turns_committed = 0
+        self.llm_calls = 0
+        self.bargeins_confirmed = 0
+        self.false_pauses = 0
+        self.events_dropped = 0
+        self.last_pause_latency_ms: float | None = None
+        self.last_cancel_latency_ms: float | None = None
+
+    # -- read-only view ------------------------------------------------------
+
+    @property
+    def state(self) -> str:
+        """The current ``agent.state`` value."""
+        return self._machine.state
+
+    @property
+    def turn_id(self) -> int:
+        """The current agent turn id (0 is the opening disclosure)."""
+        return self._machine.turn_id
+
+    @property
+    def session_id(self) -> str:
+        """The session identity carried by every event."""
+        return self._config.session_id
+
+    @property
+    def recording(self) -> bool:
+        """Whether recording consent is on (off by default)."""
+        return self._recording
+
+    @property
+    def history(self) -> History:
+        """The conversation history this session maintains."""
+        return self._history
+
+    @property
+    def playback(self) -> Playback:
+        """The session's playback pacer."""
+        return self._playback
+
+    # -- lifecycle -----------------------------------------------------------
+
+    async def run(self) -> None:
+        """Run until the session closes; returns once every task has stopped."""
+        async with asyncio.TaskGroup() as group:
+            self._group = group
+            try:
+                await self._transport.start()
+                self._asr_stream = self._asr.open(self._config.session_id)
+                group.create_task(self._sender_loop(), name="duplex-events")
+                group.create_task(self._asr_loop(), name="duplex-asr")
+                group.create_task(self._client_loop(), name="duplex-client")
+                group.create_task(self._eot_loop(), name="duplex-eot")
+                self._emit(
+                    SessionReadyEvent(
+                        session_id=self.session_id,
+                        seq=self._next_seq(),
+                        disclosure_text=DISCLOSURE_TEXT,
+                        recording=self._recording,
+                    )
+                )
+                await self._start_opening_turn()
+                await self._main_loop()
+            finally:
+                await self._shutdown()
+
+    async def close(self, reason: str = "closed") -> None:
+        """End the session: send ``session.end`` and stop the main loop."""
+        if self._closing_event.is_set():
+            return
+        self._closing_reason = reason
+        self._closing_event.set()
+        self._emit(SessionEndEvent(session_id=self.session_id, seq=self._next_seq(), reason=reason))
+        self._post(self._ctl_q, "close", "dropped_control")
+
+    # -- event plumbing ------------------------------------------------------
+
+    def _next_seq(self) -> int:
+        self._seq += 1
+        return self._seq
+
+    def _emit(self, event: ServerEvent) -> None:
+        """Queue one server event (bounded; counts a drop when the queue is full)."""
+        self._post(self._outbox, event, "dropped_events")
+
+    def _post(self, queue: asyncio.Queue[Any], item: Any, counter: str) -> bool:
+        try:
+            queue.put_nowait(item)
+            return True
+        except asyncio.QueueFull:
+            with contextlib.suppress(asyncio.QueueEmpty):
+                queue.get_nowait()
+            setattr(self.metrics, counter, getattr(self.metrics, counter) + 1)
+            try:
+                queue.put_nowait(item)
+            except asyncio.QueueFull:  # pragma: no cover - 1-slot race
+                return False
+            return True
+
+    def _on_state_change(self, change: StateChange) -> None:
+        self._post(
+            self._outbox,
+            AgentStateEvent(session_id=self.session_id, seq=self._next_seq(), state=change.state),
+            "dropped_events",
+        )
+
+    def _on_first_frame_out(self, turn_id: int) -> None:
+        """The playback pacer published the first frame of ``turn_id``."""
+        self._machine.handle("first_audio_out", self._clock.now_ns())
+
+    async def _sender_loop(self) -> None:
+        while True:
+            event = await self._outbox.get()
+            if event is None:
+                return
+            await self._transport.send_event(event)
+
+    # -- inbound streams -----------------------------------------------------
+
+    async def _asr_loop(self) -> None:
+        stream = self._asr_stream
+        if stream is None:  # pragma: no cover - run() opens it first
+            return
+        async for event in stream.events():
+            if self._closing_event.is_set():
+                return
+            await self._deliver(self._asr_q, event, "dropped_asr")
+
+    async def _client_loop(self) -> None:
+        async for event in self._transport.client_events():
+            if self._closing_event.is_set():
+                return
+            await self._deliver(self._client_q, event, "dropped_client")
+
+    async def _eot_loop(self) -> None:
+        while not self._closing_event.is_set():
+            eot_task = asyncio.ensure_future(self._endpointer.next_end_of_turn())
+            stop_task = asyncio.ensure_future(self._closing_event.wait())
+            try:
+                done, _ = await asyncio.wait(
+                    {eot_task, stop_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                for task in (eot_task, stop_task):
+                    if not task.done():
+                        task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await task
+            if eot_task in done:
+                await self._deliver(self._eot_q, eot_task.result(), "dropped_eot")
+
+    async def _deliver(self, queue: asyncio.Queue[Any], item: Any, counter: str) -> None:
+        """Put, dropping the oldest on overflow (bounded queues, counted drops)."""
+        if not self._post(queue, item, counter):
+            return
+
+    # -- the main loop -------------------------------------------------------
+
+    async def _main_loop(self) -> None:
+        frames = self._transport.incoming_audio()
+        frame_task: asyncio.Task[AudioFrame] | None = asyncio.ensure_future(anext(frames))
+        while not self._closing_event.is_set():
+            eot_task = asyncio.ensure_future(self._eot_q.get())
+            asr_task = asyncio.ensure_future(self._asr_q.get())
+            client_task = asyncio.ensure_future(self._client_q.get())
+            ctl_task = asyncio.ensure_future(self._ctl_q.get())
+            waiters: list[asyncio.Task[Any]] = [eot_task, asr_task, client_task, ctl_task]
+            if frame_task is not None:
+                waiters.append(frame_task)
+            done, _ = await asyncio.wait(set(waiters), return_when=asyncio.FIRST_COMPLETED)
+            for task in (eot_task, asr_task, client_task, ctl_task):
+                if task not in done:
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+            try:
+                if eot_task in done:
+                    await self._on_end_of_turn(eot_task.result())
+                if asr_task in done:
+                    self._on_asr_event(asr_task.result())
+                if client_task in done:
+                    self._on_client_event(client_task.result())
+                if ctl_task in done:
+                    self._on_control(ctl_task.result())
+                if frame_task is not None and frame_task in done:
+                    next_frame: AudioFrame | None
+                    try:
+                        next_frame = frame_task.result()
+                    except StopAsyncIteration:
+                        next_frame = None
+                        await self.close("transport_closed")
+                    except Exception:  # pragma: no cover - transport failure
+                        logger.exception("session %s: inbound audio failed", self.session_id)
+                        next_frame = None
+                        await self.close("transport_error")
+                    if next_frame is None:
+                        frame_task = None
+                    else:
+                        await self._on_frame(next_frame)
+                        frame_task = asyncio.ensure_future(anext(frames))
+            except Exception:  # pragma: no cover - defensive: never lose the loop
+                logger.exception("session %s: error while handling an event", self.session_id)
+        if frame_task is not None and not frame_task.done():
+            frame_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                await frame_task
+
+    def _on_control(self, reason: str) -> None:
+        """Control-queue hook; ``close`` is already reflected in the closing event."""
+
+    async def _on_frame(self, frame: AudioFrame) -> None:
+        self._endpointer.on_frame(frame)
+        for event in self._vad.process(frame):
+            self._endpointer.on_vad(event)
+            self._on_vad(event)
+        if self._endpointer.in_turn and self._asr_stream is not None:
+            await self._asr_stream.push(frame)
+
+    def _on_vad(self, event: VADEvent) -> None:
+        """VAD event hook; the barge-in watcher of issue #70 extends this."""
+
+    def _on_asr_event(self, event: ASREvent) -> None:
+        if event.kind != "partial":
+            return
+        if not self._endpointer.in_turn:
+            return
+        self._emit(
+            TranscriptPartialEvent(
+                session_id=self.session_id,
+                seq=self._next_seq(),
+                turn_id=self._machine.next_turn_id,
+                text=event.text,
+            )
+        )
+
+    def _on_client_event(self, event: ClientEvent) -> None:
+        """Client-event hook; consent handling of issue #71 extends this."""
+
+    # -- turn commit ---------------------------------------------------------
+
+    async def _on_end_of_turn(self, eot: EndOfTurnPort) -> None:
+        if self._turn_task is not None and not self._turn_task.done():
+            await self._interrupt_active_turn("superseded")
+        await self._commit_user_turn(eot)
+
+    async def _commit_user_turn(self, eot: EndOfTurnPort) -> None:
+        turn_id = self._machine.next_turn_id
+        self._machine.handle("user_turn_committed", eot.decided_ns)
+        assert self._machine.turn_id == turn_id
+        assert self._asr_stream is not None
+        final = await self._asr_stream.finalize()
+        self.turns_committed += 1
+        self._history.append_user_turn(final.text, turn_id=turn_id)
+        self._emit(
+            TranscriptFinalEvent(
+                session_id=self.session_id,
+                seq=self._next_seq(),
+                turn_id=turn_id,
+                text=final.text,
+            )
+        )
+        await self._start_turn(turn_id, fixed_text=None)
+
+    async def _start_opening_turn(self) -> None:
+        """Speak the AI disclosure as turn 0 (FR-1.27)."""
+        await self._start_turn(self._machine.turn_id, fixed_text=DISCLOSURE_TEXT)
+
+    async def _start_turn(self, turn_id: int, *, fixed_text: str | None) -> None:
+        """Open ``turn_id``: a fresh token, history turn and worker task."""
+        self._turn_cancel = CancelToken()
+        self._next_chunk_index = 0
+        self._chunker.reset()
+        self._history.begin_assistant_turn(turn_id)
+        self._machine.handle("llm_started", self._clock.now_ns())
+        self._turn_task = asyncio.create_task(
+            self._turn_worker(turn_id, fixed_text=fixed_text), name=f"duplex-turn-{turn_id}"
+        )
+        # Let the worker start (and call the provider) before anything can
+        # cancel it, so one committed turn is always exactly one LLM call.
+        await asyncio.sleep(0)
+
+    def _require_cancel(self) -> CancelToken:
+        cancel = self._turn_cancel
+        if cancel is None:  # pragma: no cover - defensive
+            msg = "no turn is active"
+            raise RuntimeError(msg)
+        return cancel
+
+    async def _turn_worker(self, turn_id: int, *, fixed_text: str | None) -> None:
+        """Produce one agent turn and, on normal completion, finish it."""
+        cancel = self._turn_cancel
+        try:
+            async with asyncio.TaskGroup() as group:
+                self._turn_group = group
+                if fixed_text is not None:
+                    self._history.append_assistant_text(fixed_text)
+                    await self._spawn_chunk(turn_id, fixed_text, group)
+                else:
+                    await self._generate(turn_id, group)
+        except* asyncio.CancelledError:
+            pass  # a hard-cancelled turn is cleaned up by its interrupter
+        except* Exception as errors:  # pragma: no cover - engine failures
+            logger.error("session %s: turn %d failed: %s", self.session_id, turn_id, errors)
+        finally:
+            self._turn_group = None
+            if cancel is not None and not cancel.is_set and not self._closing_event.is_set():
+                self._finish_turn(turn_id, interrupted=False)
+            if self._turn_task is asyncio.current_task():
+                self._turn_task = None
+
+    async def _generate(self, turn_id: int, group: asyncio.TaskGroup) -> None:
+        """Stream the LLM, chunk it and hand every chunk to synthesis."""
+        rounds = 0
+        while True:
+            used_tool = False
+            async for event in self._stream_llm():
+                if self._require_cancel().is_set:
+                    return
+                if isinstance(event, TextDelta):
+                    for chunk in self._chunker.push(event.text):
+                        await self._spawn_chunk(turn_id, chunk, group)
+                elif isinstance(event, ToolCallEvent):
+                    used_tool = True
+                    for chunk in self._chunker.flush():
+                        await self._spawn_chunk(turn_id, chunk, group)
+                    await self._handle_tool_call(turn_id, event)
+            for chunk in self._chunker.flush():
+                await self._spawn_chunk(turn_id, chunk, group)
+            if not used_tool or self._require_cancel().is_set:
+                return
+            rounds += 1
+            if rounds >= MAX_TOOL_ROUNDS:  # pragma: no cover - runaway model guard
+                logger.warning("session %s: tool-round limit reached", self.session_id)
+                return
+
+    def _stream_llm(self) -> AsyncIterator[LLMEvent]:
+        self.llm_calls += 1
+        return self._llm.stream(
+            self._history.messages_for_llm(), self._tool_specs, self._require_cancel()
+        )
+
+    async def _spawn_chunk(self, turn_id: int, text: str, group: asyncio.TaskGroup) -> None:
+        """Record the chunk text and start its synthesis task (queue bound four)."""
+        self._history.append_assistant_text(text)
+        index = self._next_chunk_index
+        self._next_chunk_index += 1
+        await self._chunk_slots.acquire()
+        task = group.create_task(
+            self._synth_chunk(turn_id, index, text), name=f"duplex-tts-{turn_id}-{index}"
+        )
+        task.add_done_callback(lambda _task: self._chunk_slots.release())
+
+    async def _synth_chunk(self, turn_id: int, index: int, text: str) -> None:
+        frames = self._tts.synthesize(text, self._config.voice, self._require_cancel())
+        result = await self._playback.submit(turn_id, index, text, frames)
+        self._emit(
+            AgentTextEvent(
+                session_id=self.session_id,
+                seq=self._next_seq(),
+                turn_id=turn_id,
+                chunk_index=index,
+                text=text,
+                played=result.played,
+            )
+        )
+
+    async def _handle_tool_call(self, turn_id: int, event: ToolCallEvent) -> None:
+        """Run one tool call and record it; the policy gate lands in issue #71."""
+        self._history.record_tool_call(
+            ToolCall(id=event.id, name=event.name, args_json=event.args_json)
+        )
+        try:
+            args = json.loads(event.args_json)
+        except ValueError:
+            args = {}
+        try:
+            result = await self._tools.call(event.name, args)
+        except ToolError as error:
+            content = json.dumps({"error": {"code": error.code, "message": error.message}})
+        else:
+            content = json.dumps(result, sort_keys=True, default=str)
+        self._history.record_tool_result(event.id, content)
+
+    def _finish_turn(self, turn_id: int, *, interrupted: bool) -> None:
+        """Commit played text, publish the end state and close the trace turn."""
+        if interrupted and self._machine.state in ("thinking", "speaking", "paused"):
+            self._machine.handle("bargein_confirmed", self._clock.now_ns())
+        played = self._playback.played_text(turn_id)
+        if self._history.in_assistant_turn:
+            self._history.commit_assistant_turn(played, interrupted=interrupted)
+        self._playback.forget(turn_id)
+        if self._machine.state != "listening":
+            self._machine.handle("playback_finished", self._clock.now_ns())
+        self._tracer.end_turn(turn_id, interrupted=interrupted)
+
+    async def _interrupt_active_turn(self, reason: str) -> None:
+        """Tear down the in-flight turn: cancel, wait within budget, commit played."""
+        task = self._turn_task
+        if task is None or task.done():
+            return
+        turn_id = self._machine.turn_id
+        self._require_cancel().set()
+        self._playback.cancel(turn_id)
+        started = self._clock.now_ns()
+        await self._await_turn(task, self._config.cancel_budget_ms)
+        self.last_cancel_latency_ms = (self._clock.now_ns() - started) / 1_000_000
+        self._finish_turn(turn_id, interrupted=True)
+        logger.info("session %s: turn %d interrupted (%s)", self.session_id, turn_id, reason)
+
+    async def _await_turn(self, task: asyncio.Task[None], budget_ms: int) -> bool:
+        """Wait for ``task`` up to ``budget_ms`` on the session clock, then cancel."""
+        if task.done():
+            return True
+        sleeper = asyncio.ensure_future(self._clock.sleep(budget_ms / 1000))
+        try:
+            done, _ = await asyncio.wait({task, sleeper}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            if not sleeper.done():
+                sleeper.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await sleeper
+        if task in done:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+            return True
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        return False
+
+    async def _shutdown(self) -> None:
+        """Stop every producer within the teardown budget (structured exit)."""
+        self._closing_event.set()
+        cancel = self._turn_cancel
+        if cancel is not None:
+            cancel.set()
+        task = self._turn_task
+        if task is not None and not task.done():
+            turn_id = self._machine.turn_id
+            self._playback.cancel(turn_id)
+            await self._await_turn(task, self._config.teardown_budget_ms)
+            if self._history.in_assistant_turn:
+                # Closing mid-turn: keep what the caller heard, for the trace.
+                self._finish_turn(turn_id, interrupted=True)
+        self._turn_task = None
+        stream = self._asr_stream
+        if stream is not None:
+            with contextlib.suppress(Exception):
+                await stream.aclose()
+        with contextlib.suppress(Exception):
+            await self._transport.close()
+        with contextlib.suppress(Exception):
+            await self._playback.aclose()
+        self._post(self._outbox, None, "dropped_events")
+        self._machine.handle("session_closed", self._clock.now_ns())
