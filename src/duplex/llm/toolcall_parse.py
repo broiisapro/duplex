@@ -35,6 +35,7 @@ __all__ = [
     "ToolCallParseError",
     "ToolCallParser",
     "parse_tool_calls",
+    "repair_json_payload",
 ]
 
 OPEN_TAG: Final[str] = "<tool_call>"
@@ -147,6 +148,15 @@ def parse_tool_calls(text: str, *, first_id: int = 1) -> list[LLMEvent]:
     """Parse a complete response in one call (convenience for tests and tools)."""
     parser = ToolCallParser(first_id=first_id)
     return [*parser.feed(text), *parser.flush()]
+
+
+def repair_json_payload(text: str) -> str:
+    """One best-effort repair pass over a malformed tool-call payload.
+
+    Shared with the remote provider, whose tool-call arguments arrive as a
+    JSON string that may need the same repairs the streamed parser applies.
+    """
+    return _repair_json(text)
 
 
 def _emit_text(events: list[LLMEvent], text: str) -> None:

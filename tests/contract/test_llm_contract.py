@@ -16,6 +16,7 @@ import json
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
+import httpx
 import pytest
 
 from duplex.core.cancel import CancelToken
@@ -23,6 +24,7 @@ from duplex.core.clock import FakeClock
 from duplex.core.protocols import LLMProvider
 from duplex.core.types import Done, LLMEvent, Message, TextDelta, ToolCallEvent, ToolSpec
 from duplex.llm.mlx_local import MLXLocalProvider
+from duplex.llm.openai_compat import OpenAICompatProvider
 from duplex.llm.recorded import RecordedProvider
 from duplex.testing.fakes import ScriptedProvider
 from duplex.testing.fixtures import drain
@@ -59,10 +61,54 @@ def _mlx_implementation() -> LLMProvider:
     return MLXLocalProvider(max_tokens=32)
 
 
+def _openai_compat_implementation() -> LLMProvider:
+    """The remote provider against an in-process SSE mock (no network)."""
+
+    async def body() -> AsyncIterator[bytes]:
+        for chunk in [
+            {"choices": [{"delta": {"content": "Hel"}}]},
+            {"choices": [{"delta": {"content": "lo "}}]},
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "c1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "clinic_faq",
+                                        "arguments": '{"q": "hours"}',
+                                    },
+                                }
+                            ]
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            },
+        ]:
+            yield f"data: {json.dumps(chunk)}\n\n".encode()
+        yield b"data: [DONE]\n\n"
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body())
+
+    return OpenAICompatProvider(
+        base_url="https://mock.invalid/v1",
+        api_key="sk-contract-test",
+        model="mock-model",
+        session_id="contract-session",
+        transport=httpx.MockTransport(handler),
+    )
+
+
 IMPLEMENTATIONS: list[tuple[str, Callable[[], LLMProvider]]] = [
     ("scripted", lambda: ScriptedProvider([SCRIPT])),
     ("recorded", _recorded_implementation),
     ("mlx", _mlx_implementation),
+    ("openai_compat", _openai_compat_implementation),
 ]
 
 #: Providers that cannot answer an empty conversation get a real prompt here.
