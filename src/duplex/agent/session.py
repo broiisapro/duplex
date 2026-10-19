@@ -37,8 +37,10 @@ import contextlib
 import json
 import logging
 from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
 from typing import Any, Final
 
+from duplex.agent.bargein import BargeIn, decide_at_speech_end, may_still_be_backchannel
 from duplex.agent.config import SessionConfig, resolve_today_iso
 from duplex.agent.history import History
 from duplex.agent.playback import Playback
@@ -71,6 +73,8 @@ from duplex.core.types import (
     ASREvent,
     AudioFrame,
     LLMEvent,
+    SpeechEnd,
+    SpeechStart,
     TextDelta,
     ToolCall,
     ToolCallEvent,
@@ -79,6 +83,7 @@ from duplex.core.types import (
     VADEvent,
 )
 from duplex.tts.chunker import SentenceChunker
+from duplex.turn.backchannel import BackchannelClassifier
 
 __all__ = ["AgentSession", "EventQueueMetrics"]
 
@@ -105,6 +110,11 @@ class EventQueueMetrics:
         self.dropped_eot = 0
         self.dropped_client = 0
         self.dropped_control = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _BargeInDeadline:
+    """Control event: the 400 ms decision deadline of the current pause passed."""
 
 
 class AgentSession:
@@ -159,6 +169,7 @@ class AgentSession:
         )
         self._chunker = SentenceChunker()
         self._chunk_slots = asyncio.Semaphore(config.chunk_queue_max)
+        self._backchannels = BackchannelClassifier()
         self.metrics = EventQueueMetrics()
 
         self._outbox: asyncio.Queue[ServerEvent | None] = asyncio.Queue(maxsize=OUTBOX_CAPACITY)
@@ -167,7 +178,7 @@ class AgentSession:
         self._client_q: asyncio.Queue[ConsentUpdateEvent] = asyncio.Queue(
             maxsize=CLIENT_QUEUE_CAPACITY
         )
-        self._ctl_q: asyncio.Queue[str] = asyncio.Queue(maxsize=CONTROL_QUEUE_CAPACITY)
+        self._ctl_q: asyncio.Queue[object] = asyncio.Queue(maxsize=CONTROL_QUEUE_CAPACITY)
         self._closing_event = asyncio.Event()
         self._group: asyncio.TaskGroup | None = None
         self._asr_stream: ASRStream | None = None
@@ -178,12 +189,17 @@ class AgentSession:
         self._seq = 0
         self._closing_reason: str | None = None
         self._recording = False
+        self._bargein: BargeIn | None = None
+        self._decide_task: asyncio.Task[None] | None = None
+        self._suppressed_bargeins: list[tuple[int, int]] = []
         #: Session-scoped counters the eval metrics consume.
         self.turns_committed = 0
         self.llm_calls = 0
         self.bargeins_confirmed = 0
         self.false_pauses = 0
         self.events_dropped = 0
+        self.pause_latencies_ms: list[float] = []
+        self.cancel_latencies_ms: list[float] = []
         self.last_pause_latency_ms: float | None = None
         self.last_cancel_latency_ms: float | None = None
 
@@ -218,6 +234,11 @@ class AgentSession:
     def playback(self) -> Playback:
         """The session's playback pacer."""
         return self._playback
+
+    @property
+    def turn_task(self) -> asyncio.Task[None] | None:
+        """The in-flight turn worker, if any (tests assert its completion)."""
+        return self._turn_task
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -350,19 +371,24 @@ class AgentSession:
                 waiters.append(frame_task)
             done, _ = await asyncio.wait(set(waiters), return_when=asyncio.FIRST_COMPLETED)
             for task in (eot_task, asr_task, client_task, ctl_task):
-                if task not in done:
-                    task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await task
+                if task in done:
+                    continue
+                # A getter can complete between wait() returning and here; its
+                # item is already off the queue, so it must still be handled.
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+                if not task.cancelled() and task.exception() is None:
+                    done.add(task)
             try:
                 if eot_task in done:
                     await self._on_end_of_turn(eot_task.result())
                 if asr_task in done:
-                    self._on_asr_event(asr_task.result())
+                    await self._on_asr_event(asr_task.result())
                 if client_task in done:
                     self._on_client_event(client_task.result())
                 if ctl_task in done:
-                    self._on_control(ctl_task.result())
+                    await self._on_control(ctl_task.result())
                 if frame_task is not None and frame_task in done:
                     next_frame: AudioFrame | None
                     try:
@@ -386,33 +412,127 @@ class AgentSession:
             with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
                 await frame_task
 
-    def _on_control(self, reason: str) -> None:
-        """Control-queue hook; ``close`` is already reflected in the closing event."""
+    async def _on_control(self, item: object) -> None:
+        """Control-queue hook: closing is reflected in the event; a deadline decides."""
+        if isinstance(item, _BargeInDeadline):
+            await self._on_bargein_deadline()
 
     async def _on_frame(self, frame: AudioFrame) -> None:
         self._endpointer.on_frame(frame)
         for event in self._vad.process(frame):
             self._endpointer.on_vad(event)
-            self._on_vad(event)
+            await self._on_vad(event)
         if self._endpointer.in_turn and self._asr_stream is not None:
             await self._asr_stream.push(frame)
 
-    def _on_vad(self, event: VADEvent) -> None:
-        """VAD event hook; the barge-in watcher of issue #70 extends this."""
+    async def _on_vad(self, event: VADEvent) -> None:
+        """Pause on caller speech while speaking; decide when the segment ends."""
+        if isinstance(event, SpeechStart):
+            if self._bargein is None and self._machine.state == "speaking":
+                self._begin_bargein(event)
+        elif self._bargein is not None:
+            await self._finish_bargein(event)
 
-    def _on_asr_event(self, event: ASREvent) -> None:
+    def _begin_bargein(self, event: SpeechStart) -> None:
+        """Pause playback immediately and arm the 400 ms decision deadline."""
+        now = self._clock.now_ns()
+        self._playback.pause()  # stops forwarding and clears the transport queue
+        latency_ms = max(0.0, (now - event.t_mono_ns) / 1_000_000)
+        self._bargein = BargeIn(start_ns=event.t_mono_ns, pause_latency_ms=latency_ms)
+        self.last_pause_latency_ms = latency_ms
+        self.pause_latencies_ms.append(latency_ms)
+        self._machine.handle("speech_detected_while_speaking", now)
+        self._tracer.mark("bargein.pause", self._machine.turn_id)
+        deadline_ns = event.t_mono_ns + self._config.bargein_decide_ms * 1_000_000
+        self._decide_task = asyncio.create_task(
+            self._decide_later(deadline_ns), name="duplex-bargein-decide"
+        )
+
+    async def _decide_later(self, deadline_ns: int) -> None:
+        try:
+            await self._clock.sleep_until(deadline_ns)
+        except asyncio.CancelledError:
+            return
+        await self._ctl_q.put(_BargeInDeadline())
+
+    def _cancel_decide_task(self) -> None:
+        task = self._decide_task
+        self._decide_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def _finish_bargein(self, event: SpeechEnd) -> None:
+        """The caller's segment ended: resume for a backchannel, else confirm."""
+        bargein = self._bargein
+        if bargein is None:
+            return
+        duration_s = max(0.0, (event.t_mono_ns - bargein.start_ns) / 1_000_000_000)
+        verdict = decide_at_speech_end(self._backchannels, bargein.last_text, duration_s)
+        if verdict == "resume":
+            self._reject_bargein(event.t_mono_ns)
+        else:
+            await self._confirm_bargein()
+
+    async def _on_bargein_deadline(self) -> None:
+        """400 ms of caller speech: confirm unless the text is still a backchannel."""
+        bargein = self._bargein
+        if bargein is None:
+            return
+        if bargein.last_text.strip() and may_still_be_backchannel(bargein.last_text):
+            return  # a drawled backchannel may last up to 1.2 s (FR-1.12)
+        await self._confirm_bargein()
+
+    async def _confirm_bargein(self) -> None:
+        """Cancel the in-flight turn, keep what was played and resume listening."""
+        if self._bargein is None:
+            return
+        self._bargein = None
+        self._cancel_decide_task()
+        turn_id = self._machine.turn_id
+        self.bargeins_confirmed += 1
+        self._tracer.mark("bargein.cancel", turn_id)
+        started = self._clock.now_ns()
+        await self._interrupt_active_turn("bargein")
+        if self._machine.state == "paused":
+            self._finish_turn(turn_id, interrupted=True)
+        latency_ms = (self._clock.now_ns() - started) / 1_000_000
+        self.last_cancel_latency_ms = latency_ms
+        self.cancel_latencies_ms.append(latency_ms)
+
+    def _reject_bargein(self, speech_end_ns: int) -> None:
+        """Resume the paused chunk and drop the backchannel's endpointer turn."""
+        bargein = self._bargein
+        if bargein is None:
+            return
+        self._bargein = None
+        self._cancel_decide_task()
+        self.false_pauses += 1
+        self._playback.resume()
+        self._machine.handle("bargein_rejected", self._clock.now_ns())
+        # Only an EOT that covers exactly this segment is the backchannel's
+        # own turn: if the caller spoke earlier in the same endpointer turn,
+        # that speech is real and its EOT must commit.
+        self._suppressed_bargeins.append((bargein.start_ns, speech_end_ns))
+        del self._suppressed_bargeins[:-8]
+
+    async def _on_asr_event(self, event: ASREvent) -> None:
         if event.kind != "partial":
             return
-        if not self._endpointer.in_turn:
-            return
-        self._emit(
-            TranscriptPartialEvent(
-                session_id=self.session_id,
-                seq=self._next_seq(),
-                turn_id=self._machine.next_turn_id,
-                text=event.text,
+        if self._endpointer.in_turn:
+            self._emit(
+                TranscriptPartialEvent(
+                    session_id=self.session_id,
+                    seq=self._next_seq(),
+                    turn_id=self._machine.next_turn_id,
+                    text=event.text,
+                )
             )
-        )
+        bargein = self._bargein
+        if bargein is None or event.t_mono_ns < bargein.start_ns:
+            return
+        bargein.last_text = event.text
+        if event.text.strip() and not may_still_be_backchannel(event.text):
+            await self._confirm_bargein()
 
     def _on_client_event(self, event: ClientEvent) -> None:
         """Client-event hook; consent handling of issue #71 extends this."""
@@ -420,9 +540,18 @@ class AgentSession:
     # -- turn commit ---------------------------------------------------------
 
     async def _on_end_of_turn(self, eot: EndOfTurnPort) -> None:
+        if self._is_suppressed(eot):
+            return
         if self._turn_task is not None and not self._turn_task.done():
             await self._interrupt_active_turn("superseded")
         await self._commit_user_turn(eot)
+
+    def _is_suppressed(self, eot: EndOfTurnPort) -> bool:
+        """Whether this EOT belongs to a backchannel that already resumed."""
+        matched = (eot.speech_start_ns, eot.speech_end_ns) in self._suppressed_bargeins
+        if matched:
+            self._suppressed_bargeins.remove((eot.speech_start_ns, eot.speech_end_ns))
+        return matched
 
     async def _commit_user_turn(self, eot: EndOfTurnPort) -> None:
         turn_id = self._machine.next_turn_id
@@ -612,6 +741,7 @@ class AgentSession:
     async def _shutdown(self) -> None:
         """Stop every producer within the teardown budget (structured exit)."""
         self._closing_event.set()
+        self._cancel_decide_task()
         cancel = self._turn_cancel
         if cancel is not None:
             cancel.set()

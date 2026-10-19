@@ -31,6 +31,7 @@ async def test_disclosure_is_the_first_utterance(make_harness: Callable[..., Any
 async def test_one_committed_turn_produces_one_response(make_harness: Callable[..., Any]) -> None:
     harness = make_harness(transcripts=["hello there"], scripts=SCRIPTS)
     await harness.start()
+    await harness.run_until(lambda: harness.session.state == "listening")
     await harness.speak_then_silence(3, 20)
     await harness.run_until(lambda: harness.session.turns_committed == 1)
     await harness.run_until(lambda: harness.session.state == "listening")
@@ -54,6 +55,7 @@ async def test_one_committed_turn_produces_one_response(make_harness: Callable[.
 async def test_partials_are_emitted_while_the_user_speaks(make_harness: Callable[..., Any]) -> None:
     harness = make_harness(transcripts=["hello there"], scripts=SCRIPTS)
     await harness.start()
+    await harness.run_until(lambda: harness.session.state == "listening")
     await harness.speak_then_silence(20, 0)
     partials = harness.events_of("transcript.partial")
     assert partials
@@ -65,6 +67,7 @@ async def test_partials_are_emitted_while_the_user_speaks(make_harness: Callable
 async def test_state_events_surround_the_response(make_harness: Callable[..., Any]) -> None:
     harness = make_harness(transcripts=["hello"], scripts=SCRIPTS)
     await harness.start()
+    await harness.run_until(lambda: harness.session.state == "listening")
     await harness.speak_then_silence(3, 0)
     await harness.run_until(lambda: harness.session.turns_committed == 1)
     await harness.run_until(lambda: harness.session.state == "listening")
@@ -90,6 +93,7 @@ async def test_close_sends_session_end_and_stops(make_harness: Callable[..., Any
 async def test_agent_text_marks_a_fully_played_chunk(make_harness: Callable[..., Any]) -> None:
     harness = make_harness(transcripts=["hello"], scripts=SCRIPTS)
     await harness.start()
+    await harness.run_until(lambda: harness.session.state == "listening")
     await harness.speak_then_silence(3, 10)
     await harness.run_until(lambda: harness.session.turns_committed == 1)
     await harness.run_until(lambda: harness.session.state == "listening")

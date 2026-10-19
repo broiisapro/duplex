@@ -33,6 +33,7 @@ async def test_no_tasks_leak_after_close(make_harness: Callable[..., Any]) -> No
             tts_frame_delay_ms=5.0,
         )
         await harness.start()
+        await harness.run_until(lambda h=harness: h.session.state == "listening")
         if index % 5 == 0:
             # Leave the LLM stream and the first TTS frames mid-flight.
             await harness.speak_then_silence(3, 12)
@@ -60,6 +61,7 @@ async def test_teardown_cancels_a_mid_flight_turn_on_the_clock(
         tts_frame_delay_ms=5.0,
     )
     await harness.start()
+    await harness.run_until(lambda h=harness: h.session.state == "listening")
     await harness.speak_then_silence(3, 12)
     assert harness.session.turns_committed == 1
     assert not harness.playback.idle
