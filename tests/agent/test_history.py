@@ -61,6 +61,23 @@ def test_version_increases_on_every_mutation() -> None:
     assert len(set(seen)) == len(seen)  # strictly increasing
 
 
+def test_messages_for_llm_includes_the_open_turn_so_far() -> None:
+    history = new_history()
+    history.append_user_turn("Book me Tuesday.")
+    history.begin_assistant_turn(1)
+    history.append_assistant_text("Let me check.")
+    history.record_tool_call(call())
+    mid_turn = history.messages_for_llm()
+    assert mid_turn[-1].role == "assistant"
+    assert mid_turn[-1].tool_calls == (call(),)
+    history.record_tool_result("call_1", '{"proposal_id": "prop_1"}')
+    after_result = history.messages_for_llm()
+    assert after_result[-2].tool_calls == (call(),)
+    assert after_result[-1] == Message(
+        role="tool", content='{"proposal_id": "prop_1"}', tool_call_id="call_1"
+    )
+
+
 def test_tool_calls_and_results_are_recorded_in_order() -> None:
     history = new_history()
     history.append_user_turn("Book me Tuesday.")
