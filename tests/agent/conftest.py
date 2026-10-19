@@ -16,10 +16,11 @@ from typing import Any
 import pytest
 
 from duplex.agent.config import SessionConfig
+from duplex.agent.ports import ToolPolicyPort
 from duplex.agent.session import AgentSession
 from duplex.core.clock import Clock, FakeClock
 from duplex.core.protocols import LLMProvider, ToolBackend
-from duplex.core.types import LLMEvent
+from duplex.core.types import LLMEvent, ToolSpec
 from duplex.testing.fakes import (
     FakeASR,
     FakeToolBackend,
@@ -93,7 +94,11 @@ class Harness:
         endpointer_config: EndpointerConfig | None = None,
         provider_wrapper: Callable[[ScriptedProvider, Clock], LLMProvider] | None = None,
         tools: ToolBackend | None = None,
-        tools_factory: Callable[[Clock], ToolBackend] | None = None,
+        tools_factory: Callable[[Clock, FakeTransport], ToolBackend] | None = None,
+        tool_specs: Sequence[ToolSpec] | None = None,
+        policy: ToolPolicyPort | None = None,
+        slow_tools: frozenset[str] | None = None,
+        on_recording_changed: Callable[[bool], None] | None = None,
     ) -> None:
         self.clock = FakeClock()
         self.transport = FakeTransport(self.clock)
@@ -112,10 +117,15 @@ class Harness:
         if tools is not None:
             self.tools = tools
         elif tools_factory is not None:
-            self.tools = tools_factory(self.clock)
+            self.tools = tools_factory(self.clock, self.transport)
         else:
             self.tools = FakeToolBackend()
-        self.policy = NullPolicy()
+        self.policy: ToolPolicyPort = policy if policy is not None else NullPolicy()
+        self.recording_changes: list[bool] = []
+        if on_recording_changed is not None:
+            self._recording_callback = on_recording_changed
+        else:
+            self._recording_callback = self.recording_changes.append
         self.session = AgentSession(
             self.transport,
             self.vad,
@@ -127,6 +137,9 @@ class Harness:
             self.policy,
             self.clock,
             config or SessionConfig(today_iso="2026-10-20", session_id="test-session"),
+            tool_specs=tool_specs,
+            slow_tools=slow_tools,
+            on_recording_changed=self._recording_callback,
         )
         self.task: asyncio.Task[None] | None = None
         self.teardown_ms = 0.0

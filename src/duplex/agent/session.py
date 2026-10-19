@@ -34,9 +34,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -45,8 +44,22 @@ from duplex.agent.config import SessionConfig, resolve_today_iso
 from duplex.agent.history import History
 from duplex.agent.playback import Playback
 from duplex.agent.ports import EndOfTurnPort, EndpointerPort, NullTracer, ToolPolicyPort, Tracer
-from duplex.agent.prompts import DISCLOSURE_TEXT, system_prompt
+from duplex.agent.prompts import (
+    DISCLOSURE_TEXT,
+    EMERGENCY_TEXT,
+    FILLER_TEXT,
+    RECORDING_NOTICE,
+    system_prompt,
+)
 from duplex.agent.state import StateChange, TurnStateMachine
+from duplex.agent.tools_loop import (
+    mask_args,
+    parse_tool_args,
+    summarize_error,
+    summarize_result,
+    tool_error_content,
+    tool_result_content,
+)
 from duplex.core.cancel import CancelToken
 from duplex.core.clock import Clock
 from duplex.core.events import (
@@ -54,9 +67,12 @@ from duplex.core.events import (
     AgentTextEvent,
     ClientEvent,
     ConsentUpdateEvent,
+    GuardrailEvent,
     ServerEvent,
     SessionEndEvent,
     SessionReadyEvent,
+    ToolCallMadeEvent,
+    ToolResultEvent,
     TranscriptFinalEvent,
     TranscriptPartialEvent,
 )
@@ -82,6 +98,8 @@ from duplex.core.types import (
     ToolSpec,
     VADEvent,
 )
+from duplex.tools.policy import TurnContext, classify_user_text
+from duplex.tools.registry import LOCAL_TOOLS, SLOW_TOOLS, TOOL_SPECS
 from duplex.tts.chunker import SentenceChunker
 from duplex.turn.backchannel import BackchannelClassifier
 
@@ -143,6 +161,7 @@ class AgentSession:
         *,
         tool_specs: Sequence[ToolSpec] | None = None,
         slow_tools: frozenset[str] | None = None,
+        on_recording_changed: Callable[[bool], None] | None = None,
     ) -> None:
         self._transport = transport
         self._vad = vad
@@ -155,8 +174,13 @@ class AgentSession:
         self._clock = clock
         self._config = config
         self._tracer: Tracer = tracer if tracer is not None else NullTracer()
-        self._tool_specs: list[ToolSpec] = list(tool_specs) if tool_specs is not None else []
-        self._slow_tools: frozenset[str] = slow_tools if slow_tools is not None else frozenset()
+        self._tool_specs: list[ToolSpec] = (
+            list(tool_specs) if tool_specs is not None else list(TOOL_SPECS)
+        )
+        self._tool_names: frozenset[str] = frozenset(spec.name for spec in self._tool_specs)
+        self._slow_tools: frozenset[str] = slow_tools if slow_tools is not None else SLOW_TOOLS
+        self._local_tools: frozenset[str] = LOCAL_TOOLS
+        self._recording_hook = on_recording_changed
 
         self._history = History(system_prompt(resolve_today_iso(config.today_iso)))
         self._machine = TurnStateMachine(listener=self._on_state_change)
@@ -192,6 +216,8 @@ class AgentSession:
         self._bargein: BargeIn | None = None
         self._decide_task: asyncio.Task[None] | None = None
         self._suppressed_bargeins: list[tuple[int, int]] = []
+        self._end_call_requested = False
+        self._notice_tasks: set[asyncio.Task[None]] = set()
         #: Session-scoped counters the eval metrics consume.
         self.turns_committed = 0
         self.llm_calls = 0
@@ -386,7 +412,7 @@ class AgentSession:
                 if asr_task in done:
                     await self._on_asr_event(asr_task.result())
                 if client_task in done:
-                    self._on_client_event(client_task.result())
+                    await self._on_client_event(client_task.result())
                 if ctl_task in done:
                     await self._on_control(ctl_task.result())
                 if frame_task is not None and frame_task in done:
@@ -534,8 +560,48 @@ class AgentSession:
         if event.text.strip() and not may_still_be_backchannel(event.text):
             await self._confirm_bargein()
 
-    def _on_client_event(self, event: ClientEvent) -> None:
-        """Client-event hook; consent handling of issue #71 extends this."""
+    async def _on_client_event(self, event: ClientEvent) -> None:
+        """Recording consent: flip the flag and announce the notice (FR-1.27)."""
+        if not isinstance(event, ConsentUpdateEvent):
+            return
+        if event.recording == self._recording:
+            return
+        self._recording = event.recording
+        if self._recording_hook is not None:
+            self._recording_hook(self._recording)
+        if self._recording:
+            await self._speak_notice(RECORDING_NOTICE)
+
+    async def _speak_notice(self, text: str) -> None:
+        """Speak session-level text through the same pacer (consent notice)."""
+        if self._closing_event.is_set():
+            return
+        task = asyncio.create_task(self._play_notice(text), name="duplex-notice")
+        self._notice_tasks.add(task)
+        task.add_done_callback(self._notice_tasks.discard)
+
+    async def _play_notice(self, text: str) -> None:
+        turn_id = self._machine.turn_id
+        index = self._next_chunk_index
+        self._next_chunk_index += 1
+        cancel = CancelToken()
+        try:
+            result = await self._playback.submit(
+                turn_id, index, text, self._tts.synthesize(text, self._config.voice, cancel)
+            )
+        except Exception:  # pragma: no cover - a notice must never kill the call
+            logger.exception("session %s: could not speak the notice", self.session_id)
+            return
+        self._emit(
+            AgentTextEvent(
+                session_id=self.session_id,
+                seq=self._next_seq(),
+                turn_id=turn_id,
+                chunk_index=index,
+                text=text,
+                played=result.played,
+            )
+        )
 
     # -- turn commit ---------------------------------------------------------
 
@@ -569,14 +635,30 @@ class AgentSession:
                 text=final.text,
             )
         )
+        kind = classify_user_text(final.text)
+        if kind is not None:
+            self._emit(
+                GuardrailEvent(
+                    session_id=self.session_id,
+                    seq=self._next_seq(),
+                    kind=kind,
+                )
+            )
+        if kind == "emergency":
+            # No LLM: the emergency script is spoken verbatim and the call ends.
+            await self._start_turn(turn_id, fixed_text=EMERGENCY_TEXT, end_call_after=True)
+            return
         await self._start_turn(turn_id, fixed_text=None)
 
     async def _start_opening_turn(self) -> None:
         """Speak the AI disclosure as turn 0 (FR-1.27)."""
         await self._start_turn(self._machine.turn_id, fixed_text=DISCLOSURE_TEXT)
 
-    async def _start_turn(self, turn_id: int, *, fixed_text: str | None) -> None:
+    async def _start_turn(
+        self, turn_id: int, *, fixed_text: str | None, end_call_after: bool = False
+    ) -> None:
         """Open ``turn_id``: a fresh token, history turn and worker task."""
+        self._end_call_requested = end_call_after
         self._turn_cancel = CancelToken()
         self._next_chunk_index = 0
         self._chunker.reset()
@@ -603,18 +685,25 @@ class AgentSession:
             async with asyncio.TaskGroup() as group:
                 self._turn_group = group
                 if fixed_text is not None:
-                    self._history.append_assistant_text(fixed_text)
                     await self._spawn_chunk(turn_id, fixed_text, group)
                 else:
                     await self._generate(turn_id, group)
         except* asyncio.CancelledError:
             pass  # a hard-cancelled turn is cleaned up by its interrupter
         except* Exception as errors:  # pragma: no cover - engine failures
-            logger.error("session %s: turn %d failed: %s", self.session_id, turn_id, errors)
+            for error in errors.exceptions:
+                logger.error(
+                    "session %s: turn %d failed",
+                    self.session_id,
+                    turn_id,
+                    exc_info=error,
+                )
         finally:
             self._turn_group = None
             if cancel is not None and not cancel.is_set and not self._closing_event.is_set():
                 self._finish_turn(turn_id, interrupted=False)
+                if self._end_call_requested and not self._closing_event.is_set():
+                    await self.close("agent_end_call")
             if self._turn_task is asyncio.current_task():
                 self._turn_task = None
 
@@ -633,7 +722,9 @@ class AgentSession:
                     used_tool = True
                     for chunk in self._chunker.flush():
                         await self._spawn_chunk(turn_id, chunk, group)
-                    await self._handle_tool_call(turn_id, event)
+                    await self._handle_tool_call(turn_id, event, group)
+                    if self._end_call_requested:
+                        return
             for chunk in self._chunker.flush():
                 await self._spawn_chunk(turn_id, chunk, group)
             if not used_tool or self._require_cancel().is_set:
@@ -674,22 +765,69 @@ class AgentSession:
             )
         )
 
-    async def _handle_tool_call(self, turn_id: int, event: ToolCallEvent) -> None:
-        """Run one tool call and record it; the policy gate lands in issue #71."""
-        self._history.record_tool_call(
-            ToolCall(id=event.id, name=event.name, args_json=event.args_json)
+    async def _handle_tool_call(
+        self, turn_id: int, event: ToolCallEvent, group: asyncio.TaskGroup
+    ) -> None:
+        """Policy-gate, announce, run and record one tool call (FR-1.16-1.18)."""
+        args = parse_tool_args(event.args_json)
+        call = ToolCall(id=event.id, name=event.name, args_json=event.args_json)
+        self._history.record_tool_call(call)
+        context = TurnContext(
+            previous_agent_text_played=self._history.previous_agent_text_played(),
+            last_user_text=self._history.last_user_text(),
         )
-        try:
-            args = json.loads(event.args_json)
-        except ValueError:
-            args = {}
-        try:
-            result = await self._tools.call(event.name, args)
-        except ToolError as error:
-            content = json.dumps({"error": {"code": error.code, "message": error.message}})
+        decision = self._policy.check(event.name, args, context)
+        if not decision.allowed:
+            self._emit(
+                GuardrailEvent(session_id=self.session_id, seq=self._next_seq(), kind="blocked")
+            )
+            error = ToolError(decision.code or "blocked", decision.message or "not allowed")
+            self._history.record_tool_result(event.id, tool_error_content(error))
+            return
+        if event.name in self._slow_tools or event.name not in self._tool_names:
+            # No silence longer than 1.5 s: say the filler before a slow call.
+            await self._spawn_chunk(turn_id, FILLER_TEXT, group)
+        self._emit(
+            ToolCallMadeEvent(
+                session_id=self.session_id,
+                seq=self._next_seq(),
+                turn_id=turn_id,
+                name=event.name,
+                args_masked=mask_args(args),
+            )
+        )
+        if event.name in self._local_tools or event.name == "end_call":
+            result: dict[str, Any] = {"ok": True}
         else:
-            content = json.dumps(result, sort_keys=True, default=str)
-        self._history.record_tool_result(event.id, content)
+            try:
+                result = await self._tools.call(event.name, args)
+            except ToolError as error:
+                self._emit(
+                    ToolResultEvent(
+                        session_id=self.session_id,
+                        seq=self._next_seq(),
+                        turn_id=turn_id,
+                        name=event.name,
+                        ok=False,
+                        summary=summarize_error(error),
+                    )
+                )
+                self._history.record_tool_result(event.id, tool_error_content(error))
+                return
+        self._policy.observe(event.name, args, result)
+        self._emit(
+            ToolResultEvent(
+                session_id=self.session_id,
+                seq=self._next_seq(),
+                turn_id=turn_id,
+                name=event.name,
+                ok=True,
+                summary=summarize_result(event.name, result),
+            )
+        )
+        self._history.record_tool_result(event.id, tool_result_content(result))
+        if event.name == "end_call":
+            self._end_call_requested = True
 
     def _finish_turn(self, turn_id: int, *, interrupted: bool) -> None:
         """Commit played text, publish the end state and close the trace turn."""
@@ -758,6 +896,11 @@ class AgentSession:
         if stream is not None:
             with contextlib.suppress(Exception):
                 await stream.aclose()
+        for notice in list(self._notice_tasks):
+            notice.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await notice
+        self._notice_tasks.clear()
         with contextlib.suppress(Exception):
             await self._transport.close()
         with contextlib.suppress(Exception):

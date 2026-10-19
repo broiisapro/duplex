@@ -23,7 +23,8 @@ RESPONSE_SCRIPTS = [
 class SlowToolBackend:
     """A tool backend that takes half a second on the session clock."""
 
-    def __init__(self, clock: Clock) -> None:
+    def __init__(self, clock: Clock, transport: Any = None) -> None:
+        del transport
         self._clock = clock
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
