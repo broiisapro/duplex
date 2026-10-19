@@ -18,7 +18,7 @@ import pytest
 from duplex.agent.config import SessionConfig
 from duplex.agent.session import AgentSession
 from duplex.core.clock import Clock, FakeClock
-from duplex.core.protocols import LLMProvider
+from duplex.core.protocols import LLMProvider, ToolBackend
 from duplex.core.types import LLMEvent
 from duplex.testing.fakes import (
     FakeASR,
@@ -92,6 +92,8 @@ class Harness:
         vad: FakeVAD | None = None,
         endpointer_config: EndpointerConfig | None = None,
         provider_wrapper: Callable[[ScriptedProvider, Clock], LLMProvider] | None = None,
+        tools: ToolBackend | None = None,
+        tools_factory: Callable[[Clock], ToolBackend] | None = None,
     ) -> None:
         self.clock = FakeClock()
         self.transport = FakeTransport(self.clock)
@@ -107,7 +109,12 @@ class Harness:
             provider_wrapper(scripted, self.clock) if provider_wrapper is not None else scripted
         )
         self.tts = FakeTTS(frame_delay_ms=tts_frame_delay_ms, clock=self.clock)
-        self.tools = FakeToolBackend()
+        if tools is not None:
+            self.tools = tools
+        elif tools_factory is not None:
+            self.tools = tools_factory(self.clock)
+        else:
+            self.tools = FakeToolBackend()
         self.policy = NullPolicy()
         self.session = AgentSession(
             self.transport,

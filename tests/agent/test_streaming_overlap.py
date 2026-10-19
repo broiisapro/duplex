@@ -55,6 +55,7 @@ async def test_first_tts_frame_published_before_the_llm_finishes(
     observed = harness.llm
     assert isinstance(observed, ObservedProvider)
     await harness.start()
+    await harness.run_until(lambda: harness.session.state == "listening")
     await harness.speak_then_silence(3, 0)
 
     first_frame_ns: int | None = None

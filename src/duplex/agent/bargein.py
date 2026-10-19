@@ -1,0 +1,76 @@
+"""Barge-in helpers: pause-then-decide state and backchannel prefix logic.
+
+FR-1.11/FR-1.12 (pause, decide within 400 ms, resume or cancel) live mostly in
+:class:`~duplex.agent.session.AgentSession`, because the decision needs the
+playback pacer, the state machine and the in-flight turn. This module holds the
+pure parts:
+
+* :class:`BargeIn` — the state of one pause (speech onset, latest partial,
+  measured pause latency);
+* :func:`may_still_be_backchannel` — whether a streaming partial could still
+  become a lexicon backchannel ("mm" may still become "mm hm", so it must not
+  confirm an interruption on its own);
+* :func:`decide_at_speech_end` — the resume/confirm verdict when the caller's
+  speech segment ends, using the shared :class:`BackchannelClassifier`.
+
+The lexicon itself stays in :mod:`duplex.turn.backchannel` (K29); its private
+frozensets are imported so the prefix table cannot drift from it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+from duplex.asr.normalize import normalize_en
+from duplex.turn.backchannel import _LEXICON_ONE, _LEXICON_TWO, BackchannelClassifier
+
+__all__ = ["BargeIn", "decide_at_speech_end", "may_still_be_backchannel"]
+
+#: Every word that can appear in a backchannel, and every prefix of one.
+_ALL_WORDS = frozenset(_LEXICON_ONE) | {word for pair in _LEXICON_TWO for word in pair}
+_WORD_PREFIXES = frozenset(
+    word[:length] for word in _ALL_WORDS for length in range(1, len(word) + 1)
+)
+
+
+@dataclass(slots=True)
+class BargeIn:
+    """The caller-speech episode that paused the agent."""
+
+    start_ns: int
+    last_text: str = ""
+    pause_latency_ms: float = 0.0
+
+
+def may_still_be_backchannel(text: str) -> bool:
+    """True when ``text`` is a prefix-compatible sequence of backchannel words.
+
+    An empty transcript returns True (nothing has been heard yet, so text
+    cannot confirm an interruption). A trailing token that is a prefix of a
+    lexicon word ("mm" for "mm hm", "i" for "i see") also returns True: the
+    decision waits for the next partial or for the caller to stop speaking.
+    """
+    tokens = normalize_en(text).split()
+    if not tokens:
+        return True
+    index = 0
+    while index < len(tokens):
+        if index + 1 < len(tokens) and (tokens[index], tokens[index + 1]) in _LEXICON_TWO:
+            index += 2
+            continue
+        if tokens[index] in _LEXICON_ONE:
+            index += 1
+            continue
+        last = index == len(tokens) - 1
+        return bool(last and tokens[index] in _WORD_PREFIXES)
+    return True
+
+
+def decide_at_speech_end(
+    classifier: BackchannelClassifier, text: str, duration_s: float
+) -> Literal["resume", "confirm"]:
+    """Resume for a backchannel (or a sub-400 ms noise), confirm otherwise."""
+    if classifier.is_backchannel(text, duration_s):
+        return "resume"
+    return "confirm"

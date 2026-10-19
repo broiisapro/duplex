@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from duplex.agent.config import SessionConfig
 from duplex.turn.endpointer import EndpointerConfig
 
 #: Short endpointing windows keep the fuzz cheap; the semantics are the same.
@@ -32,12 +33,18 @@ def random_activity(rng: random.Random, frames: int) -> list[bool]:
         activity.extend([loud] * min(run, frames - len(activity)))
         loud = not loud
     activity[0] = True  # guarantee at least one SpeechStart
-    return activity
+    head = [True] * 8  # ... long enough to confirm a barge-in over the disclosure
+    return (head + activity)[:frames]
 
 
 async def run_seed(seed: int, make_harness: Callable[..., Any]) -> tuple[int, int, int]:
     """Run one seeded sequence; return (llm calls, committed turns, last turn id)."""
-    harness = make_harness(endpointer_config=FUZZ_ENDPOINTER)
+    harness = make_harness(
+        endpointer_config=FUZZ_ENDPOINTER,
+        config=SessionConfig(
+            today_iso="2026-10-20", session_id=f"fuzz-{seed}", bargein_decide_ms=100
+        ),
+    )
     await harness.start()
     rng = random.Random(seed)
     for loud in random_activity(rng, FUZZ_FRAMES):
@@ -75,6 +82,7 @@ async def test_vad_flapping_never_double_responds(
 async def test_committed_turn_ids_are_sequential(make_harness: Callable[..., Any]) -> None:
     harness = make_harness(endpointer_config=FUZZ_ENDPOINTER)
     await harness.start()
+    await harness.run_until(lambda: harness.session.state == "listening")
     await harness.speak_then_silence(3, 20)
     await harness.run_until(lambda: harness.session.turns_committed == 1)
     await harness.speak_then_silence(3, 20)
