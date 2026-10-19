@@ -13,7 +13,9 @@ explicit mapping so they never see the developer's real environment.
 from __future__ import annotations
 
 import os
+import warnings
 from collections.abc import Mapping
+from datetime import date
 from pathlib import Path
 from typing import Literal
 
@@ -21,10 +23,21 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from duplex.config_ports import MAX_PORT_BASE, Ports, port_base_from_env, resolve_ports
 
-__all__ = ["DEFAULT_MODELS_DIR", "LLMProviderName", "Settings", "load_settings"]
+__all__ = [
+    "DEFAULT_MODELS_DIR",
+    "ASREngineName",
+    "LLMProviderName",
+    "Settings",
+    "load_settings",
+]
 
-# ``mlx`` is the local default; ``remote`` is the optional OpenAI-compatible path.
-type LLMProviderName = Literal["mlx", "remote"]
+# ``mlx`` is the local default; the others are the optional alternatives.
+type LLMProviderName = Literal["mlx", "openai_compat", "recorded", "scripted"]
+
+#: Accepted ``DUPLEX_LLM_PROVIDER`` values that are no longer canonical.
+_DEPRECATED_LLM_PROVIDERS: Mapping[str, LLMProviderName] = {"remote": "openai_compat"}
+
+type ASREngineName = Literal["parakeet", "whisper", "fake"]
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _FALSY = frozenset({"0", "false", "no", "off", ""})
@@ -51,7 +64,7 @@ class Settings(BaseModel):
     """``DUPLEX_PORT_BASE``; ``None`` means the documented default ports."""
 
     llm_provider: LLMProviderName = "mlx"
-    """``DUPLEX_LLM_PROVIDER``: ``mlx`` or ``remote``."""
+    """``DUPLEX_LLM_PROVIDER``: ``mlx``, ``openai_compat``, ``recorded`` or ``scripted``."""
 
     llm_base_url: str | None = None
     """``LLM_BASE_URL`` for the remote OpenAI-compatible provider."""
@@ -61,6 +74,15 @@ class Settings(BaseModel):
 
     llm_model: str | None = None
     """``LLM_MODEL`` for the remote provider."""
+
+    llm_session_header: str | None = None
+    """``LLM_SESSION_HEADER``: session-routing header name; ``None`` uses the provider default."""
+
+    asr: ASREngineName = "parakeet"
+    """``DUPLEX_ASR``: ``parakeet``, ``whisper`` or ``fake``."""
+
+    clinic_today: str | None = None
+    """``CLINIC_TODAY``: ISO date (``YYYY-MM-DD``) pinning the clinic calendar; ``None`` is today."""
 
     hf_home: Path | None = None
     """``HF_HOME``; ``None`` keeps the default Hugging Face cache location."""
@@ -84,6 +106,17 @@ class Settings(BaseModel):
             )
             raise ValueError(msg)
         return value
+
+    @field_validator("clinic_today")
+    @classmethod
+    def _validate_clinic_today(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            return date.fromisoformat(value).isoformat()
+        except ValueError as exc:
+            msg = f"CLINIC_TODAY must be an ISO date (YYYY-MM-DD), got {value!r}"
+            raise ValueError(msg) from exc
 
     @property
     def ports(self) -> Ports:
@@ -131,10 +164,13 @@ class Settings(BaseModel):
         return cls.model_validate(
             {
                 "port_base": port_base_from_env(values),
-                "llm_provider": clean("DUPLEX_LLM_PROVIDER") or "mlx",
+                "llm_provider": _resolve_llm_provider(clean("DUPLEX_LLM_PROVIDER")),
                 "llm_base_url": clean("LLM_BASE_URL"),
                 "llm_api_key": clean("LLM_API_KEY"),
                 "llm_model": clean("LLM_MODEL"),
+                "llm_session_header": clean("LLM_SESSION_HEADER"),
+                "asr": clean("DUPLEX_ASR") or "parakeet",
+                "clinic_today": clean("CLINIC_TODAY"),
                 "hf_home": clean("HF_HOME"),
                 "otel_exporter_otlp_endpoint": clean("OTEL_EXPORTER_OTLP_ENDPOINT"),
                 "clinic_admin": _parse_bool(
@@ -150,6 +186,23 @@ def load_settings(
 ) -> Settings:
     """Convenience wrapper for :meth:`Settings.from_env`."""
     return Settings.from_env(env, dotenv_path=dotenv_path)
+
+
+def _resolve_llm_provider(raw: str | None) -> str:
+    """Map ``DUPLEX_LLM_PROVIDER`` to its canonical name, warning on aliases.
+
+    The caller validates the result against :data:`LLMProviderName`, so an
+    unknown value still fails with a ``ValidationError``.
+    """
+    value = raw or "mlx"
+    canonical = _DEPRECATED_LLM_PROVIDERS.get(value, value)
+    if canonical != value:
+        warnings.warn(
+            f"DUPLEX_LLM_PROVIDER={value!r} is deprecated; use {canonical!r} instead",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+    return canonical
 
 
 def _parse_bool(name: str, raw: str | None, *, default: bool) -> bool:

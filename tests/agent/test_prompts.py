@@ -1,0 +1,144 @@
+"""Prompt constants and the Harbourview Physio system prompt (K28 §3)."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from duplex.agent.prompts import (
+    DISCLOSURE_TEXT,
+    EMERGENCY_TEXT,
+    FILLER_TEXT,
+    RECORDING_NOTICE,
+    system_prompt,
+)
+
+#: The frozen tool registry (interfaces.md §3 / PRD FR-1.16).
+TOOL_NAMES = (
+    "get_services",
+    "find_slots",
+    "propose_booking",
+    "confirm_booking",
+    "get_booking",
+    "propose_cancellation",
+    "confirm_cancellation",
+    "clinic_faq",
+    "end_call",
+)
+
+TODAY = "2026-10-20"
+PROMPT = system_prompt(TODAY)
+
+
+def test_disclosure_text_is_exact() -> None:
+    assert DISCLOSURE_TEXT == (
+        "Hi, you've reached the Harbourview Physio demo line. I'm an AI assistant "
+        "for this fictional clinic. How can I help you today?"
+    )
+
+
+def test_filler_and_recording_notice_are_exact() -> None:
+    assert FILLER_TEXT == "One moment, let me check."
+    assert RECORDING_NOTICE == "This call is now being recorded."
+
+
+def test_emergency_text_sends_the_caller_to_emergency_services() -> None:
+    lowered = EMERGENCY_TEXT.lower()
+    assert "hang up" in lowered
+    assert "emergency" in lowered
+    assert "911" in EMERGENCY_TEXT or "local emergency number" in lowered
+    assert "medical advice" in lowered
+
+
+def test_system_prompt_names_the_fictional_clinic_and_the_disclosure() -> None:
+    assert "Harbourview Physio" in PROMPT
+    assert "fictional demo clinic" in PROMPT
+    assert "AI assistant" in PROMPT
+    assert "already" in PROMPT
+
+
+def test_system_prompt_pins_today_in_iso_and_spoken_form() -> None:
+    assert "2026-10-20" in PROMPT
+    assert "Tuesday, October 20, 2026" in PROMPT
+
+
+def test_system_prompt_rejects_an_invalid_date() -> None:
+    with pytest.raises(ValueError, match="YYYY-MM-DD"):
+        system_prompt("20-10-2026")
+
+
+def test_system_prompt_requires_readback_then_confirmation() -> None:
+    assert "propose_booking" in PROMPT
+    assert "confirm_booking" in PROMPT
+    assert "word for word" in PROMPT
+    assert "clear yes" in PROMPT
+    assert "summary" in PROMPT
+
+
+def test_system_prompt_requires_the_same_flow_for_cancellations() -> None:
+    assert "propose_cancellation" in PROMPT
+    assert "confirm_cancellation" in PROMPT
+
+
+def test_system_prompt_carries_all_guardrails() -> None:
+    lowered = PROMPT.lower()
+    assert "medical advice" in lowered
+    assert "diagnose" in lowered
+    assert "emergency" in lowered
+    assert "life-threatening" in lowered
+    assert "decline" in lowered
+    assert "not about harbourview physio" in lowered
+    assert EMERGENCY_TEXT in PROMPT
+    assert "end_call" in PROMPT
+
+
+def test_system_prompt_is_a_spoken_style_prompt() -> None:
+    lowered = PROMPT.lower()
+    assert "one or two short sentences" in lowered
+    assert "no lists" in lowered or "never use lists" in lowered
+    assert "markdown" in lowered
+
+
+def test_system_prompt_uses_tools_for_facts() -> None:
+    assert "Never invent" in PROMPT
+    assert "look every fact up with a tool" in PROMPT.lower()
+    assert "prices" in PROMPT
+
+
+def test_every_registry_tool_appears_with_the_right_spelling() -> None:
+    for name in TOOL_NAMES:
+        assert re.search(rf"\b{name}\b", PROMPT), f"tool {name!r} missing from the prompt"
+        assert f'"{name}"' in PROMPT or f"`{name}`" in PROMPT or f"- {name}:" in PROMPT, (
+            f"tool {name!r} is not marked as a tool in the prompt"
+        )
+
+
+def _edit_distance_at_most_one(a: str, b: str) -> bool:
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b, strict=True)) <= 1
+    shorter, longer = (a, b) if len(a) < len(b) else (b, a)
+    i = 0
+    while i < len(shorter) and shorter[i] == longer[i]:
+        i += 1
+    return shorter[i:] == longer[i + 1 :]
+
+
+def test_no_tool_name_appears_misspelled() -> None:
+    candidates = set(re.findall(r"\b[a-z][a-z_]*_[a-z]+\b", PROMPT))
+    for candidate in candidates:
+        if candidate in TOOL_NAMES:
+            continue
+        for name in TOOL_NAMES:
+            if _edit_distance_at_most_one(candidate, name):
+                raise AssertionError(f"{candidate!r} looks like a misspelling of {name!r}")
+
+
+def test_system_prompt_has_few_shot_examples_of_the_tool_flow() -> None:
+    assert PROMPT.count("Example ") >= 2
+    assert "propose_booking(" in PROMPT
+    assert "confirm_booking(" in PROMPT
+    assert "find_slots(" in PROMPT
+    assert "end_call({}" in PROMPT
