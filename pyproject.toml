@@ -88,5 +88,6 @@ testpaths = ["tests"]
 markers = [
     "mlx: requires Apple Silicon and real MLX models (never run in CI unit jobs)",
     "livekit: requires a running LiveKit server",
+    "remote: opt-in live test against the real remote endpoint (never in CI; needs LLM_* env vars)",
     "slow: long-running test",
 ]
