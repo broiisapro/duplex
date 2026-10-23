@@ -1,0 +1,54 @@
+{
+  "engines": {
+    "asr": "fake",
+    "eot": "smart-turn-v3.2",
+    "llm": "recorded",
+    "tts": "fake",
+    "vad": "silero"
+  },
+  "schema_version": "trace.v1",
+  "session_end_reason": "caller_hangup",
+  "session_id": "s-0002",
+  "turns": [
+    {
+      "agent_text_played": "Of course. I have Friday at 9:15 am with Priya. Does that work?",
+      "interrupted": false,
+      "t": {
+        "asr_final": 1460000000,
+        "eot": 1400000000,
+        "eot_detector_end": 1410000000,
+        "eot_detector_start": 1370000000,
+        "first_frame_out": 2616000000,
+        "llm_done": 3200000000,
+        "llm_first_token": 2160000000,
+        "playback_done": 3700000000,
+        "speech_end": 1100000000,
+        "speech_start": 150000000,
+        "tts_first_audio": 2610000000
+      },
+      "tool_calls": [],
+      "turn_id": 0,
+      "user_text": "Can I move my Thursday appointment to Friday morning?"
+    },
+    {
+      "agent_text_played": "You're all set for Friday at 9:15 am with Priya. Anything else?",
+      "interrupted": false,
+      "t": {
+        "asr_final": 4515000000,
+        "eot": 4460000000,
+        "eot_detector_end": 4458000000,
+        "eot_detector_start": 4420000000,
+        "first_frame_out": 5580000000,
+        "llm_done": 6100000000,
+        "llm_first_token": 5155000000,
+        "playback_done": 6600000000,
+        "speech_end": 4200000000,
+        "speech_start": 3300000000,
+        "tts_first_audio": 5575000000
+      },
+      "tool_calls": [],
+      "turn_id": 1,
+      "user_text": "Friday at 9:15 is fine, thanks."
+    }
+  ]
+}

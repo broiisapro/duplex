@@ -1,0 +1,64 @@
+{
+  "agent_audio_path": null,
+  "caller_voice": "af_bella",
+  "clinic_state": {},
+  "ended_reason": "caller_hangup",
+  "errors": [],
+  "events": [],
+  "frames": [
+    {
+      "n_samples": 480,
+      "rms_dbfs": -58.0,
+      "sample_rate": 24000,
+      "t_ns": 1120000000
+    },
+    {
+      "n_samples": 480,
+      "rms_dbfs": -18.0,
+      "sample_rate": 24000,
+      "t_ns": 2660000000
+    },
+    {
+      "n_samples": 480,
+      "rms_dbfs": -17.0,
+      "sample_rate": 24000,
+      "t_ns": 2680000000
+    },
+    {
+      "n_samples": 480,
+      "rms_dbfs": -58.0,
+      "sample_rate": 24000,
+      "t_ns": 4220000000
+    },
+    {
+      "n_samples": 480,
+      "rms_dbfs": -18.0,
+      "sample_rate": 24000,
+      "t_ns": 5620000000
+    },
+    {
+      "n_samples": 480,
+      "rms_dbfs": -17.0,
+      "sample_rate": 24000,
+      "t_ns": 5640000000
+    }
+  ],
+  "scenario_id": "budget-s-0002",
+  "session_id": "s-0002",
+  "utterances": [
+    {
+      "first_sample_ns": -700000000,
+      "index": 0,
+      "kind": "turn",
+      "last_sample_ns": 1100000000,
+      "text": "Can I move my Thursday appointment to Friday morning?"
+    },
+    {
+      "first_sample_ns": 2400000000,
+      "index": 1,
+      "kind": "turn",
+      "last_sample_ns": 4200000000,
+      "text": "Friday at 9:15 is fine, thanks."
+    }
+  ]
+}
