@@ -413,7 +413,7 @@ class TurnTrace:
                     "name": call.name,
                     "args_masked": call.args_masked,
                     "ok": call.ok,
-                    "error": call.error,
+                    **({"error": call.error} if call.error else {}),
                 },
             )
             for call in turn.tool_calls
