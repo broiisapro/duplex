@@ -1,0 +1,349 @@
+"""The session manager: rooms, tokens, supervised sessions and capacity.
+
+``SessionManager.create()`` mints the caller and agent tokens for a fresh room
+named ``duplex-<session_id>``, connects the agent's ``LiveKitTransport``,
+builds one :class:`~duplex.agent.session.AgentSession` over the shared engines
+and runs it in a supervised task. The agent participant has joined by the time
+``create()`` returns, which is what makes ``POST /api/session`` + a browser
+``Room.connect`` work within the two-second budget of FR-1.1.
+
+Lifecycle rules:
+
+* at most ``max_sessions`` (default 8) live sessions; the ninth raises
+  :class:`CapacityError` and the API answers ``429 {"error": "capacity"}``;
+* a session ends when its loop returns (``session.end`` from the agent, the
+  caller's track ending, a transport error) or on :meth:`close_session` /
+  :meth:`shutdown`; teardown is awaited for at most two seconds, then the task
+  is cancelled;
+* every session's task is removed from the manager before ``create()`` can
+  reuse its capacity, and closing the manager is idempotent.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, cast
+
+from duplex.agent.config import DEFAULT_VOICE, SessionConfig
+from duplex.agent.ports import NullTracer, Tracer
+from duplex.core.clock import Clock, MonotonicClock
+from duplex.core.config import Settings
+from duplex.core.protocols import Transport
+from duplex.server.engines import EngineSetLike, build_session
+from duplex.server.tokens import DEFAULT_TOKEN_TTL_S, LiveKitCredentials
+
+__all__ = [
+    "CapacityError",
+    "RoomAssignment",
+    "SessionInfo",
+    "SessionManager",
+    "SessionStats",
+]
+
+logger = logging.getLogger(__name__)
+
+#: Budget for one session's teardown before its task is cancelled (PRD §5).
+TEARDOWN_BUDGET_S = 2.0
+#: Prefix of every room and participant identity this manager creates.
+ROOM_PREFIX = "duplex-"
+
+
+class CapacityError(RuntimeError):
+    """Every session slot is taken (the API answers 429)."""
+
+
+@dataclass(frozen=True, slots=True)
+class RoomAssignment:
+    """Everything a transport factory needs to join one room."""
+
+    room: str
+    url: str
+    identity: str
+    token: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionInfo:
+    """What ``POST /api/session`` returns to the caller."""
+
+    session_id: str
+    room: str
+    token: str
+    livekit_url: str
+    agent_identity: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionStats:
+    """The manager's counters for ``GET /api/health``."""
+
+    active: int
+    total_created: int
+    total_completed: int
+    total_failed: int
+
+    def as_dict(self) -> dict[str, int]:
+        return {
+            "active": self.active,
+            "total_created": self.total_created,
+            "total_completed": self.total_completed,
+            "total_failed": self.total_failed,
+        }
+
+
+@dataclass
+class _SessionRecord:
+    """One live session: its transport, the session object and its task."""
+
+    session_id: str
+    room: str
+    transport: Transport
+    tracer: Tracer | None = None
+    session: Any = None
+    task: asyncio.Task[None] | None = None
+    finished: asyncio.Event = field(default_factory=asyncio.Event)
+    end_reason: str | None = None
+
+
+def _default_transport_factory(
+    settings: Settings, clock: Clock
+) -> Callable[[RoomAssignment], Transport]:
+    """The real (LiveKit) transport factory for ``settings``."""
+
+    def factory(assignment: RoomAssignment) -> Transport:
+        from duplex.transport.livekit_rt import (  # type: ignore[import-not-found, unused-ignore]
+            LiveKitTransport,
+        )
+
+        transport: Transport = LiveKitTransport(
+            assignment.url, assignment.token, identity=assignment.identity, clock=clock
+        )
+        return transport
+
+    return factory
+
+
+class SessionManager:
+    """Admission control and supervision for the agent's live sessions."""
+
+    def __init__(
+        self,
+        engines: EngineSetLike,
+        settings: Settings,
+        *,
+        max_sessions: int = 8,
+        clock: Clock | None = None,
+        transport_factory: Callable[[RoomAssignment], Transport] | None = None,
+        session_factory: Callable[..., Any] | None = None,
+        tracer_factory: Callable[[str], Tracer] | None = None,
+        credentials: LiveKitCredentials | None = None,
+        token_ttl_s: int = DEFAULT_TOKEN_TTL_S,
+    ) -> None:
+        if max_sessions <= 0:
+            msg = f"max_sessions must be positive (got {max_sessions})"
+            raise ValueError(msg)
+        self._engines = engines
+        self._settings = settings
+        self._max_sessions = max_sessions
+        self._clock = clock or MonotonicClock()
+        self._credentials = credentials or LiveKitCredentials.from_settings(settings)
+        self._token_ttl_s = token_ttl_s
+        self._transport_factory = transport_factory or _default_transport_factory(
+            settings, self._clock
+        )
+        # The default factory is the agent workstream's, typed over its EngineSet;
+        # the manager only relies on the EngineSetLike shape (tests inject a
+        # session factory of their own over a double).
+        self._session_factory = session_factory or cast(Callable[..., Any], build_session)
+        self._tracer_factory = tracer_factory or (lambda _session_id: NullTracer())
+        self._sessions: dict[str, _SessionRecord] = {}
+        self._lock = asyncio.Lock()
+        self._closed = False
+        self._total_created = 0
+        self._total_completed = 0
+        self._total_failed = 0
+
+    # -- read-only view ------------------------------------------------------
+
+    @property
+    def engines(self) -> EngineSetLike:
+        """The shared engines (the health endpoint reads their names)."""
+        return self._engines
+
+    @property
+    def settings(self) -> Settings:
+        """The process settings this manager was built with."""
+        return self._settings
+
+    @property
+    def max_sessions(self) -> int:
+        """The hard session limit (PRD: 8)."""
+        return self._max_sessions
+
+    def stats(self) -> SessionStats:
+        """Active sessions and lifetime totals."""
+        return SessionStats(
+            active=len(self._sessions),
+            total_created=self._total_created,
+            total_completed=self._total_completed,
+            total_failed=self._total_failed,
+        )
+
+    def session_ids(self) -> list[str]:
+        """The ids of the live sessions, for diagnostics."""
+        return list(self._sessions)
+
+    # -- lifecycle -----------------------------------------------------------
+
+    async def create(self, voice: str | None = None) -> SessionInfo:
+        """Start one session and return the caller's join details.
+
+        Reserves a slot, connects the agent (awaiting the join so the caller can
+        connect immediately), builds the session and starts its task. Raises
+        :class:`CapacityError` when every slot is taken.
+        """
+        async with self._lock:
+            if self._closed:
+                msg = "the session manager is shut down"
+                raise RuntimeError(msg)
+            if len(self._sessions) >= self._max_sessions:
+                raise CapacityError(f"{self._max_sessions} sessions are already active")
+            session_id = uuid.uuid4().hex[:12]
+            room = f"{ROOM_PREFIX}{session_id}"
+            agent_identity = f"agent-{session_id}"
+            caller_identity = f"caller-{session_id}"
+            assignment = RoomAssignment(
+                room=room,
+                url=self._credentials.url,
+                identity=agent_identity,
+                token=self._credentials.agent_token(
+                    room=room, identity=agent_identity, ttl_s=self._token_ttl_s
+                ),
+            )
+            caller_token = self._credentials.caller_token(
+                room=room, identity=caller_identity, ttl_s=self._token_ttl_s
+            )
+            transport = self._transport_factory(assignment)
+            record = _SessionRecord(session_id=session_id, room=room, transport=transport)
+            self._sessions[session_id] = record
+            config = SessionConfig(
+                session_id=session_id,
+                voice=voice or DEFAULT_VOICE,
+                today_iso=self._settings.clinic_today,
+            )
+
+        try:
+            await transport.start()
+            record.tracer = self._tracer_factory(session_id)
+            record.session = self._session_factory(
+                self._engines,
+                transport,
+                session_id=session_id,
+                clock=self._clock,
+                tracer=record.tracer,
+                config=config,
+                on_recording_changed=None,
+            )
+            record.task = asyncio.create_task(
+                self._run(record), name=f"duplex-session-{session_id}"
+            )
+        except BaseException:
+            self._sessions.pop(session_id, None)
+            with contextlib.suppress(Exception):
+                await transport.close()
+            raise
+
+        self._total_created += 1
+        logger.info("session %s: started (voice=%s)", session_id, config.voice)
+        return SessionInfo(
+            session_id=session_id,
+            room=room,
+            token=caller_token,
+            livekit_url=self._credentials.url,
+            agent_identity=agent_identity,
+        )
+
+    async def _run(self, record: _SessionRecord) -> None:
+        """Supervise one session until its loop returns."""
+        failed = False
+        try:
+            await record.session.run()
+        except asyncio.CancelledError:
+            record.end_reason = record.end_reason or "cancelled"
+            raise
+        except Exception:
+            failed = True
+            record.end_reason = record.end_reason or "error"
+            logger.exception("session %s: failed", record.session_id)
+        else:
+            record.end_reason = record.end_reason or "ended"
+        finally:
+            self._sessions.pop(record.session_id, None)
+            if failed:
+                self._total_failed += 1
+            else:
+                self._total_completed += 1
+            tracer = record.tracer
+            if tracer is not None:
+                with contextlib.suppress(Exception):
+                    tracer.close(session_end_reason=record.end_reason)
+            # The session closes its transport in its own shutdown; this is the
+            # safety net for a session that died before doing so.
+            with contextlib.suppress(Exception):
+                await record.transport.close()
+            record.finished.set()
+            logger.info("session %s: %s", record.session_id, record.end_reason)
+
+    async def close_session(self, session_id: str, reason: str = "closed") -> bool:
+        """End one session and await its teardown (≤ 2 s); False if unknown."""
+        record = self._sessions.get(session_id)
+        if record is None:
+            return False
+        await self._stop(record, reason)
+        return True
+
+    async def _stop(self, record: _SessionRecord, reason: str) -> None:
+        record.end_reason = record.end_reason or reason
+        session = record.session
+        if session is not None:
+            with contextlib.suppress(Exception):
+                await session.close(reason)
+        task = record.task
+        if task is None:
+            record.finished.set()
+            return
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(record.finished.wait(), timeout=TEARDOWN_BUDGET_S)
+        if not task.done():
+            logger.warning(
+                "session %s: teardown exceeded %.0f s; cancelling",
+                record.session_id,
+                TEARDOWN_BUDGET_S,
+            )
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+    async def shutdown(self) -> None:
+        """End every session and refuse new ones; idempotent."""
+        async with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            records = list(self._sessions.values())
+        if records:
+            logger.info("shutting down %d active session(s)", len(records))
+        await asyncio.gather(
+            *(self._stop(record, "shutdown") for record in records), return_exceptions=True
+        )
+
+    async def aclose(self) -> None:
+        """Close every session and release the shared engines; idempotent."""
+        await self.shutdown()
+        with contextlib.suppress(Exception):
+            await self._engines.aclose()
