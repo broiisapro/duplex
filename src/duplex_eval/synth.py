@@ -98,6 +98,9 @@ class CallerSynthesizer(Protocol):
     @property
     def model_revision(self) -> str: ...
 
+    @property
+    def seed(self) -> int: ...
+
     def key_for(self, text: str, voice: str) -> str: ...
 
     async def synthesize(self, text: str, voice: str) -> CallerClip: ...
@@ -335,6 +338,11 @@ class CallerSynth:
         return self._revision
 
     @property
+    def seed(self) -> int:
+        """The synthesis seed that participates in the cache key."""
+        return self._seed
+
+    @property
     def cache_dir(self) -> Path:
         """Where rendered clips are stored."""
         return self._cache_dir
@@ -485,6 +493,11 @@ class FakeCallerSynth:
     def model_revision(self) -> str:
         """A fixed revision marker for the fake (keys are not used)."""
         return f"fake-{self._seed}"
+
+    @property
+    def seed(self) -> int:
+        """The fake's deterministic seed marker."""
+        return self._seed
 
     def validate_voice(self, voice: str) -> None:
         """Reject only the agent voice: every other preset id is accepted."""

@@ -67,7 +67,11 @@ def _scenario_from_dict(data: dict[str, Any], base_dir: Path) -> Scenario:
     from duplex.schemas.scenario import Scenario
 
     if "turns" in data:
-        return Scenario.model_validate(data)
+        try:
+            return Scenario.model_validate(data)
+        except ValueError as exc:
+            msg = f"invalid scenario {data.get('id', '<inline>')!r}: {exc}"
+            raise SuiteError(msg) from exc
     identifier = data.get("id")
     if isinstance(identifier, str):
         return _scenario_by_id(identifier, base_dir)
@@ -88,7 +92,11 @@ def _scenario_by_id(identifier: str, base_dir: Path) -> Scenario:
     if not candidate.exists():
         msg = f"scenario {identifier!r} not found (looked under {SCENARIOS_DIR})"
         raise SuiteError(msg)
-    return load_scenario_file(str(candidate))
+    try:
+        return load_scenario_file(str(candidate))
+    except ValueError as exc:
+        msg = f"invalid scenario {identifier!r}: {exc}"
+        raise SuiteError(msg) from exc
 
 
 def _resolve_suite_path(suite: str) -> Path:
@@ -116,7 +124,11 @@ def load_suite_scenarios(suite: str | Path) -> list[Scenario]:
     path = _resolve_suite_path(str(suite))
     data = _yaml_load(path)
     if isinstance(data, dict) and "turns" in data:
-        return [Scenario.model_validate(data)]
+        try:
+            return [Scenario.model_validate(data)]
+        except ValueError as exc:
+            msg = f"invalid scenario in {path}: {exc}"
+            raise SuiteError(msg) from exc
     entries: Any
     if isinstance(data, dict):
         entries = data.get("scenarios")
@@ -178,6 +190,7 @@ async def export_suite(
         out_dir,
         suite_name=Path(str(suite)).stem,
         revision=synth.model_revision,
+        seed=synth.seed,
         max_bytes=max_bytes,
     )
 
@@ -188,6 +201,7 @@ def _write_export(
     *,
     suite_name: str,
     revision: str,
+    seed: int,
     max_bytes: int,
 ) -> ExportResult:
     """Write rendered clips as FLAC plus the deterministic manifest."""
@@ -196,11 +210,11 @@ def _write_export(
     out_dir.mkdir(parents=True, exist_ok=True)
     clips: dict[str, Any] = {}
     total = 0
-    for order, (scenario_id, turn_index, text, clip) in enumerate(rendered):
+    for scenario_id, turn_index, text, clip in rendered:
         key = clip.cache_key
         if key in clips:
             continue
-        filename = f"{order:03d}_{scenario_id}_{turn_index:02d}.flac"
+        filename = f"{len(clips):03d}_{scenario_id}_{turn_index:02d}.flac"
         target = out_dir / filename
         sf.write(str(target), clip.pcm, clip.sample_rate, format="FLAC", subtype="PCM_16")
         total += target.stat().st_size
@@ -219,7 +233,7 @@ def _write_export(
         "suite": suite_name,
         "sample_rate": 16_000,
         "revision": revision,
-        "seed": 0,
+        "seed": seed,
         "clips": clips,
     }
     manifest_path = out_dir / "manifest.json"
