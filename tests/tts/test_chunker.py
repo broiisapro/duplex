@@ -480,17 +480,38 @@ def test_random_text_split_invariance() -> None:
 
 
 def test_push_latency_typical_delta() -> None:
+    """Pushing a 6-character delta costs a small multiple of scanning it.
+
+    Relative on purpose (decision K32): the old absolute 50 us bound flakes on
+    the loaded single-core runner. Both loops run the same number of
+    Python-level string operations over the same data in one process, so
+    machine load moves both numbers together; a per-character regex or a
+    quadratic scan would blow past the ratio.
+    """
     text = "Sure, I can help you with that. How about Tuesday at three thirty? "
     deltas = [text[i : i + 6] for i in range(0, len(text), 6)]
-    chunker = SentenceChunker()
     loops = 2_000
-    best_us = float("inf")
-    for _ in range(3):
+
+    def chunker_ns() -> int:
+        chunker = SentenceChunker()
         started = time.perf_counter_ns()
         for _ in range(loops):
             for delta in deltas:
                 chunker.push(delta)
             chunker.flush()
-        elapsed_ns = time.perf_counter_ns() - started
-        best_us = min(best_us, elapsed_ns / (loops * len(deltas)) / 1_000)
-    assert best_us < 50, f"{best_us:.1f} us per push"
+        return time.perf_counter_ns() - started
+
+    def baseline_ns() -> int:
+        started = time.perf_counter_ns()
+        for _ in range(loops):
+            for delta in deltas:
+                delta.find(".")
+                delta.find("?")
+                delta.rfind(" ")
+            "".join(deltas)
+        return time.perf_counter_ns() - started
+
+    chunker_best = min(chunker_ns() for _ in range(3))
+    baseline_best = min(baseline_ns() for _ in range(3))
+    ratio = chunker_best / baseline_best
+    assert ratio < 15, f"a chunker push costs {ratio:.1f}x a plain scan of the same text"

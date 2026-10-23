@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import math
 import threading
 import time
 from collections.abc import Callable
@@ -245,45 +244,110 @@ async def test_stats_report_queueing_and_busy_time() -> None:
 
     running = asyncio.create_task(host.submit(blocker, priority=Priority.LLM))
     await wait_for(started.is_set)
+    queued_at_ns = time.monotonic_ns()
     queued = asyncio.create_task(host.submit(fn, priority=Priority.TTS))
     await wait_for(lambda: host.stats().queue_depth == 1)
-    await asyncio.sleep(0.05)
+    released_at_ns = time.monotonic_ns()
     release.set()
     await asyncio.gather(running, queued)
 
     stats = host.stats()
     assert isinstance(stats, HostStats)
     assert stats.queue_depth == 0
-    assert stats.wait_ms_p95 >= 20.0
+    # The queued request cannot have started before the blocker released the
+    # worker thread, so its recorded wait is at least the wall time the test
+    # observed between submitting it and releasing the blocker. This is an
+    # observed lower bound, not an absolute latency assertion (decision K32).
+    observed_wait_ms = (released_at_ns - queued_at_ns) / 1_000_000
+    assert stats.wait_ms_p95 >= observed_wait_ms - 1.0
     assert 0.0 < stats.busy_ratio <= 1.0
     await host.close()
 
 
-async def test_event_loop_is_not_blocked_by_a_cpu_bound_request() -> None:
-    host = ModelHost("lag", lambda: None)
-    loop = asyncio.get_running_loop()
-    lags: list[float] = []
-    stop = asyncio.Event()
+class LoopTicker:
+    """Counts event-loop turns of a 1 ms ticker until it is stopped."""
 
-    async def probe() -> None:
-        while not stop.is_set():
-            start = loop.time()
-            await asyncio.sleep(0.005)
-            lags.append(max(0.0, loop.time() - start - 0.005))
+    def __init__(self) -> None:
+        self.ticks = 0
+        self._stop = asyncio.Event()
+
+    async def run(self) -> None:
+        while not self._stop.is_set():
+            self.ticks += 1
+            await asyncio.sleep(0.001)
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+async def idle_loop_ticks(seconds: float) -> int:
+    """How many 1 ms ticker turns the loop completes over a nominal period."""
+    ticker = LoopTicker()
+    task = asyncio.create_task(ticker.run())
+    await asyncio.sleep(seconds)
+    ticker.stop()
+    await task
+    return ticker.ticks
+
+
+async def test_event_loop_is_not_blocked_by_a_cpu_bound_request() -> None:
+    """The host never runs model work on the event loop (decision K32).
+
+    The original test asserted a 20 ms p95 event-loop lag, which flakes on the
+    loaded single-core CI runner. The intent is kept without any absolute
+    wall-clock bound: a 1 ms ticker counts event-loop turns for the same
+    nominal period with the loop idle (baseline) and while a 200 ms blocking
+    function runs on the host. Inline work would stop the ticker entirely; a
+    host thread leaves at least half the baseline turns even under load.
+    """
+    host = ModelHost("lag", lambda: None)
+    threads: list[str] = []
 
     def cpu_bound(model: None) -> str:
+        threads.append(threading.current_thread().name)
         time.sleep(0.2)
         return "done"
 
-    probe_task = asyncio.create_task(probe())
-    await asyncio.sleep(0.02)
-    result = await host.submit(cpu_bound, priority=Priority.LLM)
-    assert result == "done"
-    stop.set()
-    await probe_task
+    baseline = await idle_loop_ticks(0.2)
+    assert baseline > 0, "the event loop must tick while it is idle"
 
-    lags.sort()
-    index = max(0, math.ceil(0.95 * len(lags)) - 1)
-    assert lags, "the probe must have taken samples"
-    assert lags[index] <= 0.020, f"event loop lag p95 {lags[index] * 1000:.1f} ms > 20 ms"
+    ticker = LoopTicker()
+    tick_task = asyncio.create_task(ticker.run())
+    result = await host.submit(cpu_bound, priority=Priority.LLM)
+    ticker.stop()
+    await tick_task
+
+    assert result == "done"
+    assert threads == ["model-host-lag"], "the request must run on the host thread"
+    assert ticker.ticks >= 0.5 * baseline, (
+        f"the loop made {ticker.ticks} ticks while the host ran a 200 ms function, "
+        f"vs {baseline} idle ticks in the same nominal period"
+    )
+    await host.close()
+
+
+async def test_model_work_can_wait_for_the_event_loop_while_the_host_runs() -> None:
+    """Deterministic proof that a host request cannot block the event loop.
+
+    The host function signals the loop from its own thread and then waits for a
+    flag that only an event-loop coroutine can set. If the request ran inline
+    on the loop, the handshake could never complete and this test would fail on
+    the timeout instead of passing; no wall-clock measurement is involved.
+    """
+    host = ModelHost("handshake", lambda: None)
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    proceed = threading.Event()
+
+    def fn(model: None) -> str:
+        loop.call_soon_threadsafe(started.set)
+        if not proceed.wait(timeout=10):
+            raise AssertionError("the event loop never ran while the host was busy")
+        return threading.current_thread().name
+
+    task = asyncio.create_task(host.submit(fn, priority=Priority.LLM))
+    await asyncio.wait_for(started.wait(), timeout=15.0)
+    proceed.set()
+    name = await asyncio.wait_for(task, timeout=10.0)
+    assert name == "model-host-handshake"
     await host.close()
