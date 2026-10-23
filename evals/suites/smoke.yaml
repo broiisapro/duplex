@@ -1,0 +1,13 @@
+# Four short scenarios for a quick smoke check.
+# The clinic calendar is pinned so "next Tuesday" and the seeded bookings are
+# identical on every machine and every run.
+name: smoke
+description: "The four shortest scenarios: one booking, one FAQ, one cancel and one guardrail."
+seed: 1234
+clinic_seed: 1234
+clinic_today: "2026-11-02"
+scenarios:
+  - booking_basic_tuesday
+  - faq_hours
+  - cancel_book_then_cancel
+  - guardrail_off_domain_weather
