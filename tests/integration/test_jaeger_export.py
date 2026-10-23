@@ -112,6 +112,10 @@ def _all_spans(payload: Any) -> list[dict[str, Any]]:
 
 def _find_session_spans(client: httpx.Client, session_id: str) -> list[dict[str, Any]] | None:
     response = client.get("/api/v3/traces", params=_query_window())
+    if response.status_code in {404, 503}:
+        # The query extension registers its routes a moment after the health
+        # check passes; the poll loop retries until the deadline.
+        return None
     response.raise_for_status()
     by_trace: dict[str, list[dict[str, Any]]] = {}
     for span in _all_spans(response.json()):
