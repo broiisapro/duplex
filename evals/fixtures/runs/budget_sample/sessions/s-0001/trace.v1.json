@@ -1,0 +1,54 @@
+{
+  "engines": {
+    "asr": "fake",
+    "eot": "smart-turn-v3.2",
+    "llm": "recorded",
+    "tts": "fake",
+    "vad": "silero"
+  },
+  "schema_version": "trace.v1",
+  "session_end_reason": "caller_hangup",
+  "session_id": "s-0001",
+  "turns": [
+    {
+      "agent_text_played": "Hi, you've reached the Harbourview Physio demo line. I'm an AI assistant. What time on Tuesday works for you?",
+      "interrupted": false,
+      "t": {
+        "asr_final": 1300000000,
+        "eot": 1250000000,
+        "eot_detector_end": 1245000000,
+        "eot_detector_start": 1210000000,
+        "first_frame_out": 2305000000,
+        "llm_done": 2900000000,
+        "llm_first_token": 1900000000,
+        "playback_done": 3400000000,
+        "speech_end": 1000000000,
+        "speech_start": 200000000,
+        "tts_first_audio": 2300000000
+      },
+      "tool_calls": [],
+      "turn_id": 0,
+      "user_text": "Hi, I'd like to book an initial assessment next Tuesday afternoon."
+    },
+    {
+      "agent_text_played": "I can offer Tuesday at 2:00 pm with Dana at the Queen Street clinic. Shall I confirm that for you?",
+      "interrupted": false,
+      "t": {
+        "asr_final": 4270000000,
+        "eot": 4220000000,
+        "eot_detector_end": 4215000000,
+        "eot_detector_start": 4180000000,
+        "first_frame_out": 5165000000,
+        "llm_done": 5700000000,
+        "llm_first_token": 4820000000,
+        "playback_done": 6200000000,
+        "speech_end": 4000000000,
+        "speech_start": 3100000000,
+        "tts_first_audio": 5160000000
+      },
+      "tool_calls": [],
+      "turn_id": 1,
+      "user_text": "Two o'clock would be perfect."
+    }
+  ]
+}

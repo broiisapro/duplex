@@ -1,0 +1,34 @@
+{
+  "engines": {
+    "asr": "fake",
+    "eot": "smart-turn-v3.2",
+    "llm": "recorded",
+    "transport": "loopback",
+    "tts": "fake",
+    "vad": "silero"
+  },
+  "git_sha": "0123456789abcdef0123456789abcdef01234567",
+  "load_avg": [
+    1.0,
+    1.0,
+    1.0
+  ],
+  "metrics": {
+    "v2v_ms": {
+      "n": 4,
+      "p50": 1340.0,
+      "p95": 1560.0,
+      "p99": 1560.0
+    }
+  },
+  "n_runs": 0,
+  "n_scenarios": 4,
+  "repeat": 1,
+  "run_id": "budget-sample-0001",
+  "schema_version": "eval-summary.v1",
+  "seed": 1234,
+  "sessions": [
+    1
+  ],
+  "suite": "budget-sample"
+}
