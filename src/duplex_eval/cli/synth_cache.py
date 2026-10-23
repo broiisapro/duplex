@@ -23,7 +23,7 @@ import typer
 
 if TYPE_CHECKING:
     from duplex.schemas.scenario import Scenario
-    from duplex_eval.synth import CallerSynth, CallerSynthesizer
+    from duplex_eval.synth import CallerSynthesizer
 
 #: Repository root (``src/duplex_eval/cli/synth_cache.py`` -> four parents).
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -286,6 +286,7 @@ def synth_cache_command(
         raise typer.Exit(1)
 
     from duplex.tts.kokoro_mlx import KokoroTTS
+    from duplex_eval.synth import CallerSynth
 
     tts = KokoroTTS()
     synth = CallerSynth(

@@ -142,6 +142,8 @@ def test_agent_turns_are_segmented_by_silence_and_text_spans() -> None:
     assert turns[1].text == "second sentence"
     assert turns[1].turn_id == 2
     assert len(turns[1].pcm) == 480
+    assert turns[0].start_ns == 0
+    assert turns[1].start_ns == 420_000_000
 
 
 async def test_loopback_fake_roundtrip_end_to_end() -> None:

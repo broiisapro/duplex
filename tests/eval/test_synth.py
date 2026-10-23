@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -220,6 +221,60 @@ def test_synth_cache_command_is_registered_and_lists_options() -> None:
     help_text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
     assert "--suite" in help_text
     assert "--export" in help_text
+
+
+def test_synth_cache_command_writes_a_working_export(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import duplex.tts.kokoro_mlx as kokoro
+
+    monkeypatch.setattr(kokoro, "KokoroTTS", FakeTTS)
+    suite_path = tmp_path / "suite.yaml"
+    suite_path.write_text(_suite_yaml(), encoding="utf-8")
+    out_dir = tmp_path / "export"
+    result = CliRunner().invoke(
+        duplex_eval_app,
+        [
+            "synth-cache",
+            "--suite",
+            str(suite_path),
+            "--export",
+            str(out_dir),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert (out_dir / "manifest.json").is_file()
+    assert len(list(out_dir.glob("*.flac"))) == 3
+    manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["seed"] == 0
+    assert all("speech_start_sample" in entry for entry in manifest["clips"].values())
+
+
+async def test_committed_ci_export_loads_offline(tmp_path: Path) -> None:
+    from duplex_eval.cli.synth_cache import DEFAULT_EXPORT
+
+    manifest_path = DEFAULT_EXPORT / "manifest.json"
+    assert manifest_path.is_file(), "run `duplex-eval synth-cache --suite ci`"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["clips"]
+    total = sum(
+        (DEFAULT_EXPORT / entry["file"]).stat().st_size for entry in manifest["clips"].values()
+    )
+    total += manifest_path.stat().st_size
+    assert total <= 5 * 1024 * 1024
+    first = next(iter(manifest["clips"].values()))
+    synth = CallerSynth(
+        None,
+        tmp_path / "cache",
+        model_revision=manifest["revision"],
+        export_dir=DEFAULT_EXPORT,
+    )
+    clip = await synth.synthesize(first["text"], first["voice"])
+    assert clip.source == "export"
+    assert clip.speech_start_sample == first["speech_start_sample"]
+    assert clip.speech_end_sample == first["speech_end_sample"]
 
 
 def test_kokoro_revision_reads_the_lock() -> None:
