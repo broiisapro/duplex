@@ -333,3 +333,75 @@ def test_turn_with_a_missing_stage_is_not_reconciled(tmp_path: Path) -> None:
     assert row.caller_v2v_ms == 300.0
     assert row.residual_ms is None
     assert row.within_tolerance is None
+
+
+def test_budget_reads_a_record_saved_by_the_records_module(tmp_path: Path) -> None:
+    """The real `save_call` layout (compact columns) is what the budget sees."""
+    from duplex_eval.records import CallRecord, InjectedUtterance, ReceivedFrame, save_call
+
+    (tmp_path / "summary.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "eval-summary.v1",
+                "run_id": "saved-record",
+                "git_sha": "0" * 40,
+                "engines": {"asr": "fake", "llm": "recorded", "tts": "fake"},
+                "suite": "budget-sample",
+                "n_scenarios": 1,
+            }
+        )
+    )
+    session_dir = tmp_path / "traces"
+    session_dir.mkdir()
+    (session_dir / "trace.v1.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "trace.v1",
+                "session_id": "s-1",
+                "engines": {"asr": "fake"},
+                "turns": [
+                    {
+                        "turn_id": 0,
+                        "user_text": "hello",
+                        "agent_text_played": "hi",
+                        "interrupted": False,
+                        "t": {
+                            "speech_end": 1_000 * MS,
+                            "eot": 1_200 * MS,
+                            "asr_final": 1_250 * MS,
+                            "llm_first_token": 1_750 * MS,
+                            "tts_first_audio": 1_950 * MS,
+                            "first_frame_out": 1_955 * MS,
+                        },
+                        "tool_calls": [],
+                    }
+                ],
+            }
+        )
+    )
+    record = CallRecord(
+        scenario_id="saved",
+        session_id="s-1",
+        caller_voice="af_bella",
+        utterances=[
+            InjectedUtterance(
+                index=0,
+                text="hello",
+                kind="turn",
+                first_sample_ns=100 * MS,
+                last_sample_ns=1_000 * MS,
+            )
+        ],
+        frames=[ReceivedFrame(t_ns=2_000 * MS, rms_dbfs=-20.0, n_samples=480, sample_rate=24_000)],
+        ended_reason="caller_hangup",
+    )
+    save_call(record, tmp_path / "calls" / "saved__s-1.json")
+
+    table = budget_table(tmp_path)
+    assert len(table.turns) == 1
+    row = table.turns[0]
+    assert row.stage_sum_ms == 955.0
+    assert row.caller_v2v_ms == 1_000.0
+    assert row.residual_ms == 45.0
+    assert row.within_tolerance is True
+    assert table.reconciles is True
