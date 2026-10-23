@@ -24,6 +24,7 @@ list-of-objects ``frames`` array for hand-written fixtures.
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -98,6 +99,9 @@ class ReceivedFrame:
             raise ValueError(msg)
         if self.sample_rate <= 0:
             msg = f"sample_rate must be > 0 (got {self.sample_rate})"
+            raise ValueError(msg)
+        if not math.isfinite(self.rms_dbfs):
+            msg = f"rms_dbfs must be finite (got {self.rms_dbfs})"
             raise ValueError(msg)
 
     @property

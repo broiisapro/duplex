@@ -255,6 +255,8 @@ def test_invalid_frame_fields_are_rejected() -> None:
         ReceivedFrame(t_ns=0, rms_dbfs=-20.0, n_samples=-1, sample_rate=24000)
     with pytest.raises(ValueError, match="sample_rate"):
         ReceivedFrame(t_ns=0, rms_dbfs=-20.0, n_samples=480, sample_rate=0)
+    with pytest.raises(ValueError, match="finite"):
+        ReceivedFrame(t_ns=0, rms_dbfs=float("nan"), n_samples=480, sample_rate=24000)
 
 
 def test_run_meta_defaults_match_the_prd() -> None:
