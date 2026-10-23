@@ -19,6 +19,7 @@ from duplex_eval.cli import (
     roundtrip,
     run,
     scenarios,
+    synth_cache,
 )
 
 app = typer.Typer(
@@ -34,6 +35,7 @@ app.command("asr-bench")(asr_bench.asr_bench_command)
 app.add_typer(scenarios.scenarios_app, name="scenarios")
 app.command("roundtrip")(roundtrip.roundtrip_command)
 app.command("compare")(compare.compare_command)
+app.command("synth-cache")(synth_cache.synth_cache_command)
 
 
 @app.callback(invoke_without_command=True)
