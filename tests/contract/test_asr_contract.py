@@ -1,51 +1,161 @@
 """ASR contract (frozen semantics: cadence partials, one final per turn, reset).
 
-Parameterized over :data:`IMPLEMENTATIONS`; Parakeet and Whisper join later
-behind the ``mlx`` marker.
+Parameterized over :data:`IMPLEMENTATIONS`: the scripted fake, Parakeet and
+Whisper (the two real engines behind the ``mlx`` marker). Exact transcript
+text and the fake's 300 ms partial grid live in its ``expects`` row; the
+real engines only promise the frozen shape (a partial within their documented
+cadence, one final with the last frame's capture time, a clean reset).
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from typing import Any
+from collections.abc import AsyncIterator, Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, cast
 
 import numpy as np
 import pytest
 
 from duplex.asr.parakeet import ParakeetASR
+from duplex.asr.whisper import WhisperASR
 from duplex.core.clock import Clock, FakeClock
 from duplex.core.protocols import ASRStream, StreamingASR
 from duplex.core.types import ASREvent, AudioFrame
 from duplex.testing.fakes import FakeASR
-from duplex.testing.fixtures import drain, silence_frames
+from duplex.testing.fixtures import silence_frames
 
 TRANSCRIPTS = ["hello world", "second turn"]
+FRAME_MS = 20
 
-IMPLEMENTATIONS: list[tuple[str, Any]] = [
-    ("fake", lambda clock: FakeASR(TRANSCRIPTS, clock=clock)),
-    ("parakeet", pytest.param(lambda clock: ParakeetASR(), marks=pytest.mark.mlx)),
+
+@dataclass(frozen=True)
+class ASRCase:
+    """One ASR engine plus its scripted/cadence expectations."""
+
+    name: str
+    make: Callable[[Clock], StreamingASR]
+    expects: Mapping[str, Any] = field(default_factory=dict)
+    marks: tuple[Any, ...] = ()
+
+
+IMPLEMENTATIONS: list[ASRCase] = [
+    ASRCase(
+        "fake",
+        lambda clock: FakeASR(TRANSCRIPTS, clock=clock),
+        {
+            "partial_cadence_ms": 300,
+            "exact_partial_text": True,
+            "exact_final_text": True,
+            "records_opens": True,
+        },
+    ),
+    ASRCase(
+        "parakeet",
+        lambda clock: ParakeetASR(clock=clock),
+        {
+            "partial_cadence_ms": 300,
+            "exact_partial_text": False,
+            "exact_final_text": False,
+            "records_opens": True,
+        },
+        marks=(pytest.mark.mlx,),
+    ),
+    ASRCase(
+        "whisper",
+        lambda clock: WhisperASR(clock=clock),
+        {
+            "partial_cadence_ms": 600,
+            "exact_partial_text": False,
+            "exact_final_text": False,
+            "records_opens": True,
+        },
+        marks=(pytest.mark.mlx,),
+    ),
 ]
 
 
 @pytest.fixture(
-    params=[factory for _, factory in IMPLEMENTATIONS], ids=[name for name, _ in IMPLEMENTATIONS]
+    params=[pytest.param(case, id=case.name, marks=case.marks) for case in IMPLEMENTATIONS]
 )
-def harness(request: pytest.FixtureRequest) -> tuple[FakeClock, StreamingASR]:
+def case(request: pytest.FixtureRequest) -> ASRCase:
+    entry: ASRCase = request.param
+    return entry
+
+
+@pytest.fixture
+async def harness(case: ASRCase) -> AsyncIterator[tuple[FakeClock, StreamingASR]]:
     clock = FakeClock()
-    factory: Callable[[Clock], StreamingASR] = request.param
-    return clock, factory(clock)
+    engine = case.make(clock)
+    try:
+        yield clock, engine
+    finally:
+        closer = getattr(engine, "aclose", None)
+        if closer is not None:
+            await closer()
 
 
-async def start_consumer(stream: ASRStream) -> tuple[asyncio.Task[None], list[ASREvent]]:
-    received: list[ASREvent] = []
+class EventWatcher:
+    """Consumes a stream and lets the test await a count, never a sleep."""
 
-    async def consume() -> None:
-        await drain(stream.events(), received)
+    def __init__(self) -> None:
+        self.events: list[ASREvent] = []
+        self._condition = asyncio.Condition()
 
-    task = asyncio.create_task(consume())
-    await asyncio.sleep(0)
-    return task, received
+    async def consume(self, stream: ASRStream) -> None:
+        async for event in stream.events():
+            async with self._condition:
+                self.events.append(event)
+                self._condition.notify_all()
+
+    async def wait_for(self, count: int, *, limit_s: float = 10.0) -> None:
+        async with self._condition:
+            try:
+                await asyncio.wait_for(
+                    self._condition.wait_for(lambda: len(self.events) >= count), timeout=limit_s
+                )
+            except TimeoutError:
+                raise AssertionError(
+                    f"waited {limit_s:.0f} s for {count} ASR events, got {len(self.events)}"
+                ) from None
+
+    async def wait_for_partial(self, turn_id: int, *, limit_s: float = 10.0) -> None:
+        """Block until one partial of ``turn_id`` arrives (never a final)."""
+        async with self._condition:
+            try:
+                await asyncio.wait_for(
+                    self._condition.wait_for(
+                        lambda: any(
+                            event.kind == "partial" and event.turn_id == turn_id
+                            for event in self.events
+                        )
+                    ),
+                    timeout=limit_s,
+                )
+            except TimeoutError:
+                raise AssertionError(
+                    f"waited {limit_s:.0f} s for a partial of turn {turn_id}, "
+                    f"got {len(self.events)} events"
+                ) from None
+
+    def of_kind(self, kind: str) -> list[ASREvent]:
+        return [event for event in self.events if event.kind == kind]
+
+
+async def start_watcher(stream: ASRStream) -> tuple[asyncio.Task[None], EventWatcher]:
+    watcher = EventWatcher()
+    task = asyncio.create_task(watcher.consume(stream))
+    return task, watcher
+
+
+async def push_frames(stream: ASRStream, frames: list[AudioFrame]) -> None:
+    for frame in frames:
+        await stream.push(frame)
+
+
+async def close_stream(stream: ASRStream, task: asyncio.Task[None]) -> None:
+    await stream.aclose()
+    await asyncio.wait_for(task, timeout=5.0)
 
 
 def test_fake_satisfies_the_asr_protocols() -> None:
@@ -55,118 +165,136 @@ def test_fake_satisfies_the_asr_protocols() -> None:
 
 
 async def test_partials_appear_at_the_configured_cadence(
-    harness: tuple[FakeClock, StreamingASR],
+    case: ASRCase, harness: tuple[FakeClock, StreamingASR]
 ) -> None:
     _, engine = harness
-    if not isinstance(engine, FakeASR):
-        pytest.skip("scripted transcripts and an exact 300 ms grid are FakeASR behaviour")
     stream = engine.open("s1")
-    task, received = await start_consumer(stream)
+    task, watcher = await start_watcher(stream)
 
-    frames = silence_frames(30, start_ns=1_000)  # 600 ms at a 300 ms cadence
-    for frame in frames:
-        await stream.push(frame)
-    await asyncio.sleep(0)
+    cadence_ms = case.expects["partial_cadence_ms"]
+    windows = 2 if case.expects.get("exact_partial_text") else 1
+    frames = silence_frames(windows * cadence_ms // FRAME_MS, start_ns=1_000)
+    await push_frames(stream, frames)
+    await watcher.wait_for(windows)
 
-    partials = [event for event in received if event.kind == "partial"]
-    assert len(partials) == 2
-    assert [event.turn_id for event in partials] == [0, 0]
-    assert partials[0].t_mono_ns == frames[14].t_mono_ns  # at 300 ms of audio
-    assert partials[1].t_mono_ns == frames[29].t_mono_ns  # at 600 ms
-    assert partials[0].text == "hello"
-    assert partials[1].text == "hello world"
+    partials = watcher.of_kind("partial")
+    assert len(partials) == windows
+    assert all(event.turn_id == 0 for event in partials)
+    assert all(0 <= event.t_mono_ns <= frames[-1].t_mono_ns for event in partials)
+    if case.expects.get("exact_partial_text"):
+        assert [event.t_mono_ns for event in partials] == [
+            frames[cadence_ms // FRAME_MS - 1].t_mono_ns,
+            frames[2 * cadence_ms // FRAME_MS - 1].t_mono_ns,
+        ]
+        assert [event.text for event in partials] == ["hello", "hello world"]
 
-    await stream.aclose()
-    await asyncio.wait_for(task, timeout=1.0)
+    await close_stream(stream, task)
 
 
 async def test_finalize_returns_exactly_one_final_with_the_last_frame_time(
-    harness: tuple[FakeClock, FakeASR],
+    case: ASRCase, harness: tuple[FakeClock, StreamingASR]
 ) -> None:
     _, engine = harness
     stream = engine.open("s1")
-    task, received = await start_consumer(stream)
+    task, watcher = await start_watcher(stream)
 
     frames = silence_frames(5, start_ns=2_000)
-    for frame in frames:
-        await stream.push(frame)
+    await push_frames(stream, frames)
     final = await stream.finalize()
     await asyncio.sleep(0)
 
     assert final.kind == "final"
-    if isinstance(engine, FakeASR):
+    if case.expects.get("exact_final_text"):
         assert final.text == "hello world"
     assert final.turn_id == 0
     assert final.t_mono_ns == frames[-1].t_mono_ns
-    assert [event for event in received if event.kind == "final"] == [final]
+    assert watcher.of_kind("final") == [final]
 
-    await stream.aclose()
-    await asyncio.wait_for(task, timeout=1.0)
+    await close_stream(stream, task)
 
 
 async def test_finalize_resets_the_stream_for_the_next_turn(
-    harness: tuple[FakeClock, FakeASR],
+    case: ASRCase, harness: tuple[FakeClock, StreamingASR]
 ) -> None:
     _, engine = harness
     stream = engine.open("s1")
-    task, received = await start_consumer(stream)
+    task, watcher = await start_watcher(stream)
 
-    for frame in silence_frames(20, start_ns=0):
-        await stream.push(frame)
+    window_ms = max(2 * case.expects["partial_cadence_ms"], 600)
+    first_frames = silence_frames(window_ms // FRAME_MS, start_ns=0)
+    await push_frames(stream, first_frames)
+    await watcher.wait_for_partial(0)
     first = await stream.finalize()
     assert first.turn_id == 0
-    if isinstance(engine, FakeASR):
+    if case.expects.get("exact_final_text"):
         assert first.text == "hello world"
 
-    for frame in silence_frames(20, start_ns=1_000_000_000):
-        await stream.push(frame)
+    second_frames = silence_frames(window_ms // FRAME_MS, start_ns=1_000_000_000)
+    await push_frames(stream, second_frames)
+    await watcher.wait_for_partial(1)
     second = await stream.finalize()
     await asyncio.sleep(0)
 
     assert second.turn_id == 1
-    if isinstance(engine, FakeASR):
+    if case.expects.get("exact_final_text"):
         assert second.text == "second turn"
-    partials = [event for event in received if event.kind == "partial"]
-    assert partials, "the second turn must produce partials after the reset"
+    partials = watcher.of_kind("partial")
     assert {event.turn_id for event in partials} == {0, 1}
     assert any(event.turn_id == 1 for event in partials)
 
-    await stream.aclose()
-    await asyncio.wait_for(task, timeout=1.0)
+    await close_stream(stream, task)
 
 
 async def test_finalize_without_audio_returns_an_empty_final(
-    harness: tuple[FakeClock, FakeASR],
+    harness: tuple[FakeClock, StreamingASR],
 ) -> None:
     _, engine = harness
     stream = engine.open("s1")
-    task, received = await start_consumer(stream)
+    task, watcher = await start_watcher(stream)
     final = await stream.finalize()
     await asyncio.sleep(0)
     assert final.kind == "final"
     assert final.text == ""
     assert final.turn_id == 0
-    assert received == [final]
-    await stream.aclose()
-    await asyncio.wait_for(task, timeout=1.0)
+    assert watcher.events == [final]
+    await close_stream(stream, task)
 
 
-async def test_aclose_ends_the_event_iterator(harness: tuple[FakeClock, FakeASR]) -> None:
+async def test_aclose_ends_the_event_iterator(
+    harness: tuple[FakeClock, StreamingASR],
+) -> None:
     _, engine = harness
     stream = engine.open("s1")
-    task, _ = await start_consumer(stream)
+    task, _ = await start_watcher(stream)
     await stream.aclose()
     await stream.aclose()  # idempotent
-    await asyncio.wait_for(task, timeout=1.0)
+    await asyncio.wait_for(task, timeout=5.0)
 
 
-async def test_open_records_the_session_id(harness: tuple[FakeClock, FakeASR]) -> None:
+async def test_open_records_the_session_id(
+    case: ASRCase, harness: tuple[FakeClock, StreamingASR]
+) -> None:
     _, engine = harness
     engine.open("session-42")
-    assert engine.opens == ["session-42"]
+    if case.expects.get("records_opens"):
+        assert cast("Any", engine).opens == ["session-42"]
 
 
-async def test_finalize_latency_runs_on_the_injected_clock() -> None:
+async def test_push_rejects_frames_that_are_not_16k(
+    harness: tuple[FakeClock, StreamingASR],
+) -> None:
+    _, engine = harness
+    stream = engine.open("s1")
+    with pytest.raises(ValueError, match="16 kHz"):
+        await stream.push(
+            AudioFrame(pcm=np.zeros(480, dtype=np.int16), sample_rate=24000, t_mono_ns=0)
+        )
+
+
+# -- per-implementation expectations (direct fake tests) ---------------------
+
+
+async def test_fake_finalize_latency_runs_on_the_injected_clock() -> None:
     clock = FakeClock()
     engine = FakeASR(["hi"], finalize_latency_ms=50, clock=clock)
     stream = engine.open("s1")
@@ -179,12 +307,3 @@ async def test_finalize_latency_runs_on_the_injected_clock() -> None:
     await clock.settle()
     final = await asyncio.wait_for(task, timeout=1.0)
     assert final.text == "hi"
-
-
-async def test_push_rejects_frames_that_are_not_16k(harness: tuple[FakeClock, FakeASR]) -> None:
-    _, engine = harness
-    stream = engine.open("s1")
-    with pytest.raises(ValueError, match="16 kHz"):
-        await stream.push(
-            AudioFrame(pcm=np.zeros(480, dtype=np.int16), sample_rate=24000, t_mono_ns=0)
-        )
