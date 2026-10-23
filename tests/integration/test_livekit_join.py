@@ -237,7 +237,13 @@ async def test_agent_joins_within_two_seconds_and_round_trips_audio(
     try:
         await caller.connect()
         await caller.publish_tone()
-        await asyncio.sleep(0.3)  # let the subscription and the first frames land
+        # Do not speak before the agent subscribes: media published earlier is
+        # not buffered for a late subscriber.
+        deadline = time.monotonic() + 5.0
+        while not transport.caller_audio_connected:
+            if time.monotonic() > deadline:
+                pytest.fail("the agent never subscribed to the caller's microphone")
+            await asyncio.sleep(0.02)
 
         inbound: list[AudioFrame] = []
         inbound_task = asyncio.create_task(collect(transport.incoming_audio(), inbound, 1.5))
@@ -340,7 +346,7 @@ async def test_clear_playback_stops_the_callers_audio_within_300ms(
     caller = Caller(room_name)
     try:
         await caller.connect()
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.3)  # the caller subscribes to the agent's track
         player = asyncio.create_task(_play_tone(transport, 2.0, turn_id=3))
         await asyncio.sleep(0.5)
         assert caller.received, "the caller heard no audio before clear_playback"
@@ -384,6 +390,11 @@ async def test_caller_disconnect_ends_incoming_audio(require_livekit: None) -> N
     try:
         await caller.connect()
         await caller.publish_tone()
+        deadline = time.monotonic() + 5.0
+        while not transport.caller_audio_connected:
+            if time.monotonic() > deadline:
+                pytest.fail("the agent never subscribed to the caller's microphone")
+            await asyncio.sleep(0.02)
         send_task = asyncio.create_task(caller.send(tone_pcm(0.6, 48000), 48000))
         await send_task
         await asyncio.sleep(0.2)

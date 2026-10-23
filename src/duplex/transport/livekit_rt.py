@@ -180,6 +180,15 @@ class LiveKitTransport:
         """Frames dropped because the inbound queue was full."""
         return self._inbound_dropped
 
+    @property
+    def caller_audio_connected(self) -> bool:
+        """Whether the caller's microphone track is being received.
+
+        Useful for callers and tests that must not start speaking before the
+        agent subscribes (the first second of audio is otherwise lost).
+        """
+        return self._audio_stream is not None
+
     def _closing(self) -> bool:
         """Read the close flag through a call so mypy never narrows it across awaits."""
         return self._closed

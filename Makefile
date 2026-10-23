@@ -71,9 +71,26 @@ dev-fake:
 	$(UV) run duplex dev --engines fake
 
 # Fake-engine end-to-end suite (mirrors the e2e-fake CI job): start the stack,
-# run the suite, always stop the stack again.
+# run the LiveKit integration tests, smoke the fake-engine agent API, then always
+# stop the server and the stack. The eval suite line is the placeholder agent k
+# replaces when the eval runner lands.
 e2e-fake:
-	@sh -c 'trap "sh infra/stack.sh down >/dev/null 2>&1 || true" EXIT; sh infra/stack.sh up && echo "e2e-fake: suite not implemented yet (Epic 04)"'
+	@sh -c 'set -eu; \
+	  trap "sh infra/stack.sh down >/dev/null 2>&1 || true" EXIT; \
+	  sh infra/stack.sh up; \
+	  DUPLEX_REQUIRE_LIVEKIT=1 $(UV) run pytest -q -m livekit; \
+	  eval "$$(sh infra/ports.sh)"; \
+	  $(UV) run duplex serve --engines fake > "$${TMPDIR:-/tmp}/duplex-e2e-agent.log" 2>&1 & server=$$!; \
+	  trap "kill $$server 2>/dev/null || true; wait $$server 2>/dev/null || true; sh infra/stack.sh down >/dev/null 2>&1 || true" EXIT INT TERM; \
+	  i=0; \
+	  until curl -sf "http://127.0.0.1:$$AGENT_PORT/api/health" | grep -q "\"ok\":true"; do \
+	    i=$$((i+1)); \
+	    if [ $$i -gt 90 ]; then echo "e2e-fake: the agent did not become healthy" >&2; cat "$${TMPDIR:-/tmp}/duplex-e2e-agent.log" >&2; exit 1; fi; \
+	    sleep 1; \
+	  done; \
+	  curl -sf -X POST "http://127.0.0.1:$$AGENT_PORT/api/session" -H "content-type: application/json" -d "{}" | grep -q "\"token\""; \
+	  echo "e2e-fake: livekit tests and the fake-engine agent smoke passed"; \
+	  echo "e2e-fake: suite not implemented yet (Epic 04)"'
 
 # Export schemas/*.json from the pydantic contracts and regenerate the web
 # TypeScript types (deterministic; see src/duplex/schemas/export.py).
