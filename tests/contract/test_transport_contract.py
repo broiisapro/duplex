@@ -1,11 +1,19 @@
 """Transport contract (frozen semantics: backpressure, epoch drops, clear_playback).
 
-Parameterized over :data:`IMPLEMENTATIONS`. Every transport in the list exposes
-the same small observation API (the in-memory fake's test hooks, mirrored by
-the loopback transport) so the assertions below stay protocol-generic:
-``inject_audio``/``inject_client_event``, ``sent_events``,
-``accepted_frames``/``played_frames``/``pending_frames`` and
-``inbound_dropped_frames``. Appending a transport is one entry.
+Parameterized over :data:`IMPLEMENTATIONS`. Every in-memory transport exposes
+the same small observation API -- the fake's test hooks, mirrored by
+``LoopbackTransport``: ``inject_audio``/``inject_client_event``,
+``sent_events``, ``accepted_frames``/``played_frames``/``pending_frames`` and
+``inbound_dropped_frames``. The assertions below use only the frozen
+``Transport`` semantics through that API, so appending a transport is one
+``IMPLEMENTATIONS`` entry plus one ``expects`` row.
+
+The ``expects`` row declares the in-memory promises a transport keeps:
+``frame_identity`` (``played_frames()`` returns the very frame object),
+``paced_on_injected_clock`` (playback timing follows the injected clock, so the
+suite may advance it) and ``validates_injected_audio``. A real WebRTC transport
+would set ``paced_on_injected_clock: False``; the timing test skips for it and
+every other assertion still runs. Nothing here type-checks the transport.
 """
 
 from __future__ import annotations
@@ -13,8 +21,9 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
-from collections.abc import AsyncIterator, Callable, Sequence
-from typing import Protocol
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Protocol, cast
 
 import numpy as np
 import pytest
@@ -57,21 +66,44 @@ def _loopback(clock: Clock) -> Transport:
     return transport
 
 
-IMPLEMENTATIONS: list[tuple[str, Callable[[Clock], Transport]]] = [
-    ("fake", FakeTransport),
-    ("loopback", _loopback),
+@dataclass(frozen=True)
+class TransportCase:
+    """One transport factory plus the in-memory promises it keeps."""
+
+    name: str
+    make: Callable[[Clock], Transport]
+    expects: Mapping[str, Any] = field(default_factory=dict)
+    marks: tuple[Any, ...] = ()
+
+
+#: Both in-memory transports keep the same promises; a real one overrides the
+#: row it cannot keep (see the module docstring).
+_IN_MEMORY_PROMISES: Mapping[str, Any] = {
+    "frame_identity": True,
+    "paced_on_injected_clock": True,
+    "validates_injected_audio": True,
+}
+
+IMPLEMENTATIONS: list[TransportCase] = [
+    TransportCase("fake", FakeTransport, dict(_IN_MEMORY_PROMISES)),
+    TransportCase("loopback", _loopback, dict(_IN_MEMORY_PROMISES)),
 ]
 
 
 @pytest.fixture(
-    params=[factory for _, factory in IMPLEMENTATIONS], ids=[name for name, _ in IMPLEMENTATIONS]
+    params=[pytest.param(case, id=case.name, marks=case.marks) for case in IMPLEMENTATIONS]
 )
-def harness(request: pytest.FixtureRequest) -> tuple[FakeClock, TransportProbe]:
+def case(request: pytest.FixtureRequest) -> TransportCase:
+    entry: TransportCase = request.param
+    return entry
+
+
+@pytest.fixture
+def harness(case: TransportCase) -> tuple[FakeClock, TransportProbe]:
     clock = FakeClock()
-    factory: Callable[[Clock], Transport] = request.param
-    transport = factory(clock)
-    # Structural: the observation hooks are the in-memory test API, not the protocol.
-    return clock, transport  # type: ignore[return-value]
+    transport = case.make(clock)
+    # The observation hooks are the in-memory test API, not the protocol.
+    return clock, cast("TransportProbe", transport)
 
 
 def outbound_frame(turn_id: int | None = None, *, t_mono_ns: int = 0) -> AudioFrame:
@@ -111,7 +143,7 @@ async def test_incoming_audio_yields_injected_frames_in_order(
 
 
 async def test_play_publishes_frames_with_their_turn_id(
-    harness: tuple[FakeClock, TransportProbe],
+    case: TransportCase, harness: tuple[FakeClock, TransportProbe]
 ) -> None:
     clock, transport = harness
     await transport.start()
@@ -119,15 +151,19 @@ async def test_play_publishes_frames_with_their_turn_id(
     await transport.play(frame)
     played = transport.played_frames()
     assert len(played) == 1
-    assert played[0].frame is frame
+    if case.expects.get("frame_identity"):
+        assert played[0].frame is frame
     assert played[0].frame.turn_id == 7
-    assert played[0].play_at_ns == clock.now_ns()
+    if case.expects.get("paced_on_injected_clock"):
+        assert played[0].play_at_ns == clock.now_ns()
     assert transport.playback_stats().played_samples == 480
 
 
 async def test_play_awaits_while_lookahead_exceeds_200ms(
-    harness: tuple[FakeClock, TransportProbe],
+    case: TransportCase, harness: tuple[FakeClock, TransportProbe]
 ) -> None:
+    if not case.expects.get("paced_on_injected_clock"):
+        pytest.skip("this transport is not paced on the injected clock")
     clock, transport = harness
     await transport.start()
     frame = outbound_frame(turn_id=1)
@@ -152,7 +188,7 @@ async def test_play_awaits_while_lookahead_exceeds_200ms(
 
 
 async def test_play_drops_frames_older_than_the_playback_epoch(
-    harness: tuple[FakeClock, TransportProbe],
+    case: TransportCase, harness: tuple[FakeClock, TransportProbe]
 ) -> None:
     clock, transport = harness
     await transport.start()
@@ -165,7 +201,8 @@ async def test_play_drops_frames_older_than_the_playback_epoch(
     accepted_turns = [outbound.frame.turn_id for outbound in transport.accepted_frames()]
     assert accepted_turns == [2, 2, 3]
     assert transport.playback_stats().dropped_samples == 480 * 2
-    assert clock.now_ns() == 0  # stale frames never wait on backpressure
+    if case.expects.get("paced_on_injected_clock"):
+        assert clock.now_ns() == 0  # stale frames never wait on backpressure
 
 
 async def test_play_accepts_frames_without_a_turn_id(
@@ -278,7 +315,11 @@ async def test_play_rejects_frames_that_are_not_24khz_20ms(
         )
 
 
-def test_inject_audio_rejects_non_16k(harness: tuple[FakeClock, TransportProbe]) -> None:
+def test_inject_audio_rejects_non_16k(
+    case: TransportCase, harness: tuple[FakeClock, TransportProbe]
+) -> None:
+    if not case.expects.get("validates_injected_audio"):
+        pytest.skip("this transport does not validate caller-side injection")
     _, transport = harness
     with pytest.raises(ValueError, match="16 kHz"):
         transport.inject_audio(outbound_frame(turn_id=None))

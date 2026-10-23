@@ -1,14 +1,17 @@
 """TTSEngine contract (frozen semantics: 480-sample 24 kHz frames, cancel between).
 
-Parameterized over :data:`IMPLEMENTATIONS`; Kokoro joins later behind the
-``mlx`` marker. The PRD section 12 named test lives in
+Parameterized over :data:`IMPLEMENTATIONS`; Kokoro carries the ``mlx`` marker.
+The exact per-word audio is a FakeTTS promise and lives in its ``expects`` row;
+the real engine only promises the frame shape, determinism within one LSB and
+the preset-voice rule. The PRD section 12 named test lives in
 ``tests/tts/test_tts_contract.py``.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -22,30 +25,66 @@ from duplex.testing.fakes import FAKE_TTS_VOICES, FakeTTS
 from duplex.testing.fixtures import drain
 from duplex.tts.kokoro_mlx import KokoroTTS
 
-IMPLEMENTATIONS: list[tuple[str, Any]] = [
-    ("fake", FakeTTS),
-    (
+
+async def _close_engine(engine: TTSEngine) -> None:
+    """Close an engine that owns a model host (the fake owns nothing)."""
+    closer = getattr(engine, "aclose", None)
+    if closer is not None:
+        await closer()
+
+
+@dataclass(frozen=True)
+class TTSCase:
+    """One TTS engine plus its scripted/audible expectations."""
+
+    name: str
+    make: Callable[[], TTSEngine]
+    expects: Mapping[str, Any] = field(default_factory=dict)
+    close: Callable[[TTSEngine], Awaitable[None]] | None = None
+    marks: tuple[Any, ...] = ()
+
+
+IMPLEMENTATIONS: list[TTSCase] = [
+    TTSCase(
+        "fake",
+        FakeTTS,
+        {
+            "samples_per_word": 1440,  # 60 ms at 24 kHz
+            "frames_per_word": 3,
+            "max_sample_delta": 0,
+            "voices": list(FAKE_TTS_VOICES),
+        },
+    ),
+    TTSCase(
         "kokoro",
-        pytest.param(lambda: KokoroTTS(), marks=pytest.mark.mlx),
+        KokoroTTS,
+        {"samples_per_word": None, "max_sample_delta": 1, "voices": None},
+        close=_close_engine,
+        marks=(pytest.mark.mlx,),
     ),
 ]
 
 
 @pytest.fixture(
-    params=[factory for _, factory in IMPLEMENTATIONS], ids=[name for name, _ in IMPLEMENTATIONS]
+    params=[pytest.param(case, id=case.name, marks=case.marks) for case in IMPLEMENTATIONS]
 )
-def tts(request: pytest.FixtureRequest) -> TTSEngine:
-    factory: Callable[[], TTSEngine] = request.param
-    return factory()
+def case(request: pytest.FixtureRequest) -> TTSCase:
+    entry: TTSCase = request.param
+    return entry
+
+
+@pytest.fixture
+async def tts(case: TTSCase) -> AsyncIterator[TTSEngine]:
+    engine = case.make()
+    try:
+        yield engine
+    finally:
+        if case.close is not None:
+            await case.close(engine)
 
 
 async def collect(iterator: AsyncIterator[AudioFrame]) -> list[AudioFrame]:
     return [frame async for frame in iterator]
-
-
-def test_fake_satisfies_the_tts_protocol() -> None:
-    implementation: TTSEngine = FakeTTS()
-    assert implementation.sample_rate == 24000
 
 
 async def test_frames_are_exactly_480_samples_at_24khz(tts: TTSEngine) -> None:
@@ -58,13 +97,15 @@ async def test_frames_are_exactly_480_samples_at_24khz(tts: TTSEngine) -> None:
         assert frame.duration_ms == pytest.approx(20.0, abs=1e-9)
 
 
-async def test_total_audio_is_60ms_per_word(tts: TTSEngine) -> None:
-    if not isinstance(tts, FakeTTS):
-        pytest.skip("a fixed 60 ms per word is a FakeTTS behaviour; real engines vary")
+async def test_total_audio_matches_the_engine_promise(case: TTSCase, tts: TTSEngine) -> None:
+    samples_per_word = case.expects.get("samples_per_word")
+    if samples_per_word is None:
+        pytest.skip("this engine has no fixed samples-per-word promise")
     frames = await collect(tts.synthesize("one two three four", "af_heart", CancelToken()))
     total_samples = sum(len(frame.pcm) for frame in frames)
-    assert total_samples == 4 * 1440  # 60 ms at 24 kHz per word
-    assert len(frames) == 12  # 1440 samples is exactly three 480-sample frames
+    assert total_samples == 4 * samples_per_word
+    frames_per_word = case.expects["frames_per_word"]
+    assert len(frames) == 4 * frames_per_word
 
 
 async def test_text_without_words_yields_no_audio(tts: TTSEngine) -> None:
@@ -82,28 +123,39 @@ async def test_cancel_is_checked_between_frames(tts: TTSEngine) -> None:
     assert len(frames[0].pcm) == 480
 
 
-async def test_audio_is_deterministic(tts: TTSEngine) -> None:
+async def test_audio_is_deterministic(case: TTSCase, tts: TTSEngine) -> None:
     first = await collect(tts.synthesize("hello there", "af_heart", CancelToken()))
     second = await collect(tts.synthesize("hello there", "af_heart", CancelToken()))
     assert len(first) == len(second)
+    max_delta = case.expects["max_sample_delta"]
     for left, right in zip(first, second, strict=True):
-        if not np.array_equal(left.pcm, right.pcm):
-            # Real engines may differ by one LSB on a handful of samples from
-            # Metal's non-deterministic float reduction order.
-            delta = np.abs(left.pcm.astype(np.int32) - right.pcm.astype(np.int32))
-            assert int(delta.max()) <= 1, f"max sample delta {int(delta.max())}"
+        if np.array_equal(left.pcm, right.pcm):
+            continue
+        delta = np.abs(left.pcm.astype(np.int32) - right.pcm.astype(np.int32))
+        assert int(delta.max()) <= max_delta, f"max sample delta {int(delta.max())}"
 
 
-def test_voices_are_preset_ids(tts: TTSEngine) -> None:
+def test_voices_are_preset_ids(case: TTSCase, tts: TTSEngine) -> None:
     voices = tts.voices()
     assert voices
     assert all(isinstance(voice, str) and voice for voice in voices)
     assert len(set(voices)) == len(voices)
     assert tts.voices() == voices  # stable
+    expected = case.expects.get("voices")
+    if expected is not None:
+        assert voices == expected
 
 
 def test_sample_rate_class_attribute_is_24k(tts: TTSEngine) -> None:
     assert tts.sample_rate == 24000
+
+
+# -- per-implementation expectations (direct fake tests) ---------------------
+
+
+def test_fake_satisfies_the_tts_protocol() -> None:
+    implementation: TTSEngine = FakeTTS()
+    assert implementation.sample_rate == 24000
 
 
 def test_fake_rejects_an_unknown_voice() -> None:
