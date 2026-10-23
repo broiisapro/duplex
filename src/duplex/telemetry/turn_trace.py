@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING, Any
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 
+from duplex.agent.ports import TurnMetricsData
 from duplex.core.clock import Clock
 from duplex.schemas.trace import ToolCallTrace, TraceFile, TurnMarks
 from duplex.schemas.trace import TurnTrace as TurnTraceModel
@@ -100,22 +101,6 @@ _SUM_STAGES: tuple[str, ...] = (
 )
 
 _MS = 1_000_000
-
-
-@dataclass(frozen=True, slots=True)
-class TurnMetricsData:
-    """The fields of a ``turn.metrics`` event minus the envelope.
-
-    Mirrors ``duplex.agent.ports.TurnMetricsData`` field for field (the port
-    is owned by the agent workstream).  ``stages_ms`` only contains stages
-    whose marks were present; ``v2v_server_ms`` is ``None`` until the first
-    outbound frame has a mark.
-    """
-
-    turn_id: int
-    interrupted: bool
-    stages_ms: dict[str, float]
-    v2v_server_ms: float | None
 
 
 @dataclass(slots=True)
