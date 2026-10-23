@@ -133,6 +133,7 @@ def make_manager(
             "transport_factory": recorder.make_transport(clock),
             "session_factory": recorder.make_session(),
             "credentials": credentials,
+            "recording_root": None,
         }
         options.update(overrides)
         return SessionManager(engines, settings, **options)

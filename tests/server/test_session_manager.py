@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
+import numpy as np
 import pytest
 from livekit import api
 
@@ -73,7 +74,7 @@ async def test_the_session_factory_receives_the_documented_arguments(
         # per-session fields are overridden.
         assert config.bargein_decide_ms == 500
         assert config.chunk_queue_max == 3
-        assert call["on_recording_changed"] is None
+        assert call["on_recording_changed"] is None  # recording is off in this fixture
     finally:
         await manager.aclose()
 
@@ -286,3 +287,61 @@ async def test_the_tracer_is_closed_with_the_session_end_reason(
     await manager.close_session(info.session_id, "caller_hangup")
     assert tracer.closed == ["caller_hangup"]
     await manager.aclose()
+
+
+async def test_a_consented_session_writes_the_three_files(
+    tmp_path: Any,
+    settings: Any,
+    engines: Any,
+    clock: FakeClock,
+    recorder: Any,
+    credentials: LiveKitCredentials,
+) -> None:
+    """The manager wraps the transport, wires consent and mixes on teardown."""
+    import soundfile as sf
+
+    from duplex.core.types import AudioFrame
+    from duplex.testing.fixtures import silence_frames
+
+    manager = SessionManager(
+        engines,
+        settings,
+        clock=clock,
+        transport_factory=recorder.make_transport(clock),
+        session_factory=recorder.make_session(),
+        credentials=credentials,
+        recording_root=tmp_path,
+    )
+    info = await manager.create()
+    try:
+        hook = recorder.session_calls[-1]["on_recording_changed"]
+        assert callable(hook)
+        assert not (tmp_path / info.session_id).exists(), "nothing may be written before consent"
+        hook(True)
+
+        record = manager._sessions[info.session_id]
+        inner = recorder.transports[-1]
+        inner.inject_audio(silence_frames(1, sample_rate=16000)[0])
+        stream = record.transport.incoming_audio()
+        received = await anext(stream)
+        await cast(Any, stream).aclose()
+        assert received.sample_rate == 16000
+        await record.transport.play(
+            AudioFrame(
+                pcm=np.zeros(480, dtype=np.int16), sample_rate=24000, t_mono_ns=clock.now_ns()
+            )
+        )
+
+        await manager.close_session(info.session_id, "test")
+        directory = tmp_path / info.session_id
+        caller, caller_rate = sf.read(directory / "caller.wav", dtype="int16")
+        agent, agent_rate = sf.read(directory / "agent.wav", dtype="int16")
+        mix, mix_rate = sf.read(directory / "mix.wav", dtype="int16")
+        assert caller_rate == 16000
+        assert len(caller) == 320
+        assert agent_rate == 24000
+        assert len(agent) == 480
+        assert mix_rate == 24000
+        assert len(mix) == 480
+    finally:
+        await manager.aclose()

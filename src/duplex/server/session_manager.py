@@ -27,6 +27,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, cast
 
 from duplex.agent.config import DEFAULT_VOICE, SessionConfig
@@ -35,6 +36,7 @@ from duplex.core.clock import Clock, MonotonicClock
 from duplex.core.config import Settings
 from duplex.core.protocols import Transport
 from duplex.server.engines import EngineSetLike, build_session
+from duplex.server.recorder import DEFAULT_RECORDINGS_DIR, RecordingTransport, SessionRecorder
 from duplex.server.tokens import DEFAULT_TOKEN_TTL_S, LiveKitCredentials
 
 __all__ = [
@@ -103,6 +105,7 @@ class _SessionRecord:
     session_id: str
     room: str
     transport: Transport
+    recorder: SessionRecorder | None = None
     tracer: Tracer | None = None
     session: Any = None
     task: asyncio.Task[None] | None = None
@@ -143,6 +146,7 @@ class SessionManager:
         tracer_factory: Callable[[str], Tracer] | None = None,
         credentials: LiveKitCredentials | None = None,
         token_ttl_s: int = DEFAULT_TOKEN_TTL_S,
+        recording_root: Path | None = DEFAULT_RECORDINGS_DIR,
     ) -> None:
         if max_sessions <= 0:
             msg = f"max_sessions must be positive (got {max_sessions})"
@@ -161,6 +165,7 @@ class SessionManager:
         # session factory of their own over a double).
         self._session_factory = session_factory or cast(Callable[..., Any], build_session)
         self._tracer_factory = tracer_factory or (lambda _session_id: NullTracer())
+        self._recording_root = recording_root
         self._sessions: dict[str, _SessionRecord] = {}
         self._lock = asyncio.Lock()
         self._closed = False
@@ -229,7 +234,17 @@ class SessionManager:
                 room=room, identity=caller_identity, ttl_s=self._token_ttl_s
             )
             transport = self._transport_factory(assignment)
-            record = _SessionRecord(session_id=session_id, room=room, transport=transport)
+            recorder = (
+                SessionRecorder(session_id, self._clock, root=self._recording_root)
+                if self._recording_root is not None
+                else None
+            )
+            record = _SessionRecord(
+                session_id=session_id,
+                room=room,
+                transport=RecordingTransport(transport, recorder) if recorder else transport,
+                recorder=recorder,
+            )
             self._sessions[session_id] = record
             # Start from the tuning the agent factory loaded from
             # config/agent.toml (turn-taking budgets, playback lookahead, ...)
@@ -254,12 +269,14 @@ class SessionManager:
             record.tracer = self._tracer_factory(session_id)
             record.session = self._session_factory(
                 self._engines,
-                transport,
+                record.transport,
                 session_id=session_id,
                 clock=self._clock,
                 tracer=record.tracer,
                 config=config,
-                on_recording_changed=None,
+                on_recording_changed=(
+                    record.recorder.set_enabled if record.recorder is not None else None
+                ),
             )
             record.task = asyncio.create_task(
                 self._run(record), name=f"duplex-session-{session_id}"
@@ -304,6 +321,16 @@ class SessionManager:
             if tracer is not None:
                 with contextlib.suppress(Exception):
                     tracer.close(session_end_reason=record.end_reason)
+            if record.recorder is not None:
+                with contextlib.suppress(Exception):
+                    result = await record.recorder.close()
+                    if result is not None:
+                        logger.info(
+                            "session %s: recording written (%d caller / %d agent samples)",
+                            record.session_id,
+                            result.caller_samples,
+                            result.agent_samples,
+                        )
             # The session closes its transport in its own shutdown; this is the
             # safety net for a session that died before doing so.
             with contextlib.suppress(Exception):

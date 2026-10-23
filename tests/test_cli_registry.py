@@ -1,10 +1,10 @@
 """The pre-registered CLI surface: every Phase 1 (sub)command exists.
 
-Two guarantees are tested here: registration (every expected (sub)command is
-listed in ``--help``) and stub behaviour (commands whose body arrives in a
-later epic print ``<command>: not implemented yet (Epic NN)`` to stderr and
-exit 2). The CLI must also import without heavy dependencies, so ``--help``
-stays fast.
+Registration (every expected (sub)command is listed in ``--help``) is tested
+for both CLIs. ``duplex`` has no stubs left; ``duplex-eval`` still has stubs
+for later epics, which must print ``<command>: not implemented yet (Epic NN)``
+to stderr and exit 2. The CLI must also import without heavy dependencies, so
+``--help`` stays fast.
 """
 
 from __future__ import annotations
@@ -90,18 +90,6 @@ def test_duplex_eval_commands_registered(argv: tuple[str, ...]) -> None:
     assert result.exit_code == 0, result.output
     assert "Usage" in plain(result.output)
     assert argv[-1] in plain(result.output)
-
-
-@pytest.mark.parametrize(
-    ("argv", "name", "epic"),
-    DUPLEX_STUBS,
-    ids=[entry[1] for entry in DUPLEX_STUBS],
-)
-def test_duplex_stubs_exit_2(argv: tuple[str, ...], name: str, epic: str) -> None:
-    """Stubs exit 2 and name their epic on stderr."""
-    result = runner.invoke(duplex_app, list(argv))
-    assert result.exit_code == 2, result.output
-    assert f"{name}: {STUB_HELP} (Epic {epic})" in plain(result.stderr)
 
 
 @pytest.mark.parametrize(
