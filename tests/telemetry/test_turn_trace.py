@@ -13,6 +13,7 @@ from typing import Any
 
 from opentelemetry.sdk.trace import ReadableSpan
 
+from duplex.agent.ports import Tracer
 from duplex.core.clock import FakeClock
 from duplex.core.config import Settings
 from duplex.schemas.trace import TraceFile, validate_trace
@@ -247,3 +248,13 @@ def test_trace_file_is_written_deterministically(tmp_path: Path) -> None:
     assert first == second
     assert "604-555-0142" not in first
     assert "***-***-0142" in first
+
+
+def _as_tracer(tracer: Tracer) -> Tracer:
+    """The mypy conformance assignment for the extended session port."""
+    return tracer
+
+
+def test_turn_trace_conforms_to_the_extended_tracer_port(tmp_path: Path) -> None:
+    trace, _, _ = make(tmp_path, export=False)
+    assert _as_tracer(trace) is trace
