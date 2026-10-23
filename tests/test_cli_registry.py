@@ -15,6 +15,7 @@ import sys
 import time
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from duplex.cli import app as duplex_app
@@ -169,11 +170,39 @@ def test_cli_import_does_not_pull_heavy_modules() -> None:
     assert proc.returncode == 0, proc.stderr
 
 
-def test_help_stays_fast() -> None:
-    """`duplex --help` stays under 1 s: registration imports no heavy module."""
-    start = time.perf_counter()
-    result = runner.invoke(duplex_app, ["--help"])
-    elapsed = time.perf_counter() - start
-    assert result.exit_code == 0, result.output
-    assert "Usage" in plain(result.output)
-    assert elapsed < 1.0, f"duplex --help took {elapsed:.3f}s"
+def test_help_stays_cheap_relative_to_a_bare_typer_app() -> None:
+    """``duplex --help`` renders like any typer help, not like an engine import.
+
+    Relative on purpose (decision K32): absolute wall-clock bounds flake on the
+    loaded single-core runner. Both apps run in this process after a warm-up,
+    so machine load moves both numbers together; a help path that imported a
+    heavy module would be two orders of magnitude slower than the bare app.
+    The structural guarantee (no heavy modules in ``sys.modules``) is asserted
+    by :func:`test_cli_import_does_not_pull_heavy_modules` above.
+    """
+    bare_app = typer.Typer(add_completion=False, help="A bare app.")
+
+    def ping() -> None:
+        """Do nothing."""
+
+    bare_app.command()(ping)
+
+    def fastest(app: typer.Typer, runs: int = 5) -> float:
+        best = float("inf")
+        for _ in range(runs):
+            start = time.perf_counter()
+            outcome = runner.invoke(app, ["--help"])
+            best = min(best, time.perf_counter() - start)
+            assert outcome.exit_code == 0, outcome.output
+        return best
+
+    warm_up = runner.invoke(duplex_app, ["--help"])
+    assert warm_up.exit_code == 0
+    assert "Usage" in plain(warm_up.output)
+
+    bare = fastest(bare_app)
+    duplex = fastest(duplex_app)
+    assert duplex <= 25 * bare, (
+        f"duplex --help took {duplex * 1000:.1f} ms vs {bare * 1000:.1f} ms for a "
+        "bare typer app; registration probably imports a heavy module"
+    )

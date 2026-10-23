@@ -18,6 +18,7 @@ import soundfile as sf
 
 from duplex.asr.normalize import normalize_en
 from duplex.asr.whisper import WhisperASR
+from duplex.core.protocols import ASRStream
 from duplex.core.types import ASREvent
 from duplex.models.host import ModelHost
 from duplex.models.registry import registry_from_env
@@ -54,24 +55,65 @@ async def start_consumer(stream: object) -> tuple[asyncio.Task[None], list[ASREv
     return task, received
 
 
+class EventWatcher:
+    """Consumes a stream and lets the test await a condition, never a sleep."""
+
+    def __init__(self) -> None:
+        self.events: list[ASREvent] = []
+        self._condition = asyncio.Condition()
+
+    async def consume(self, stream: ASRStream) -> None:
+        async for event in stream.events():
+            async with self._condition:
+                self.events.append(event)
+                self._condition.notify_all()
+
+    async def wait_for(self, count: int, *, limit_s: float = 10.0) -> None:
+        """Block until at least ``count`` events arrived; fail with the count."""
+        condition = self._condition
+
+        async with condition:
+            try:
+                await asyncio.wait_for(
+                    condition.wait_for(lambda: len(self.events) >= count), timeout=limit_s
+                )
+            except TimeoutError:
+                raise AssertionError(
+                    f"waited {limit_s:.0f} s for {count} ASR events, got {len(self.events)}"
+                ) from None
+
+
 async def test_partials_re_transcribe_at_most_every_600ms() -> None:
+    """Each partial re-transcribes at least 600 ms of new audio.
+
+    Driven by the audio itself, never by sleeps: the test pushes exactly one
+    600 ms cadence window, waits for that partial to arrive (an event, not a
+    timer), pushes the next window, and waits again. The worker cannot start
+    the second transcription before the second window is pushed, so the
+    buffer lengths are deterministic at any machine load (decision K32).
+    """
     engine = StubWhisperASR()
     stream = engine.open("cadence")
-    task, received = await start_consumer(stream)
+    watcher = EventWatcher()
+    task = asyncio.create_task(watcher.consume(stream))
 
-    for frame in silence_frames(60, start_ns=0):  # 1.2 s of pushed audio
+    for frame in silence_frames(30, start_ns=0):  # the first 600 ms of audio
         await stream.push(frame)
-        await asyncio.sleep(0)  # let the worker run between frames
+    await watcher.wait_for(1)
+
+    for frame in silence_frames(30, start_ns=600_000_000):  # the second 600 ms
+        await stream.push(frame)
+    await watcher.wait_for(2)
 
     await stream.aclose()
     await asyncio.wait_for(task, timeout=1.0)
 
     lengths = engine.transcribed_lengths
-    assert lengths, "the worker must re-transcribe after 600 ms of audio"
+    assert lengths == [600 * SAMPLE_RATE // 1000, 1200 * SAMPLE_RATE // 1000]
     deltas = np.diff([0, *lengths])
     assert (deltas >= 600 * SAMPLE_RATE // 1000).all()
-    partials = [event for event in received if event.kind == "partial"]
-    assert partials
+    partials = [event for event in watcher.events if event.kind == "partial"]
+    assert len(partials) == 2
     assert all(event.turn_id == 0 for event in partials)
 
 

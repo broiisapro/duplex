@@ -10,13 +10,20 @@ import pytest
 from duplex.core.clock import FakeClock, MonotonicClock
 
 
-def test_fake_clock_starts_at_zero_and_advances_without_real_time() -> None:
+def test_fake_clock_starts_at_zero_and_advances_without_real_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``advance`` never reads the wall clock or sleeps (decision K32)."""
     clock = FakeClock()
     assert clock.now_ns() == 0
     assert clock.now_ms == 0.0
-    started = time.monotonic()
+
+    def wall_clock(*_args: object, **_kwargs: object) -> int:
+        raise AssertionError("FakeClock must never read the wall clock")
+
+    monkeypatch.setattr(time, "monotonic", wall_clock)
+    monkeypatch.setattr(time, "monotonic_ns", wall_clock)
     assert clock.advance(100) == 0
-    assert time.monotonic() - started < 0.5
     assert clock.now_ns() == 100_000_000
     assert clock.now_ms == 100.0
 
@@ -151,15 +158,20 @@ async def test_settle_lets_a_new_task_reach_its_first_sleep() -> None:
     await task
 
 
-async def test_advancing_an_hour_is_instant_in_real_time() -> None:
+async def test_advancing_an_hour_resolves_the_sleeper_without_waiting() -> None:
+    """``advance`` is synchronous: an hour passes before it returns (K32).
+
+    No wall-clock measurement: the sleeper leaves the clock's own queue inside
+    ``advance``, so nothing can be waiting for real time to pass.
+    """
     clock = FakeClock()
     task = asyncio.create_task(clock.sleep(3600.0))
     await clock.settle()
-    started = time.monotonic()
+    assert clock.pending_sleepers == 1
     clock.advance(3_600_000)
-    await clock.settle()
-    assert time.monotonic() - started < 0.5
+    assert clock.pending_sleepers == 0
     assert clock.now_ms == 3_600_000.0
+    await clock.settle()
     await task
 
 
