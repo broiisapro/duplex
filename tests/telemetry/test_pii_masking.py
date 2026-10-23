@@ -159,12 +159,16 @@ def test_mask_attrs_accepts_none() -> None:
 
 
 def _span_text(span: Any) -> str:
-    """Every string a span carries: names, attributes and events."""
+    """Every string the session put on a span: its name, attributes and events.
+
+    Resource attributes are excluded: they are produced by the SDK
+    (``service.instance.id`` is a UUID that can contain a ten-digit run) and
+    never carry caller data.
+    """
     parts: list[str] = [span.name, json.dumps(span.attributes, default=str)]
     for event in span.events:
         parts.append(event.name)
         parts.append(json.dumps(event.attributes, default=str))
-    parts.append(json.dumps(span.resource.attributes, default=str))
     return "\n".join(parts)
 
 
