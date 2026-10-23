@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -215,8 +216,10 @@ async def test_export_within_a_size_budget(tmp_path: Path) -> None:
 def test_synth_cache_command_is_registered_and_lists_options() -> None:
     result = CliRunner().invoke(duplex_eval_app, ["synth-cache", "--help"])
     assert result.exit_code == 0, result.output
-    assert "--suite" in result.output
-    assert "--export" in result.output
+    # Rich forces colour when CI=true is set, so strip its escape sequences.
+    help_text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert "--suite" in help_text
+    assert "--export" in help_text
 
 
 def test_kokoro_revision_reads_the_lock() -> None:
