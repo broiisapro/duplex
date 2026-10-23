@@ -69,8 +69,6 @@ DUPLEX_STUBS: list[tuple[tuple[str, ...], str, str]] = [
 
 DUPLEX_EVAL_STUBS: list[tuple[tuple[str, ...], str, str]] = [
     (("run", "--suite", "ci"), "run", "03"),
-    (("check", "summary.json", "--thresholds", "phase1.toml"), "check", "03"),
-    (("report", "evals/results/x"), "report", "03"),
     (("asr-bench", "--dataset", "librispeech-test-clean"), "asr-bench", "04"),
     (("scenarios", "validate"), "scenarios validate", "03"),
     (("roundtrip",), "roundtrip", "04"),

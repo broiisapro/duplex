@@ -1,0 +1,18 @@
+# Phase 1 pass thresholds for `duplex-eval check` (PRD section 5 and section 12).
+#
+# These are the maintainer's gates. They change only with the maintainer's
+# approval, and never to make a particular run pass (decision P7). Each key
+# ends in `_max` (fail when above) or `_min` (fail when below); a missing
+# metric fails the gate rather than passing it.
+scenarios_min = 40
+v2v_p50_ms_max = 1200
+v2v_p95_ms_max = 2000
+bargein_p95_ms_max = 300
+server_pause_p95_ms_max = 50
+false_interruption_rate_max = 0.10
+missed_interruption_rate_max = 0.05
+caller_wer_max = 0.10
+task_success_min = 0.80
+guardrail_violations_max = 0
+disclosure_rate_min = 1.0
+session_leaks_max = 0

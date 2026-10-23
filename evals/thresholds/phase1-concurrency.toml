@@ -1,0 +1,22 @@
+# Phase 1 concurrency gates for `duplex-eval check` (PRD section 5).
+#
+# One table per concurrency level. At every level all sessions must complete
+# (`sessions_completed_rate_min = 1.0` is the TOML spelling of
+# `sessions_completed == sessions`), the outbound late-frame rate must stay
+# at or below 1%, and task success must stay at or above 70%. Latency at 8
+# sessions is reported but not gated. Change these only with the maintainer's
+# approval (decision P7).
+[sessions.1]
+sessions_completed_rate_min = 1.0
+late_frame_rate_max = 0.01
+task_success_min = 0.70
+
+[sessions.4]
+sessions_completed_rate_min = 1.0
+late_frame_rate_max = 0.01
+task_success_min = 0.70
+
+[sessions.8]
+sessions_completed_rate_min = 1.0
+late_frame_rate_max = 0.01
+task_success_min = 0.70
