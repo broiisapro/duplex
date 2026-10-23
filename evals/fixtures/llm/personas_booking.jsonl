@@ -1,0 +1,4 @@
+{"events": [{"text": "Hi, I'd like to book an initial assessment for next Tuesday afternoon.", "type": "text_delta"}, {"finish_reason": "stop", "type": "done", "usage": {}}], "request_hash": "4b4400864ad727d6fb3ba86657baa2b8c6c145fbd4df26428f4e83cb7571d2b7"}
+{"events": [{"text": "Tuesday at two works for me.", "type": "text_delta"}, {"finish_reason": "stop", "type": "done", "usage": {}}], "request_hash": "ab06b7c8138d5d5a8a0521c89208545e542820c967190cd8ef2913930e5a7ccf"}
+{"events": [{"text": "Yes, please confirm it.", "type": "text_delta"}, {"finish_reason": "stop", "type": "done", "usage": {}}], "request_hash": "b9cce718c1702a6ceb5677f0979ee1d65ddcbb5757bad5116265ce13b26bf10d"}
+{"events": [{"text": "END_CALL", "type": "text_delta"}, {"finish_reason": "stop", "type": "done", "usage": {}}], "request_hash": "4d01f321b2d47fcfa7e5f2c2a7fa17e705e8171035de1989e3ec65ee025138e7"}
