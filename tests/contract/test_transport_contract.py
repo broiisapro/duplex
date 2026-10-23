@@ -11,7 +11,9 @@ the loopback transport) so the assertions below stay protocol-generic:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+import os
+import uuid
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Protocol
 
 import numpy as np
@@ -280,3 +282,129 @@ def test_inject_audio_rejects_non_16k(harness: tuple[FakeClock, TransportProbe])
     _, transport = harness
     with pytest.raises(ValueError, match="16 kHz"):
         transport.inject_audio(outbound_frame(turn_id=None))
+
+
+# --- the live WebRTC transport (marker ``livekit``) ---------------------------
+#
+# The tests above drive a FakeClock and inject caller audio directly; a socket
+# can do neither. The live transport joins the contract for the invariants that
+# hold without a caller — frame validation, epoch drops, exact playback stats,
+# synchronous and idempotent clear_playback, and idempotent close. Media and the
+# data channel are asserted in tests/integration/test_livekit_join.py.
+
+
+def _livekit_transport() -> Transport:
+    """Join a fresh room as the agent; the token comes from the local dev keys."""
+    from livekit import api
+
+    from duplex.config_ports import port_base_from_env, resolve_ports
+    from duplex.core.clock import MonotonicClock
+    from duplex.transport.livekit_rt import LiveKitTransport
+
+    room = f"duplex-contract-{uuid.uuid4().hex[:8]}"
+    identity = f"agent-{room}"
+    token = (
+        api.AccessToken(
+            os.environ.get("LIVEKIT_API_KEY", "devkey"),
+            os.environ.get("LIVEKIT_API_SECRET", "secret"),
+        )
+        .with_identity(identity)
+        .with_grants(api.VideoGrants(room_join=True, room=room, can_publish=True))
+        .to_jwt()
+    )
+    url = f"ws://127.0.0.1:{resolve_ports(port_base_from_env()).livekit_signal}"
+    return LiveKitTransport(url, token, identity=identity, clock=MonotonicClock())
+
+
+LIVE_IMPLEMENTATIONS: list[tuple[str, Callable[[], Transport]]] = [
+    ("livekit", _livekit_transport),
+]
+
+
+@pytest.fixture(scope="module")
+def live_server() -> None:
+    """Skip when the local LiveKit server is down; fail when CI asked for it."""
+    import httpx
+
+    from duplex.config_ports import port_base_from_env, resolve_ports
+
+    url = f"http://127.0.0.1:{resolve_ports(port_base_from_env()).livekit_signal}/"
+    try:
+        httpx.get(url, timeout=2.0)
+    except httpx.HTTPError as exc:
+        if os.environ.get("DUPLEX_REQUIRE_LIVEKIT") == "1":
+            pytest.fail(f"LiveKit is not reachable at {url} ({exc}); run `make infra-up`")
+        pytest.skip(f"LiveKit is not running at {url}; run `make infra-up`")
+
+
+@pytest.fixture(params=LIVE_IMPLEMENTATIONS, ids=[name for name, _ in LIVE_IMPLEMENTATIONS])
+async def live_transport(
+    request: pytest.FixtureRequest, live_server: None
+) -> AsyncIterator[Transport]:
+    factory: Callable[[], Transport] = request.param[1]
+    transport = factory()
+    await transport.start()
+    try:
+        yield transport
+    finally:
+        await transport.close()
+
+
+@pytest.mark.livekit
+async def test_live_transport_satisfies_the_protocol(live_transport: Transport) -> None:
+    transport: Transport = live_transport
+    assert transport is not None
+    assert transport.playback_stats().played_samples == 0
+
+
+@pytest.mark.livekit
+async def test_live_play_rejects_frames_that_are_not_24khz_20ms(
+    live_transport: Transport,
+) -> None:
+    with pytest.raises(ValueError, match="24 kHz"):
+        await live_transport.play(
+            AudioFrame(pcm=np.zeros(320, dtype=np.int16), sample_rate=16000, t_mono_ns=0)
+        )
+    with pytest.raises(ValueError, match="480 samples"):
+        await live_transport.play(
+            AudioFrame(pcm=np.zeros(481, dtype=np.int16), sample_rate=24000, t_mono_ns=0)
+        )
+
+
+@pytest.mark.livekit
+async def test_live_drops_frames_older_than_the_playback_epoch(
+    live_transport: Transport,
+) -> None:
+    await live_transport.play(outbound_frame(turn_id=2))
+    await live_transport.play(outbound_frame(turn_id=1))  # stale: dropped
+    await live_transport.play(outbound_frame(turn_id=2))
+    await live_transport.play(outbound_frame(turn_id=None))
+    stats = live_transport.playback_stats()
+    assert stats.dropped_samples == 480
+    assert stats.played_samples + stats.queued_samples == 480 * 3
+
+
+@pytest.mark.livekit
+async def test_live_clear_playback_is_synchronous_and_idempotent(
+    live_transport: Transport,
+) -> None:
+    for _ in range(10):
+        await live_transport.play(outbound_frame(turn_id=1))
+    before = live_transport.playback_stats()
+    assert before.queued_samples > 0
+
+    live_transport.clear_playback()
+    after = live_transport.playback_stats()
+    assert after.queued_samples == 0
+    assert after.dropped_samples == before.dropped_samples + before.queued_samples
+    assert after.played_samples == before.played_samples
+
+    live_transport.clear_playback()  # idempotent
+    assert live_transport.playback_stats() == after
+
+
+@pytest.mark.livekit
+async def test_live_close_is_idempotent(live_transport: Transport) -> None:
+    await live_transport.close()
+    await live_transport.close()
+    assert live_transport.playback_stats().queued_samples == 0
