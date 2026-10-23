@@ -154,10 +154,16 @@ class LoopbackCaller:
         turn_source: TurnSource | None = None,
         hearer: Hearer | None = None,
         timeout_s: float = 120.0,
+        session_id: str | None = None,
     ) -> CallRecord:
         """Run one scenario and return its call record."""
         call = await self.run_call(
-            scenario, synth, turn_source=turn_source, hearer=hearer, timeout_s=timeout_s
+            scenario,
+            synth,
+            turn_source=turn_source,
+            hearer=hearer,
+            timeout_s=timeout_s,
+            session_id=session_id,
         )
         return call.record
 
@@ -169,12 +175,15 @@ class LoopbackCaller:
         turn_source: TurnSource | None = None,
         hearer: Hearer | None = None,
         timeout_s: float = 120.0,
+        session_id: str | None = None,
     ) -> LoopbackCall:
         """Run one scenario and return the record plus server-side facts."""
         if self._profile == "real":
-            return await self._run_real(scenario, synth, turn_source, hearer, timeout_s)
+            return await self._run_real(scenario, synth, turn_source, hearer, timeout_s, session_id)
         engines = self._engines or self._engines_factory(scenario)
-        return await self._run_with(scenario, synth, engines, turn_source, hearer, timeout_s)
+        return await self._run_with(
+            scenario, synth, engines, turn_source, hearer, timeout_s, session_id
+        )
 
     async def _run_with(
         self,
@@ -184,8 +193,9 @@ class LoopbackCaller:
         turn_source: TurnSource | None,
         hearer: Hearer | None,
         timeout_s: float,
+        session_id: str | None = None,
     ) -> LoopbackCall:
-        session_id = f"loopback-{scenario.id}"
+        session_id = session_id or f"loopback-{scenario.id}"
         transport, caller = loopback_pair(self._clock, session_id=session_id)
         session = AgentSession(
             transport,
@@ -212,6 +222,7 @@ class LoopbackCaller:
         turn_source: TurnSource | None,
         hearer: Hearer | None,
         timeout_s: float,
+        session_id: str | None = None,
     ) -> LoopbackCall:
         try:
             from duplex.agent.factory import build_session, load_engines
@@ -222,7 +233,7 @@ class LoopbackCaller:
             ) from exc
         settings = self._settings or Settings.from_env()
         engines_set = await load_engines(settings, "real")
-        session_id = f"loopback-{scenario.id}"
+        session_id = session_id or f"loopback-{scenario.id}"
         transport, caller = loopback_pair(self._clock, session_id=session_id)
         session = build_session(
             engines_set,

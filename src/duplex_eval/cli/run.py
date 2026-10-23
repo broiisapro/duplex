@@ -1,17 +1,22 @@
-"""``duplex-eval run``: run an evaluation suite and write results.
+"""``duplex-eval run``: run an evaluation suite and write its results.
 
-Implemented in Epic 03 (evaluation harness core). The command is registered
-now with its frozen options so later workstreams only fill the body.
+The command resolves a suite (agent j's loader, or a YAML path for ad-hoc
+suites), runs it at every requested concurrency level through the LiveKit or
+loopback caller, and writes ``summary.json``, ``report.md`` and one record per
+call via :func:`duplex_eval.report.write_run`, plus ``concurrency.json`` and
+``run.json`` for the per-level accounting and provenance.
+
+Exit status: 0 when every scenario met its expectations, 1 when any scenario
+failed (the failed ids and reasons are printed), 2 for invalid arguments.
 """
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Annotated
 
 import typer
-
-from duplex.cli.stub import stub
 
 
 def run_command(
@@ -25,7 +30,7 @@ def run_command(
     ] = "fake",
     llm: Annotated[
         str,
-        typer.Option(help="LLM provider: mlx | recorded | openai_compat."),
+        typer.Option(help="LLM provider: mlx | recorded | openai_compat | scripted."),
     ] = "mlx",
     transport: Annotated[
         str,
@@ -51,6 +56,42 @@ def run_command(
         str,
         typer.Option(help="What persona callers hear: audio | text."),
     ] = "audio",
+    agent_url: Annotated[
+        str | None,
+        typer.Option(help="Agent server base URL (default: the port scheme's agent port)."),
+    ] = None,
+    clinic_url: Annotated[
+        str | None,
+        typer.Option(help="Clinic base URL (default: the port scheme's clinic port)."),
+    ] = None,
 ) -> None:
     """Run an evaluation suite with simulated callers."""
-    stub("run", "03")
+    from duplex_eval.runner import RunError, RunOptions, parse_levels, run_suite, validate_options
+
+    try:
+        levels = parse_levels(sessions)
+        options = RunOptions(
+            suite=suite,
+            engines=engines,  # type: ignore[arg-type]
+            llm=llm,
+            transport=transport,  # type: ignore[arg-type]
+            sessions=levels,
+            seed=seed,
+            out=out,
+            repeat=repeat,
+            caller_hears=caller_hears,  # type: ignore[arg-type]
+            agent_url=agent_url,
+            clinic_url=clinic_url,
+        )
+        validate_options(options)
+    except RunError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    try:
+        result = asyncio.run(run_suite(options))
+    except RunError as exc:
+        typer.echo(f"run: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    for line in result.lines():
+        typer.echo(line)
+    raise typer.Exit(result.exit_code)
