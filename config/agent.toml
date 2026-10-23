@@ -1,0 +1,60 @@
+# Duplex agent configuration.
+#
+# Single owner from wave 04 onward: the session workstream
+# (src/duplex/agent/settings_file.py). One validated file for the whole
+# pipeline; `DUPLEX_CONFIG` overrides this path.
+#
+# Engine *selection* stays in the environment: DUPLEX_ASR (parakeet | whisper |
+# fake) and DUPLEX_LLM_PROVIDER (mlx | openai_compat | recorded | scripted).
+# This file only tunes the components. Unknown sections or keys are rejected
+# with the offending name, and every value is validated when the file loads.
+#
+# Values are the PRD defaults: changing them changes behaviour everywhere.
+
+[vad]
+speech_threshold = 0.5
+exit_threshold = 0.35
+min_speech_ms = 120
+min_silence_ms = 200
+
+[endpointer]
+# Wait 200 ms of silence, then ask Smart Turn; hard cap 1,500 ms.
+eot_silence_ms = 200
+p_complete_threshold = 0.5
+max_silence_ms = 1500
+max_detector_audio_s = 8.0
+pre_roll_ms = 200
+silence_only_ms = 700
+mode = "semantic"
+
+[session]
+# Pause within 50 ms, decide a barge-in within 400 ms, cancel within 100 ms,
+# tear down within 2 s.
+bargein_decide_ms = 400
+backchannel_max_s = 1.2
+filler_threshold_ms = 300
+cancel_budget_ms = 100
+pause_budget_ms = 50
+teardown_budget_ms = 2000
+# Empty means "use CLINIC_TODAY, else today in America/Toronto".
+today_iso = ""
+
+[playback]
+lookahead_ms = 200
+max_chunks = 4
+
+[asr]
+partial_cadence_ms = 300
+max_turn_seconds = 15.0
+
+[llm]
+# Registry name of the local model (config/models.lock.toml).
+model = "qwen3-4b"
+# Greedy decoding is the product decision; recordings replay only when the
+# sampler matches the values below.
+max_tokens = 256
+temperature = 0.0
+top_p = 0.0
+
+[tts]
+voice = "af_heart"
