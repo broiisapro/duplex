@@ -62,8 +62,6 @@ DUPLEX_EVAL_COMMANDS: list[tuple[str, ...]] = [
 # `models pull` / `models verify` are implemented (Epic 01, model registry), so
 # they are no longer stubs; their behaviour is covered by tests/models.
 DUPLEX_STUBS: list[tuple[tuple[str, ...], str, str]] = [
-    (("dev",), "dev", "04"),
-    (("serve",), "serve", "04"),
     (("recordings", "purge"), "recordings purge", "04"),
 ]
 

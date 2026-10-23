@@ -26,7 +26,7 @@ import contextlib
 import logging
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from duplex.agent.config import DEFAULT_VOICE, SessionConfig
@@ -231,11 +231,23 @@ class SessionManager:
             transport = self._transport_factory(assignment)
             record = _SessionRecord(session_id=session_id, room=room, transport=transport)
             self._sessions[session_id] = record
-            config = SessionConfig(
-                session_id=session_id,
-                voice=voice or DEFAULT_VOICE,
-                today_iso=self._settings.clinic_today,
-            )
+            # Start from the tuning the agent factory loaded from
+            # config/agent.toml (turn-taking budgets, playback lookahead, ...)
+            # and override only what belongs to this session.
+            loaded_config = getattr(self._engines, "session_config", None)
+            if isinstance(loaded_config, SessionConfig):
+                config = replace(
+                    loaded_config,
+                    session_id=session_id,
+                    voice=voice or DEFAULT_VOICE,
+                    today_iso=self._settings.clinic_today,
+                )
+            else:
+                config = SessionConfig(
+                    session_id=session_id,
+                    voice=voice or DEFAULT_VOICE,
+                    today_iso=self._settings.clinic_today,
+                )
 
         try:
             await transport.start()

@@ -1,14 +1,202 @@
-"""``duplex dev``: run the agent API, clinic and web app for local development.
+"""``duplex dev``: the whole local stack with one command and one Ctrl-C.
 
-Implemented in Epic 04 (transport and agent server workstream). The command is
-registered now so the CLI surface is frozen; the body stays a stub.
+Starts the seeded clinic (admin endpoints on), the agent API (real or fake
+engines) and the Vite dev server, waits until each answers, prints the three
+URLs, and supervises them until Ctrl-C. Every child runs in its own process
+group and only the groups this command started are signalled, so a Ctrl-C
+never leaves an orphaned vite/uvicorn/clinic process (``tests/cli/test_dev.py``
+checks the process tree).
 """
 
 from __future__ import annotations
 
-from duplex.cli.stub import stub
+import os
+import shutil
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+import typer
+
+from duplex.server.devrunner import ProcessSupervisor, console_command
+
+if TYPE_CHECKING:
+    from duplex.config_ports import Ports
+    from duplex.core.config import Settings
+
+__all__ = ["dev_command"]
+
+#: Repository root (``src/duplex/cli/dev.py`` -> three parents up).
+REPO_ROOT = Path(__file__).resolve().parents[3]
+#: The clinic's deterministic seed (the fixture data the scenarios expect).
+DEFAULT_SEED = 1234
+#: How long each child may take to answer before the command gives up.
+CLINIC_TIMEOUT_S = 30.0
+AGENT_TIMEOUT_S = 240.0
+WEB_TIMEOUT_S = 90.0
 
 
-def dev_command() -> None:
+def _profile(raw: str) -> Literal["real", "fake"]:
+    value = raw.strip().lower()
+    if value == "real":
+        return "real"
+    if value == "fake":
+        return "fake"
+    msg = f"--engines must be 'real' or 'fake' (got {raw!r})"
+    raise typer.BadParameter(msg)
+
+
+def _probe(url: str, timeout_s: float) -> bool:
+    """True when ``url`` answers anything but a 5xx (a live server)."""
+    import httpx
+
+    try:
+        response = httpx.get(url, timeout=timeout_s)
+    except httpx.HTTPError:
+        return False
+    return response.status_code < 500
+
+
+def infra_ready(ports: Ports, *, timeout_s: float = 2.0) -> bool:
+    """Whether LiveKit and Jaeger answer on this worktree's ports."""
+    livekit = f"http://127.0.0.1:{ports.livekit_signal}/"
+    jaeger = f"http://127.0.0.1:{ports.jaeger_ui}/"
+    return _probe(livekit, timeout_s) and _probe(jaeger, timeout_s)
+
+
+def web_deps_ready(root: Path = REPO_ROOT) -> bool:
+    """Whether ``pnpm -C web install`` has run."""
+    return (root / "web" / "node_modules").is_dir()
+
+
+def _wait_for_url(
+    supervisor: ProcessSupervisor,
+    url: str,
+    *,
+    timeout_s: float,
+    poll_s: float = 0.2,
+) -> bool:
+    """Poll ``url`` until it answers; False on timeout or an early child exit."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if _probe(url, timeout_s=1.0):
+            return True
+        if supervisor.failed():
+            return False
+        time.sleep(poll_s)
+    return False
+
+
+def _child_env(settings: Settings) -> dict[str, str]:
+    """The environment every child inherits, with this worktree's ports."""
+    env = dict(os.environ)
+    if settings.port_base is None:
+        env.pop("DUPLEX_PORT_BASE", None)
+    else:
+        env["DUPLEX_PORT_BASE"] = str(settings.port_base)
+    env["CLINIC_ADMIN"] = "1"
+    return env
+
+
+def _pnpm_command() -> list[str]:
+    pnpm = shutil.which("pnpm")
+    if pnpm is None:
+        return ["pnpm"]
+    return [pnpm]
+
+
+def run_stack(
+    settings: Settings,
+    *,
+    engines: Literal["real", "fake"],
+    seed: int = DEFAULT_SEED,
+    echo: Callable[..., None] = typer.echo,
+    supervisor: ProcessSupervisor | None = None,
+) -> int:
+    """Start clinic, agent and web, print their URLs and supervise until Ctrl-C."""
+    ports = settings.ports
+    env = _child_env(settings)
+    runner = supervisor or ProcessSupervisor()
+    try:
+        runner.start(
+            "clinic",
+            [*console_command("clinic", "clinic.cli", "main"), "serve", "--seed", str(seed)],
+            env=env,
+            cwd=REPO_ROOT,
+        )
+        clinic_url = f"http://127.0.0.1:{ports.clinic}"
+        if not _wait_for_url(runner, f"{clinic_url}/services", timeout_s=CLINIC_TIMEOUT_S):
+            echo("duplex dev: the clinic did not start; see the log above", err=True)
+            return 1
+
+        runner.start(
+            "agent",
+            [
+                *console_command("duplex", "duplex.cli", "main"),
+                "serve",
+                "--engines",
+                engines,
+            ],
+            env=env,
+            cwd=REPO_ROOT,
+        )
+        agent_url = f"http://127.0.0.1:{ports.agent}"
+        if not _wait_for_url(runner, f"{agent_url}/api/health", timeout_s=AGENT_TIMEOUT_S):
+            echo("duplex dev: the agent API did not start; see the log above", err=True)
+            return 1
+
+        runner.start(
+            "web",
+            [
+                *_pnpm_command(),
+                "-C",
+                "web",
+                "dev",
+                "--port",
+                str(ports.web),
+                "--strictPort",
+            ],
+            env=env,
+            cwd=REPO_ROOT,
+        )
+        web_url = f"http://127.0.0.1:{ports.web}"
+        if not _wait_for_url(runner, f"{web_url}/", timeout_s=WEB_TIMEOUT_S):
+            echo("duplex dev: the web dev server did not start; see the log above", err=True)
+            return 1
+
+        echo(f"duplex dev: web    {web_url}/?agent={agent_url}")
+        echo(f"duplex dev: agent  {agent_url}  (engines: {engines})")
+        echo(f"duplex dev: clinic {clinic_url}  (seed {seed}, admin on)")
+        echo(f"duplex dev: jaeger http://127.0.0.1:{ports.jaeger_ui}")
+        echo("duplex dev: Ctrl-C stops all three processes")
+        return runner.wait_forever()
+    finally:
+        runner.stop()
+
+
+def _dev(*, engines: Literal["real", "fake"], seed: int = DEFAULT_SEED) -> int:
+    """Check the prerequisites, then run the stack (the testable body)."""
+    from duplex.core.config import load_settings
+
+    settings = load_settings()
+    if not infra_ready(settings.ports):
+        typer.echo(
+            "duplex dev: LiveKit and Jaeger are not running; run `make infra-up` and try again",
+            err=True,
+        )
+        return 1
+    if not web_deps_ready():
+        typer.echo("duplex dev: web dependencies are missing; run `make setup` first", err=True)
+        return 1
+    return run_stack(settings, engines=engines, seed=seed)
+
+
+def dev_command(
+    engines: str = typer.Option(
+        "real", "--engines", help="Engine profile: 'real' (MLX/ONNX) or 'fake'."
+    ),
+    seed: int = typer.Option(DEFAULT_SEED, "--seed", help="Clinic data seed."),
+) -> None:
     """Start the local development stack (agent, clinic, web)."""
-    stub("dev", "04")
+    raise typer.Exit(_dev(engines=_profile(engines), seed=seed))
