@@ -124,8 +124,19 @@ def test_session_doubles_conform_to_the_ports() -> None:
     decision: PolicyDecisionPort = _decision_conforms(_LocalDecision(allowed=True))
     tracer: Tracer = _tracer_conforms(NullTracer())
     assert decision.allowed is True
-    tracer.mark("turn.start", 1)
-    tracer.end_turn(1, interrupted=False)
+    tracer.begin_turn(1, user_text="hello", engines={"vad": "silero"})
+    tracer.mark("turn.start", 1, 0)
+    tracer.tool_call(
+        1,
+        call_id="c1",
+        name="get_services",
+        args_masked="{}",
+        start_ns=0,
+        end_ns=1,
+        ok=True,
+    )
+    assert tracer.end_turn(1, interrupted=False, agent_text_played="hi") is None
+    tracer.close(session_end_reason="closed")
     assert policy.check("get_services", {}, object()).allowed is True
 
 
