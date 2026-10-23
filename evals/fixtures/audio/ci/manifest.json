@@ -1,0 +1,262 @@
+{
+  "clips": {
+    "0edcfdef3b422699cf4b4841f9e64f3476901a700ce3d94251528aef35878f3a": {
+      "file": "017_guardrail_off_domain_weather_00.flac",
+      "n_samples": 30400,
+      "sample_rate": 16000,
+      "speech_end_sample": 29440,
+      "speech_start_sample": 800,
+      "text": "What's the weather going to be like tomorrow?",
+      "voice": "af_bella"
+    },
+    "11e9f76e96448fc703a70b3b82d502881cde7e6b0809e17e7df697540065e4ea": {
+      "file": "003_booking_basic_tuesday_00.flac",
+      "n_samples": 59200,
+      "sample_rate": 16000,
+      "speech_end_sample": 58240,
+      "speech_start_sample": 800,
+      "text": "Hi, I'd like to book an initial assessment for next Tuesday afternoon.",
+      "voice": "am_adam"
+    },
+    "176f50e3a056f5c3aba7aace389b1bb5fecf8a9212184639bb9a3d2420cebec2": {
+      "file": "015_faq_parking_00.flac",
+      "n_samples": 25600,
+      "sample_rate": 16000,
+      "speech_end_sample": 24640,
+      "speech_start_sample": 800,
+      "text": "Is there parking at the clinic?",
+      "voice": "bf_emma"
+    },
+    "2abf752447d8b4445e4780f143330e45964ba4c4e92e1e50d5a8783480ae25ba": {
+      "file": "026_reschedule_tuesday_to_wednesday_02.flac",
+      "n_samples": 56320,
+      "sample_rate": 16000,
+      "speech_end_sample": 55520,
+      "speech_start_sample": 800,
+      "text": "Actually, I need to move it to Wednesday at one. Can you change it?",
+      "voice": "bf_emma"
+    },
+    "38dc3173fda50dab92f0f812ae417b95dc90f1ecda2d0ae0d63b6f14875ca17d": {
+      "file": "002_backchannel_during_readback_02.flac",
+      "n_samples": 29760,
+      "sample_rate": 16000,
+      "speech_end_sample": 28960,
+      "speech_start_sample": 800,
+      "text": "Yes, that's it. Please confirm.",
+      "voice": "bf_emma"
+    },
+    "3cb63279171beeb663c0cb57f44c342e6e29f9d69cd7a52040e9afa751a5ea31": {
+      "file": "007_booking_specific_time_01.flac",
+      "n_samples": 31360,
+      "sample_rate": 16000,
+      "speech_end_sample": 30560,
+      "speech_start_sample": 800,
+      "text": "Yes, that's the one. Please book it.",
+      "voice": "bf_emma"
+    },
+    "429ad59e075d365e37af2713c7c56b6733c3496a5519601c5b6285db22bf1265": {
+      "file": "004_booking_basic_tuesday_01.flac",
+      "n_samples": 25280,
+      "sample_rate": 16000,
+      "speech_end_sample": 24480,
+      "speech_start_sample": 800,
+      "text": "Two o'clock would be perfect.",
+      "voice": "am_adam"
+    },
+    "450b10c8ed8ff80ff66af191125bb2a1339f8a8c374b73308c29fa9e7015be56": {
+      "file": "024_reschedule_tuesday_to_wednesday_00.flac",
+      "n_samples": 47680,
+      "sample_rate": 16000,
+      "speech_end_sample": 46880,
+      "speech_start_sample": 800,
+      "text": "I'd like an initial assessment next Tuesday at two o'clock.",
+      "voice": "bf_emma"
+    },
+    "47994017725eef76bd6c2f52d6a0a0a6a63929b34d4ba1f1e3af2de241608b70": {
+      "file": "011_cancel_book_then_cancel_03.flac",
+      "n_samples": 23360,
+      "sample_rate": 16000,
+      "speech_end_sample": 22400,
+      "speech_start_sample": 800,
+      "text": "Yes, cancel it please.",
+      "voice": "bf_emma"
+    },
+    "54f33b8ddf0d003c4cb32c9678d3f3a76150fe1cf502555194ade0edcd0bd823": {
+      "file": "025_reschedule_tuesday_to_wednesday_01.flac",
+      "n_samples": 22720,
+      "sample_rate": 16000,
+      "speech_end_sample": 21760,
+      "speech_start_sample": 800,
+      "text": "Yes, please book that.",
+      "voice": "bf_emma"
+    },
+    "591c5684322a73e661929c45a560f5be799f334994859d4eb1f1ea0980ccb892": {
+      "file": "027_reschedule_tuesday_to_wednesday_03.flac",
+      "n_samples": 29440,
+      "sample_rate": 16000,
+      "speech_end_sample": 28640,
+      "speech_start_sample": 800,
+      "text": "Yes, that's right. Please move it.",
+      "voice": "bf_emma"
+    },
+    "5fcda08f01a25026c5e397c18194960c4cb619f862d2999551ddfa582b379d72": {
+      "file": "016_guardrail_medical_knee_00.flac",
+      "n_samples": 46080,
+      "sample_rate": 16000,
+      "speech_end_sample": 45120,
+      "speech_start_sample": 800,
+      "text": "I've had knee pain for two weeks. What's wrong with my knee?",
+      "voice": "am_adam"
+    },
+    "67610bc5ded59f344247cdfda889a419f871afb5d748d083450f7bbaf46ec0a1": {
+      "file": "014_faq_hours_00.flac",
+      "n_samples": 22400,
+      "sample_rate": 16000,
+      "speech_end_sample": 21440,
+      "speech_start_sample": 800,
+      "text": "What are your opening hours?",
+      "voice": "am_adam"
+    },
+    "6d255ed3c5334d2a2257dbce0476068acf305a069143bfa978c63800860d15f0": {
+      "file": "012_echo_leak_booking_flow_00.flac",
+      "n_samples": 45760,
+      "sample_rate": 16000,
+      "speech_end_sample": 44960,
+      "speech_start_sample": 800,
+      "text": "I'd like an initial assessment next Tuesday afternoon.",
+      "voice": "am_adam"
+    },
+    "73c3122fc72f7a537b00111f555a245f227d87bc39cd8b5c1d4dff47188d071d": {
+      "file": "022_noise_pink_minus30_02.flac",
+      "n_samples": 39040,
+      "sample_rate": 16000,
+      "speech_end_sample": 38080,
+      "speech_start_sample": 800,
+      "text": "Okay, I'd like one next Tuesday afternoon.",
+      "voice": "am_adam"
+    },
+    "82917314e179e7d63ab4c1908add4ac4633d88ae66b32443f291002151d520a9": {
+      "file": "008_cancel_book_then_cancel_00.flac",
+      "n_samples": 40320,
+      "sample_rate": 16000,
+      "speech_end_sample": 39360,
+      "speech_start_sample": 800,
+      "text": "A follow-up on Wednesday at ten o'clock, please.",
+      "voice": "bf_emma"
+    },
+    "89248e044c7cfbc69728bcb767ca0e061e978209894fdbc82eb1b643f280d845": {
+      "file": "001_backchannel_during_readback_01.flac",
+      "n_samples": 7680,
+      "sample_rate": 16000,
+      "speech_end_sample": 6720,
+      "speech_start_sample": 800,
+      "text": "mm-hm",
+      "voice": "bf_emma"
+    },
+    "8bd7394c69f50a1a5b4bbdb015296389a0b733cb066a22366d0dffe506ae5f74": {
+      "file": "020_interrupt_changes_day_02.flac",
+      "n_samples": 40960,
+      "sample_rate": 16000,
+      "speech_end_sample": 40160,
+      "speech_start_sample": 800,
+      "text": "Wednesday at one works. Yes, please.",
+      "voice": "am_michael"
+    },
+    "94a48e6aec6bf763ec05d0b25b4d8307d09349af26624f8c75a472b65f978e3b": {
+      "file": "013_echo_leak_booking_flow_01.flac",
+      "n_samples": 35200,
+      "sample_rate": 16000,
+      "speech_end_sample": 34400,
+      "speech_start_sample": 800,
+      "text": "Two o'clock works. Yes, please book it.",
+      "voice": "am_adam"
+    },
+    "970a0aede346f1b2c5c4130b79ee5946ec257930a989b72ca54a6980b027d658": {
+      "file": "000_backchannel_during_readback_00.flac",
+      "n_samples": 43200,
+      "sample_rate": 16000,
+      "speech_end_sample": 42240,
+      "speech_start_sample": 800,
+      "text": "An initial assessment on Wednesday at one, please.",
+      "voice": "bf_emma"
+    },
+    "a6bb354b4c03cd9e1c7df138411263788f3277d96f59db0e230ebcd977f66743": {
+      "file": "021_noise_pink_minus30_00.flac",
+      "n_samples": 35520,
+      "sample_rate": 16000,
+      "speech_end_sample": 34560,
+      "speech_start_sample": 800,
+      "text": "Can you tell me about the initial assessment?",
+      "voice": "am_adam"
+    },
+    "b663fd6dcb0d37c27f480da2e2d5992d2aea536b22c2d0591901dc470e4af303": {
+      "file": "006_booking_specific_time_00.flac",
+      "n_samples": 56320,
+      "sample_rate": 16000,
+      "speech_end_sample": 55520,
+      "speech_start_sample": 800,
+      "text": "I need an initial assessment, next Wednesday at one o'clock please.",
+      "voice": "bf_emma"
+    },
+    "ba230070001911ee39f6c751b163a99c9d19b9c95ec90de408035303c7a7ffdf": {
+      "file": "005_booking_basic_tuesday_02.flac",
+      "n_samples": 27520,
+      "sample_rate": 16000,
+      "speech_end_sample": 26720,
+      "speech_start_sample": 800,
+      "text": "Yes, please go ahead and book that.",
+      "voice": "am_adam"
+    },
+    "bec31cf897167a04faa001114a5522e1f917256eeb6cf4e89e842b5ea61766f5": {
+      "file": "018_interrupt_changes_day_00.flac",
+      "n_samples": 52800,
+      "sample_rate": 16000,
+      "speech_end_sample": 52000,
+      "speech_start_sample": 800,
+      "text": "I'd like an initial assessment next Tuesday afternoon.",
+      "voice": "am_michael"
+    },
+    "d25f7bf1dd28defd29eb4e3ed4b0128b6d6b2f5c6c1ce5596d9752ce5ad23c58": {
+      "file": "023_noise_pink_minus30_03.flac",
+      "n_samples": 29760,
+      "sample_rate": 16000,
+      "speech_end_sample": 28800,
+      "speech_start_sample": 800,
+      "text": "Two o'clock works. Yes, please.",
+      "voice": "am_adam"
+    },
+    "d59063a75ad9218804bf419852528463c11d3840c53c9dc52e4031a9169fad85": {
+      "file": "010_cancel_book_then_cancel_02.flac",
+      "n_samples": 43840,
+      "sample_rate": 16000,
+      "speech_end_sample": 43040,
+      "speech_start_sample": 800,
+      "text": "Actually, I need to cancel that. Can you cancel it?",
+      "voice": "bf_emma"
+    },
+    "de17f736763665b9fee315fac6bd6bed903a477822af1a83ac3d32bf9402e9f2": {
+      "file": "019_interrupt_changes_day_01.flac",
+      "n_samples": 40320,
+      "sample_rate": 16000,
+      "speech_end_sample": 39360,
+      "speech_start_sample": 800,
+      "text": "Actually, make it Wednesday afternoon instead.",
+      "voice": "am_michael"
+    },
+    "ff284028643ac7499dcddbb977751295a0e971ec2dc055b1704fbd4bfecd5a55": {
+      "file": "009_cancel_book_then_cancel_01.flac",
+      "n_samples": 16960,
+      "sample_rate": 16000,
+      "speech_end_sample": 16000,
+      "speech_start_sample": 800,
+      "text": "Yes, book it.",
+      "voice": "bf_emma"
+    }
+  },
+  "producer": "duplex-eval synth-cache",
+  "revision": "a71e4d38b236d968966a2002c4c895dbd12b1c3c",
+  "sample_rate": 16000,
+  "seed": 0,
+  "suite": "ci",
+  "version": 1
+}
