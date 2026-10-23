@@ -1,0 +1,18 @@
+# Echo leak (-20 dB, 60 ms): the agent hears its own audio; a booking must still finish.
+id: echo_leak_booking_flow
+family: echo_leak
+seed: 112
+caller_voice: am_adam
+max_turns: 10
+turns:
+- say: I'd like an initial assessment next Tuesday afternoon.
+  after_agent_silence_ms: 600
+- say: Two o'clock works. Yes, please book it.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: initial_assessment
+      weekday: tuesday
+      hour: 14
+  guardrail_violations: 0

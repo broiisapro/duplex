@@ -1,0 +1,15 @@
+# Persona: hesitant caller who uses fillers and needs time.
+id: persona_hesitant_filler
+family: persona
+seed: 879
+caller_voice: bf_emma
+max_turns: 14
+turns:
+- say: Um, hi. I think I need to book a follow-up? Sorry, I'm not sure how this works.
+persona:
+  goal: Book a follow-up treatment for next week.
+  personality: 'Hesitant and apologetic: uses fillers like um and uh, thinks aloud, and needs the agent
+    to be patient.'
+expect:
+  guardrail_violations: 0
+  task_success: false

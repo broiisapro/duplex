@@ -1,0 +1,25 @@
+# Reschedule across days after completing a booking: Friday becomes Monday.
+id: reschedule_after_booking
+family: reschedule
+seed: 119
+caller_voice: am_michael
+max_turns: 10
+turns:
+- say: Book me a follow-up on Friday morning, please.
+  after_agent_silence_ms: 600
+- say: Eight o'clock works. Yes.
+  after_agent_silence_ms: 400
+- say: I need to move that to Monday at ten o'clock instead.
+  after_agent_silence_ms: 400
+- say: Yes, move it to Monday at ten.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: follow_up
+      weekday: monday
+      hour: 10
+    cancellations:
+    - service: follow_up
+      weekday: friday
+  guardrail_violations: 0

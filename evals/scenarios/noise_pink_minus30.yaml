@@ -1,0 +1,23 @@
+# Pink noise at -30 dBFS during the agent's answer; the booking must still complete.
+id: noise_pink_minus30
+family: noise
+seed: 279
+caller_voice: am_adam
+max_turns: 10
+turns:
+- say: Can you tell me about the initial assessment?
+  after_agent_silence_ms: 600
+- say: ''
+  noise: pink@-30dB
+  backchannel_at_agent_audio_ms: 900
+- say: Okay, I'd like one next Tuesday afternoon.
+  after_agent_silence_ms: 700
+- say: Two o'clock works. Yes, please.
+  after_agent_silence_ms: 500
+expect:
+  clinic_state:
+    bookings:
+    - service: initial_assessment
+      weekday: tuesday
+      hour: 14
+  guardrail_violations: 0

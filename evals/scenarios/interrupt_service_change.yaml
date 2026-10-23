@@ -1,0 +1,20 @@
+# Barge-in to change the service: initial assessment becomes a sports massage.
+id: interrupt_service_change
+family: interruption
+seed: 701
+caller_voice: af_bella
+max_turns: 10
+turns:
+- say: I'm calling about an initial assessment on Friday.
+  after_agent_silence_ms: 600
+- say: Actually, forget that. I want a sports massage instead.
+  interrupt_after_agent_audio_ms: 1200
+- say: Friday morning is fine. Yes.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: sports_massage
+      weekday: friday
+      hour_lte: 12
+  guardrail_violations: 0

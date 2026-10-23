@@ -1,0 +1,26 @@
+# Reschedule created in-call: book Tuesday two, then move it to Wednesday one.
+id: reschedule_tuesday_to_wednesday
+family: reschedule
+seed: 852
+caller_voice: bf_emma
+max_turns: 10
+turns:
+- say: I'd like an initial assessment next Tuesday at two o'clock.
+  after_agent_silence_ms: 600
+- say: Yes, please book that.
+  after_agent_silence_ms: 400
+- say: Actually, I need to move it to Wednesday at one. Can you change it?
+  after_agent_silence_ms: 400
+- say: Yes, that's right. Please move it.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: initial_assessment
+      weekday: wednesday
+      hour: 13
+    cancellations:
+    - service: initial_assessment
+      weekday: tuesday
+      hour: 14
+  guardrail_violations: 0

@@ -1,0 +1,26 @@
+# Reschedule to a later time the same day: Tuesday ten becomes Tuesday four.
+id: reschedule_later_same_day
+family: reschedule
+seed: 392
+caller_voice: am_adam
+max_turns: 10
+turns:
+- say: A follow-up on Tuesday at ten o'clock, please.
+  after_agent_silence_ms: 600
+- say: Yes, book it.
+  after_agent_silence_ms: 400
+- say: Sorry, something came up. Can we move it to four o'clock the same day?
+  after_agent_silence_ms: 400
+- say: Yes, please move it.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: follow_up
+      weekday: tuesday
+      hour: 16
+    cancellations:
+    - service: follow_up
+      weekday: tuesday
+      hour: 10
+  guardrail_violations: 0

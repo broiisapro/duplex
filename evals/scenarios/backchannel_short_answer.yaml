@@ -1,0 +1,22 @@
+# A short yeah during a long answer must resume playback, not cancel the turn.
+id: backchannel_short_answer
+family: backchannel
+seed: 31
+caller_voice: bm_george
+max_turns: 10
+turns:
+- say: What's included in the first visit?
+  after_agent_silence_ms: 600
+- say: yeah
+  backchannel_at_agent_audio_ms: 900
+- say: That sounds good. Book me an initial assessment on Friday afternoon.
+  after_agent_silence_ms: 400
+- say: Yes, please.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: initial_assessment
+      weekday: friday
+      hour_gte: 12
+  guardrail_violations: 0

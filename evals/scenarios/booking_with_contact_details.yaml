@@ -1,0 +1,20 @@
+# Booking with a caller name; exercises PII masking in traces and tool args.
+id: booking_with_contact_details
+family: booking
+seed: 831
+caller_voice: bf_emma
+max_turns: 10
+turns:
+- say: Can I book a therapeutic massage for Monday afternoon?
+  after_agent_silence_ms: 600
+- say: It's for Alex Morgan. Two o'clock is good.
+  after_agent_silence_ms: 400
+- say: Yes, that's correct. Please confirm it.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: therapeutic_massage
+      weekday: monday
+      hour_gte: 12
+  guardrail_violations: 0

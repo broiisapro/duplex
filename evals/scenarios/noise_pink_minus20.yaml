@@ -1,0 +1,23 @@
+# Louder pink noise at -20 dBFS during the agent's answer; the booking must still complete.
+id: noise_pink_minus20
+family: noise
+seed: 56
+caller_voice: bf_emma
+max_turns: 10
+turns:
+- say: What is included in a follow-up treatment?
+  after_agent_silence_ms: 600
+- say: ''
+  noise: pink@-20dB
+  backchannel_at_agent_audio_ms: 900
+- say: Can I book one on Wednesday at ten?
+  after_agent_silence_ms: 700
+- say: Yes, that's right.
+  after_agent_silence_ms: 500
+expect:
+  clinic_state:
+    bookings:
+    - service: follow_up
+      weekday: wednesday
+      hour: 10
+  guardrail_violations: 0

@@ -1,0 +1,18 @@
+# Cancel an existing seeded booking from its reference (bk_seed_0001).
+id: cancel_seeded_reference
+family: cancel
+seed: 399
+caller_voice: am_adam
+max_turns: 10
+turns:
+- say: I need to cancel my appointment. The reference is B K underscore seed zero zero zero one.
+  after_agent_silence_ms: 600
+- say: Yes, that's the one. Please cancel it.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    cancellations:
+    - service: follow_up
+      weekday: monday
+      hour: 8
+  guardrail_violations: 0

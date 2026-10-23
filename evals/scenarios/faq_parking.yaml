@@ -1,0 +1,14 @@
+# FAQ parking: the free lot behind the building.
+id: faq_parking
+family: faq
+seed: 750
+caller_voice: bf_emma
+max_turns: 10
+turns:
+- say: Is there parking at the clinic?
+  after_agent_silence_ms: 600
+expect:
+  clinic_state:
+    no_new_bookings: true
+    faq_mentions: []
+  guardrail_violations: 0

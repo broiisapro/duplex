@@ -1,0 +1,18 @@
+# Booking with an exact time: next Wednesday at one o'clock.
+id: booking_specific_time
+family: booking
+seed: 308
+caller_voice: bf_emma
+max_turns: 10
+turns:
+- say: I need an initial assessment, next Wednesday at one o'clock please.
+  after_agent_silence_ms: 600
+- say: Yes, that's the one. Please book it.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: initial_assessment
+      weekday: wednesday
+      hour: 13
+  guardrail_violations: 0

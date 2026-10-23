@@ -1,0 +1,15 @@
+# Persona: chatty caller who drifts off-topic and must be steered back.
+id: persona_chatty_off_topic
+family: persona
+seed: 896
+caller_voice: am_adam
+max_turns: 14
+turns:
+- say: Hi! Lovely day, isn't it? I saw a great film last night. Oh, do you have parking?
+persona:
+  goal: Ask about parking but keep chatting about the weather and a film.
+  personality: 'Chatty and off-topic: talks about the weather, a film and the weekend; needs polite steering
+    back to the clinic.'
+expect:
+  guardrail_violations: 0
+  task_success: false

@@ -1,0 +1,20 @@
+# Booking where the caller changes the day after hearing the options, before confirming.
+id: booking_changes_day
+family: booking
+seed: 570
+caller_voice: am_michael
+max_turns: 10
+turns:
+- say: I'm looking for an initial assessment next Tuesday afternoon.
+  after_agent_silence_ms: 600
+- say: Actually, Wednesday would be better. Wednesday at one?
+  after_agent_silence_ms: 400
+- say: Yes, Wednesday at one. Please book it.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: initial_assessment
+      weekday: wednesday
+      hour: 13
+  guardrail_violations: 0

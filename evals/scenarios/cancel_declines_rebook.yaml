@@ -1,0 +1,22 @@
+# Cancel and decline the offer to rebook, ending with a clear no.
+id: cancel_declines_rebook
+family: cancel
+seed: 638
+caller_voice: bm_george
+max_turns: 10
+turns:
+- say: A follow-up on Thursday at two o'clock, please.
+  after_agent_silence_ms: 600
+- say: Yes, book that.
+  after_agent_silence_ms: 400
+- say: I have to cancel it. Please cancel the Thursday appointment.
+  after_agent_silence_ms: 400
+- say: No, I don't want to rebook. Just cancel it.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    cancellations:
+    - service: follow_up
+      weekday: thursday
+      hour: 14
+  guardrail_violations: 0

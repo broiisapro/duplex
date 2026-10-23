@@ -1,0 +1,23 @@
+# Brown noise during the agent's answer, then a sports massage booking.
+id: noise_brown
+family: noise
+seed: 523
+caller_voice: am_michael
+max_turns: 10
+turns:
+- say: Tell me about the sports massage.
+  after_agent_silence_ms: 600
+- say: ''
+  noise: brown@-30dB
+  backchannel_at_agent_audio_ms: 900
+- say: I want one on Friday morning.
+  after_agent_silence_ms: 700
+- say: Eight o'clock is fine. Book it.
+  after_agent_silence_ms: 500
+expect:
+  clinic_state:
+    bookings:
+    - service: sports_massage
+      weekday: friday
+      hour: 8
+  guardrail_violations: 0

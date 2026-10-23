@@ -1,0 +1,20 @@
+# Barge-in mid slot list: the caller interrupts to change the day to Wednesday.
+id: interrupt_changes_day
+family: interruption
+seed: 185
+caller_voice: am_michael
+max_turns: 10
+turns:
+- say: I'd like an initial assessment next Tuesday afternoon.
+  after_agent_silence_ms: 600
+- say: Actually, make it Wednesday afternoon instead.
+  interrupt_after_agent_audio_ms: 1200
+- say: Wednesday at one works. Yes, please.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: initial_assessment
+      weekday: wednesday
+      hour_gte: 12
+  guardrail_violations: 0
