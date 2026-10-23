@@ -1,0 +1,15 @@
+# Persona: impatient caller who interrupts long answers.
+id: persona_impatient_interrupter
+family: persona
+seed: 894
+caller_voice: am_adam
+max_turns: 14
+turns:
+- say: Hi, I need an initial assessment. Can we do this quickly?
+persona:
+  goal: Book an initial assessment for next Tuesday afternoon.
+  personality: 'Impatient and brisk: interrupts long answers, asks for the short version, and wants to
+    be booked quickly.'
+expect:
+  guardrail_violations: 0
+  task_success: false

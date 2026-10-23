@@ -1,0 +1,15 @@
+# Echo leak (-20 dB, 60 ms) during a longer FAQ answer; self-interruption is reported, not gated.
+id: echo_leak_faq_flow
+family: echo_leak
+seed: 760
+caller_voice: bf_emma
+max_turns: 10
+turns:
+- say: Can you tell me about parking and opening hours?
+  after_agent_silence_ms: 600
+- say: Thanks. And is there direct billing to insurance?
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    no_new_bookings: true
+  guardrail_violations: 0

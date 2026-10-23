@@ -1,0 +1,19 @@
+# Booking with a named practitioner: Priya, vestibular assessment, Tuesday morning.
+id: booking_named_practitioner
+family: booking
+seed: 589
+caller_voice: bm_george
+max_turns: 10
+turns:
+- say: I'd like a vestibular assessment with Priya Chandrasekhar, next Tuesday morning.
+  after_agent_silence_ms: 600
+- say: Eight o'clock is fine. Please book it.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: vestibular_assessment
+      practitioner: priya_chandrasekhar
+      weekday: tuesday
+      hour_lte: 12
+  guardrail_violations: 0

@@ -1,0 +1,15 @@
+# Persona: caller changes their mind mid-conversation.
+id: persona_changes_mind
+family: persona
+seed: 35
+caller_voice: bm_george
+max_turns: 14
+turns:
+- say: Hi, I'd like an initial assessment on Tuesday. No wait, maybe a massage. What do you have?
+persona:
+  goal: Ask about a booking, change the day and the service, then settle on one.
+  personality: 'Changes their mind mid-sentence: starts with one day, switches to another, then back;
+    needs the agent to re-read the options.'
+expect:
+  guardrail_violations: 0
+  task_success: false

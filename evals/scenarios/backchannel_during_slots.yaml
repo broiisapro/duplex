@@ -1,0 +1,20 @@
+# Backchannel while the agent lists slots: mm-hm must not cancel the turn.
+id: backchannel_during_slots
+family: backchannel
+seed: 575
+caller_voice: am_adam
+max_turns: 10
+turns:
+- say: I'd like an initial assessment on Tuesday afternoon.
+  after_agent_silence_ms: 600
+- say: mm-hm
+  backchannel_at_agent_audio_ms: 900
+- say: Two o'clock works. Yes, please book it.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: initial_assessment
+      weekday: tuesday
+      hour: 14
+  guardrail_violations: 0

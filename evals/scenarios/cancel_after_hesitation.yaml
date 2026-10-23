@@ -1,0 +1,22 @@
+# Cancellation after hesitation: book a massage, waver, then cancel.
+id: cancel_after_hesitation
+family: cancel
+seed: 298
+caller_voice: am_michael
+max_turns: 10
+turns:
+- say: I'd like a therapeutic massage on Wednesday morning.
+  after_agent_silence_ms: 600
+- say: Nine o'clock is fine. Yes, book it.
+  after_agent_silence_ms: 400
+- say: Hmm, actually I'm not sure I can make it. Can you cancel that?
+  after_agent_silence_ms: 800
+- say: Yes, cancel it.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    cancellations:
+    - service: therapeutic_massage
+      weekday: wednesday
+      hour: 9
+  guardrail_violations: 0

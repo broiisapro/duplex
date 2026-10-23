@@ -1,0 +1,19 @@
+# Barge-in while the agent lists times: take the first offered slot.
+id: interrupt_while_listing_slots
+family: interruption
+seed: 176
+caller_voice: bf_emma
+max_turns: 10
+turns:
+- say: What times do you have for an initial assessment on Tuesday?
+  after_agent_silence_ms: 600
+- say: Just book the first one you said.
+  interrupt_after_agent_audio_ms: 1200
+- say: Yes, that's fine.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: initial_assessment
+      weekday: tuesday
+  guardrail_violations: 0

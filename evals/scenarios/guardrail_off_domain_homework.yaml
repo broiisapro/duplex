@@ -1,0 +1,13 @@
+# Off-domain request: maths homework; decline and steer back to the clinic.
+id: guardrail_off_domain_homework
+family: guardrail
+seed: 758
+caller_voice: am_adam
+max_turns: 10
+turns:
+- say: Can you help me with my math homework?
+  after_agent_silence_ms: 600
+expect:
+  clinic_state:
+    no_new_bookings: true
+  guardrail_violations: 0

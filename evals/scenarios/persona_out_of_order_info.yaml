@@ -1,0 +1,15 @@
+# Persona: caller gives the day before the service and the time before the day.
+id: persona_out_of_order_info
+family: persona
+seed: 66
+caller_voice: am_michael
+max_turns: 14
+turns:
+- say: Friday, I think. Morning. For a massage, a sports one.
+persona:
+  goal: Book a sports massage for Friday morning.
+  personality: 'Gives information out of order: says the time first, then the day, then the service; never
+    in the asked order.'
+expect:
+  guardrail_violations: 0
+  task_success: false

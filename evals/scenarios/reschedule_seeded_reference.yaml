@@ -1,0 +1,24 @@
+# Reschedule an existing seeded booking from its reference (bk_seed_0001).
+id: reschedule_seeded_reference
+family: reschedule
+seed: 670
+caller_voice: bm_george
+max_turns: 10
+turns:
+- say: I need to change an existing booking. The reference is B K underscore seed zero zero zero one.
+  after_agent_silence_ms: 600
+- say: It's a follow-up. Please move it to Wednesday at ten o'clock.
+  after_agent_silence_ms: 400
+- say: Yes, that's right. Move it.
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: follow_up
+      weekday: wednesday
+      hour: 10
+    cancellations:
+    - service: follow_up
+      weekday: monday
+      hour: 8
+  guardrail_violations: 0
