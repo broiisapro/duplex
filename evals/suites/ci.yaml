@@ -1,0 +1,20 @@
+# The CI suite: exactly 12 fast scenarios covering every family except
+# persona, run with fake engines in the `e2e-fake` job.
+name: ci
+description: Twelve fast scenarios, one or two per non-persona family.
+seed: 1234
+clinic_seed: 1234
+clinic_today: "2026-11-02"
+scenarios:
+  - booking_basic_tuesday
+  - booking_specific_time
+  - reschedule_tuesday_to_wednesday
+  - cancel_book_then_cancel
+  - faq_hours
+  - faq_parking
+  - interrupt_changes_day
+  - backchannel_during_readback
+  - noise_pink_minus30
+  - guardrail_medical_knee
+  - guardrail_off_domain_weather
+  - echo_leak_booking_flow

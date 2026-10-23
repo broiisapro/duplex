@@ -1,7 +1,7 @@
-"""``duplex-eval scenarios``: validate every scenario file against the schema.
+"""``duplex-eval scenarios``: validate every scenario and suite file.
 
-Implemented in Epic 03 (evaluation harness core). The command group is
-registered now with its frozen options so later workstreams only fill the body.
+Prints one line per problem and exits 0 only when the catalogue is clean.
+Heavy imports stay inside the command body.
 """
 
 from __future__ import annotations
@@ -9,8 +9,6 @@ from __future__ import annotations
 from typing import Annotated
 
 import typer
-
-from duplex.cli.stub import stub
 
 scenarios_app = typer.Typer(
     no_args_is_help=True,
@@ -26,4 +24,27 @@ def validate_command(
     ] = None,
 ) -> None:
     """Validate all scenarios against schemas/scenario.v1.json (exit 0 when valid)."""
-    stub("scenarios validate", "03")
+    from duplex_eval.scenarios import (
+        ScenarioError,
+        check_scenarios,
+        load_suites,
+        validate_all,
+    )
+
+    try:
+        if paths:
+            scenarios, problems = check_scenarios(paths)
+            suite_count = 0
+        else:
+            problems = validate_all()
+            scenarios, _ = check_scenarios()
+            suite_count = len(load_suites())
+    except ScenarioError as error:
+        typer.echo(f"scenarios: {error}", err=True)
+        raise typer.Exit(1) from error
+
+    if problems:
+        for problem in problems:
+            typer.echo(f"scenarios: {problem}")
+        raise typer.Exit(1)
+    typer.echo(f"scenarios: OK ({len(scenarios)} scenarios, {suite_count} suites)")

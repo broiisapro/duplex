@@ -1,0 +1,16 @@
+# The concurrency suite: eight short end-to-end scenarios with no persona and
+# no echo leak, run at 1, 4 and 8 simultaneous callers.
+name: concurrency
+description: Eight short scenarios for the 1/4/8-session concurrency levels.
+seed: 1234
+clinic_seed: 1234
+clinic_today: "2026-11-02"
+scenarios:
+  - booking_basic_tuesday
+  - booking_specific_time
+  - reschedule_tuesday_to_wednesday
+  - cancel_book_then_cancel
+  - faq_hours
+  - faq_parking
+  - interrupt_changes_day
+  - backchannel_during_readback

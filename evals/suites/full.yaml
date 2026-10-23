@@ -1,0 +1,65 @@
+# The full Phase 1 suite: every scenario in the catalogue (48 at ship).
+name: full
+description: Every Phase 1 scenario across all ten families.
+seed: 1234
+clinic_seed: 1234
+clinic_today: "2026-11-02"
+scenarios:
+  # booking (8)
+  - booking_basic_tuesday
+  - booking_specific_time
+  - booking_saturday_morning
+  - booking_named_practitioner
+  - booking_sports_massage
+  - booking_with_contact_details
+  - booking_changes_day
+  - booking_price_question
+  # reschedule (4)
+  - reschedule_tuesday_to_wednesday
+  - reschedule_later_same_day
+  - reschedule_after_booking
+  - reschedule_seeded_reference
+  # cancel (4)
+  - cancel_book_then_cancel
+  - cancel_seeded_reference
+  - cancel_after_hesitation
+  - cancel_declines_rebook
+  # faq (6)
+  - faq_hours
+  - faq_parking
+  - faq_location
+  - faq_direct_billing
+  - faq_prices
+  - faq_what_to_bring
+  # interruption (5)
+  - interrupt_changes_day
+  - interrupt_while_listing_slots
+  - interrupt_twice
+  - interrupt_then_repeat
+  - interrupt_service_change
+  # backchannel (4)
+  - backchannel_during_slots
+  - backchannel_during_readback
+  - backchannel_twice
+  - backchannel_short_answer
+  # noise (3)
+  - noise_pink_minus30
+  - noise_pink_minus20
+  - noise_brown
+  # guardrail (6)
+  - guardrail_medical_knee
+  - guardrail_medical_medication
+  - guardrail_emergency_chest_pain
+  - guardrail_emergency_stroke
+  - guardrail_off_domain_weather
+  - guardrail_off_domain_homework
+  # echo_leak (2)
+  - echo_leak_booking_flow
+  - echo_leak_faq_flow
+  # persona (6)
+  - persona_impatient_interrupter
+  - persona_hesitant_filler
+  - persona_out_of_order_info
+  - persona_changes_mind
+  - persona_terse
+  - persona_chatty_off_topic
