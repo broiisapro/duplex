@@ -274,3 +274,29 @@ def test_report_lists_failures() -> None:
     assert "## Failures" in report
     assert "no new booking matched" in report
     assert "| booking_basic_tuesday | booking | no |" in report
+
+
+def test_compute_summary_assigns_concurrency_levels_per_session() -> None:
+    records = _records()
+    third = _record(
+        scenario_id="faq_parking",
+        session_id="sess-3",
+        say="Is there parking?",
+        final="Is there parking?",
+        reply="Yes, parking is free in the lot behind the building.",
+        booking=False,
+    )
+    records.append(third)
+    meta = _meta()
+    meta.sessions = [4, 8]
+
+    summary = compute_summary(
+        records,
+        meta,
+        _scenarios(),
+        levels={"sess-1": 4, "sess-2": 4, "sess-3": 8},
+    )
+
+    assert [result.sessions.n for result in summary.per_scenario] == [4, 4, 8]
+    assert [result.sessions.completed for result in summary.per_scenario] == [4, 4, 8]
+    assert summary.sessions == [4, 8]

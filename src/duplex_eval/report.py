@@ -126,6 +126,7 @@ def _scenario_result(
     metrics: CallMetrics,
     family: ScenarioFamily,
     repeat: int,
+    level: int,
 ) -> ScenarioResult:
     success = metrics.task_success
     if success is None:
@@ -142,7 +143,7 @@ def _scenario_result(
         caller_wer=metrics.caller_wer,
         v2v_ms=percentiles(metrics.v2v_ms) if metrics.v2v_ms else None,
         bargein_ms=percentiles(metrics.bargein_ms) if metrics.bargein_ms else None,
-        sessions=SessionStats(n=1, completed=0 if metrics.session_leak else 1),
+        sessions=SessionStats(n=level, completed=0 if metrics.session_leak else level),
         failure_reason="; ".join(metrics.failure_reasons) or None,
     )
 
@@ -151,12 +152,18 @@ def compute_summary(
     records: list[CallRecord],
     meta: RunMeta,
     scenarios: dict[str, Scenario] | list[Scenario] | None = None,
+    *,
+    levels: dict[str, int] | None = None,
 ) -> EvalSummary:
     """Build the frozen eval summary for ``records``.
 
     ``scenarios`` supplies each scenario's family and expectations; a record
     whose scenario is absent raises ``ValueError`` rather than guessing a
     family, because a summary is a contract, not a best effort.
+
+    ``levels`` maps a session id to its concurrency level (``4`` for a level-4
+    cursor run); it becomes ``SessionStats.n`` so ``duplex-eval check`` can
+    evaluate the per-level concurrency gates.  Absent, every session is level 1.
     """
     by_id = _scenario_map(scenarios)
     if not by_id:
@@ -173,8 +180,9 @@ def compute_summary(
     for record, call in zip(records, metrics.calls, strict=True):
         repeat = repeats.get(record.scenario_id, 0)
         repeats[record.scenario_id] = repeat + 1
+        level = (levels or {}).get(record.session_id, 1)
         per_scenario.append(
-            _scenario_result(record, call, by_id[record.scenario_id].family, repeat)
+            _scenario_result(record, call, by_id[record.scenario_id].family, repeat, level)
         )
 
     return EvalSummary(
