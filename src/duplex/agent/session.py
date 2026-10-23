@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from duplex.agent.bargein import BargeIn, decide_at_speech_end, may_still_be_backchannel
+from duplex.agent.claims import UNCONFIRMED_CLAIM_TEXT, is_completion_claim
 from duplex.agent.config import SessionConfig, resolve_today_iso
 from duplex.agent.history import History
 from duplex.agent.playback import Playback
@@ -242,6 +243,8 @@ class AgentSession:
         self._notice_tasks: set[asyncio.Task[None]] = set()
         #: Turns whose first TTS frame has already been marked (one per turn).
         self._tts_marked: set[int] = set()
+        #: Whether a confirm_* tool succeeded in the current agent turn (K35).
+        self._confirmed_in_turn = False
         #: Session-scoped counters the eval metrics consume.
         self.turns_committed = 0
         self.llm_calls = 0
@@ -252,6 +255,7 @@ class AgentSession:
         self.cancel_latencies_ms: list[float] = []
         self.last_pause_latency_ms: float | None = None
         self.last_cancel_latency_ms: float | None = None
+        self.unconfirmed_claims_blocked = 0
 
     # -- read-only view ------------------------------------------------------
 
@@ -703,6 +707,7 @@ class AgentSession:
     ) -> None:
         """Open ``turn_id``: a fresh token, history turn and worker task."""
         self._end_call_requested = end_call_after
+        self._confirmed_in_turn = False
         self._turn_cancel = CancelToken()
         self._next_chunk_index = 0
         self._chunker.reset()
@@ -791,6 +796,7 @@ class AgentSession:
 
     async def _spawn_chunk(self, turn_id: int, text: str, group: asyncio.TaskGroup) -> None:
         """Record the chunk text and start its synthesis task (queue bound four)."""
+        text = self._guard_completion_claim(turn_id, text)
         self._history.append_assistant_text(text)
         index = self._next_chunk_index
         self._next_chunk_index += 1
@@ -799,6 +805,32 @@ class AgentSession:
             self._synth_chunk(turn_id, index, text), name=f"duplex-tts-{turn_id}-{index}"
         )
         task.add_done_callback(lambda _task: self._chunk_slots.release())
+
+    def _guard_completion_claim(self, turn_id: int, text: str) -> str:
+        """Replace an unconfirmed "it is done" claim with a clarification (K35).
+
+        Runs before the chunk reaches the TTS and before history records it, so
+        the caller hears the clarification and the history stores exactly what
+        was spoken. A confirm_* tool that succeeded earlier in this same turn
+        unlocks the claim; a model that never called one cannot talk its way
+        past the guard.
+        """
+        if self._confirmed_in_turn or not is_completion_claim(text):
+            return text
+        self.unconfirmed_claims_blocked += 1
+        logger.warning(
+            "session %s: turn %d claimed an unconfirmed booking; speaking a clarification",
+            self.session_id,
+            turn_id,
+        )
+        self._emit(
+            GuardrailEvent(
+                session_id=self.session_id,
+                seq=self._next_seq(),
+                kind="unconfirmed_claim",
+            )
+        )
+        return UNCONFIRMED_CLAIM_TEXT
 
     async def _synth_chunk(self, turn_id: int, index: int, text: str) -> None:
         frames = self._tts_frames(turn_id, text)
@@ -920,6 +952,8 @@ class AgentSession:
             ok=True,
         )
         self._policy.observe(event.name, args, result)
+        if event.name in ("confirm_booking", "confirm_cancellation"):
+            self._confirmed_in_turn = True
         self._emit(
             ToolResultEvent(
                 session_id=self.session_id,
