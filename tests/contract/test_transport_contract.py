@@ -1,40 +1,75 @@
 """Transport contract (frozen semantics: backpressure, epoch drops, clear_playback).
 
-Parameterized over :data:`IMPLEMENTATIONS`; later workstreams append their real
-transports (for example ``LoopbackTransport``) with a factory of the same shape.
-The observation helpers used here (``played_frames``, ``sent_events``, …) are
-part of the in-memory fake's test API.
+Parameterized over :data:`IMPLEMENTATIONS`. Every transport in the list exposes
+the same small observation API (the in-memory fake's test hooks, mirrored by
+the loopback transport) so the assertions below stay protocol-generic:
+``inject_audio``/``inject_client_event``, ``sent_events``,
+``accepted_frames``/``played_frames``/``pending_frames`` and
+``inbound_dropped_frames``. Appending a transport is one entry.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from typing import Protocol
 
 import numpy as np
 import pytest
 
 from duplex.core.clock import Clock, FakeClock
-from duplex.core.events import AgentStateEvent, ClientEvent, ClientHelloEvent
+from duplex.core.events import AgentStateEvent, ClientEvent, ClientHelloEvent, ServerEvent
 from duplex.core.protocols import Transport
 from duplex.core.types import AudioFrame
 from duplex.testing.fakes import INBOUND_QUEUE_FRAMES, FakeTransport
 from duplex.testing.fixtures import drain, silence_frames, tone_frames
+from duplex.transport.loopback import loopback_pair
+
+
+class OutboundView(Protocol):
+    """An accepted outbound frame and the time it plays (fake and loopback)."""
+
+    @property
+    def frame(self) -> AudioFrame: ...
+    @property
+    def play_at_ns(self) -> int: ...
+
+
+class TransportProbe(Transport, Protocol):
+    """A transport plus the in-memory observation hooks the tests drive."""
+
+    def inject_audio(self, frame: AudioFrame) -> None: ...
+    def inject_client_event(self, event: ClientEvent) -> None: ...
+    @property
+    def sent_events(self) -> Sequence[ServerEvent]: ...
+    def accepted_frames(self) -> Sequence[OutboundView]: ...
+    def played_frames(self) -> Sequence[OutboundView]: ...
+    def pending_frames(self) -> Sequence[OutboundView]: ...
+    @property
+    def inbound_dropped_frames(self) -> int: ...
+
+
+def _loopback(clock: Clock) -> Transport:
+    """The agent's end of a loopback pair; the caller end is not needed here."""
+    transport, _caller = loopback_pair(clock)
+    return transport
+
 
 IMPLEMENTATIONS: list[tuple[str, Callable[[Clock], Transport]]] = [
     ("fake", FakeTransport),
+    ("loopback", _loopback),
 ]
 
 
 @pytest.fixture(
     params=[factory for _, factory in IMPLEMENTATIONS], ids=[name for name, _ in IMPLEMENTATIONS]
 )
-def harness(request: pytest.FixtureRequest) -> tuple[FakeClock, FakeTransport]:
+def harness(request: pytest.FixtureRequest) -> tuple[FakeClock, TransportProbe]:
     clock = FakeClock()
     factory: Callable[[Clock], Transport] = request.param
     transport = factory(clock)
-    assert isinstance(transport, FakeTransport)
-    return clock, transport
+    # Structural: the observation hooks are the in-memory test API, not the protocol.
+    return clock, transport  # type: ignore[return-value]
 
 
 def outbound_frame(turn_id: int | None = None, *, t_mono_ns: int = 0) -> AudioFrame:
@@ -52,7 +87,7 @@ def test_fake_satisfies_the_transport_protocol() -> None:
 
 
 async def test_incoming_audio_yields_injected_frames_in_order(
-    harness: tuple[FakeClock, FakeTransport],
+    harness: tuple[FakeClock, TransportProbe],
 ) -> None:
     _, transport = harness
     await transport.start()
@@ -74,7 +109,7 @@ async def test_incoming_audio_yields_injected_frames_in_order(
 
 
 async def test_play_publishes_frames_with_their_turn_id(
-    harness: tuple[FakeClock, FakeTransport],
+    harness: tuple[FakeClock, TransportProbe],
 ) -> None:
     clock, transport = harness
     await transport.start()
@@ -89,7 +124,7 @@ async def test_play_publishes_frames_with_their_turn_id(
 
 
 async def test_play_awaits_while_lookahead_exceeds_200ms(
-    harness: tuple[FakeClock, FakeTransport],
+    harness: tuple[FakeClock, TransportProbe],
 ) -> None:
     clock, transport = harness
     await transport.start()
@@ -115,7 +150,7 @@ async def test_play_awaits_while_lookahead_exceeds_200ms(
 
 
 async def test_play_drops_frames_older_than_the_playback_epoch(
-    harness: tuple[FakeClock, FakeTransport],
+    harness: tuple[FakeClock, TransportProbe],
 ) -> None:
     clock, transport = harness
     await transport.start()
@@ -132,7 +167,7 @@ async def test_play_drops_frames_older_than_the_playback_epoch(
 
 
 async def test_play_accepts_frames_without_a_turn_id(
-    harness: tuple[FakeClock, FakeTransport],
+    harness: tuple[FakeClock, TransportProbe],
 ) -> None:
     _, transport = harness
     await transport.start()
@@ -142,7 +177,7 @@ async def test_play_accepts_frames_without_a_turn_id(
 
 
 async def test_clear_playback_drops_queued_audio_synchronously_and_idempotently(
-    harness: tuple[FakeClock, FakeTransport],
+    harness: tuple[FakeClock, TransportProbe],
 ) -> None:
     _, transport = harness
     await transport.start()
@@ -162,7 +197,7 @@ async def test_clear_playback_drops_queued_audio_synchronously_and_idempotently(
 
 
 async def test_resume_after_clear_plays_the_new_turn(
-    harness: tuple[FakeClock, FakeTransport],
+    harness: tuple[FakeClock, TransportProbe],
 ) -> None:
     _, transport = harness
     await transport.start()
@@ -174,7 +209,7 @@ async def test_resume_after_clear_plays_the_new_turn(
 
 
 async def test_events_are_recorded_and_client_events_are_delivered(
-    harness: tuple[FakeClock, FakeTransport],
+    harness: tuple[FakeClock, TransportProbe],
 ) -> None:
     _, transport = harness
     await transport.start()
@@ -197,7 +232,7 @@ async def test_events_are_recorded_and_client_events_are_delivered(
     assert received == [hello]
 
 
-async def test_close_is_idempotent(harness: tuple[FakeClock, FakeTransport]) -> None:
+async def test_close_is_idempotent(harness: tuple[FakeClock, TransportProbe]) -> None:
     _, transport = harness
     await transport.start()
     await transport.close()
@@ -205,7 +240,7 @@ async def test_close_is_idempotent(harness: tuple[FakeClock, FakeTransport]) -> 
 
 
 async def test_inbound_queue_is_bounded_at_50_frames(
-    harness: tuple[FakeClock, FakeTransport],
+    harness: tuple[FakeClock, TransportProbe],
 ) -> None:
     _, transport = harness
     await transport.start()
@@ -226,8 +261,8 @@ async def test_inbound_queue_is_bounded_at_50_frames(
     assert received == frames[10:]
 
 
-async def test_fake_play_rejects_frames_that_are_not_24khz_20ms(
-    harness: tuple[FakeClock, FakeTransport],
+async def test_play_rejects_frames_that_are_not_24khz_20ms(
+    harness: tuple[FakeClock, TransportProbe],
 ) -> None:
     _, transport = harness
     await transport.start()
@@ -241,7 +276,7 @@ async def test_fake_play_rejects_frames_that_are_not_24khz_20ms(
         )
 
 
-def test_fake_inject_audio_rejects_non_16k(harness: tuple[FakeClock, FakeTransport]) -> None:
+def test_inject_audio_rejects_non_16k(harness: tuple[FakeClock, TransportProbe]) -> None:
     _, transport = harness
     with pytest.raises(ValueError, match="16 kHz"):
         transport.inject_audio(outbound_frame(turn_id=None))

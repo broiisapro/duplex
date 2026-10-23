@@ -289,7 +289,12 @@ class LoopbackTransport:
         return [entry for entry in self._outbound if entry.play_at_ns > now_ns]
 
     def received_audio(self) -> AsyncIterator[AudioFrame]:
-        """Yield agent frames at their play time on the clock (caller's view)."""
+        """Yield agent frames at their play time on the clock (caller's view).
+
+        A consumer waiting ahead of the next play time is woken by
+        :meth:`close`; with a :class:`~duplex.core.clock.FakeClock` allow the
+        event loop a few turns for the iterator to observe the close.
+        """
         return self._received_audio()
 
     async def _received_audio(self) -> AsyncIterator[AudioFrame]:
