@@ -148,6 +148,102 @@ async def test_detector_time_is_added_on_the_clock() -> None:
     assert decision.decided_ns == speech_end_ns + EOT_NS + 30_000_000
 
 
+async def test_semantic_decision_reports_the_detector_call_times() -> None:
+    """The last detector call is bracketed for the eot_decision stage (§5)."""
+    clock = FakeClock()
+    detector = SlowDetector(delay_ms=30.0, probabilities=[0.9], clock=clock)
+    endpoint = Endpointer(detector, clock)
+    consumer = asyncio.create_task(endpoint.next_end_of_turn())
+
+    frames = _frames(10)
+    _start_turn(endpoint, frames, at=2)
+    speech_end_ns = frames[9].t_mono_ns
+    endpoint.on_vad(SpeechEnd(t_mono_ns=speech_end_ns))
+    await _settle(clock)
+    await _advance(clock, 380)  # eot deadline: the detector call starts
+    await _advance(clock, 30)  # its 30 ms of work
+
+    decision = await asyncio.wait_for(consumer, timeout=1.0)
+    assert decision.reason == "semantic"
+    assert decision.detector_start_ns == speech_end_ns + EOT_NS
+    assert decision.detector_end_ns == decision.detector_start_ns + 30_000_000
+    assert decision.detector_end_ns <= decision.decided_ns
+
+
+async def test_a_detector_cut_at_the_cap_reports_its_timing() -> None:
+    clock = FakeClock()
+    detector = SlowDetector(delay_ms=5_000.0, probabilities=[0.99], clock=clock)
+    endpoint = Endpointer(detector, clock)
+    consumer = asyncio.create_task(endpoint.next_end_of_turn())
+
+    frames = _frames(10)
+    _start_turn(endpoint, frames, at=2)
+    speech_end_ns = frames[9].t_mono_ns
+    endpoint.on_vad(SpeechEnd(t_mono_ns=speech_end_ns))
+    await _settle(clock)
+
+    await _advance(clock, 380)  # the detector call starts at the eot deadline
+    await _advance(clock, 1300)  # the cap is reached while it sleeps
+    decision = await asyncio.wait_for(consumer, timeout=1.0)
+    assert decision.reason == "cap"
+    assert decision.detector_start_ns == speech_end_ns + EOT_NS
+    assert decision.detector_end_ns == speech_end_ns + CAP_NS
+    assert decision.detector_end_ns == decision.decided_ns
+
+
+async def test_silence_mode_has_no_detector_timing() -> None:
+    clock = FakeClock()
+    detector = FakeTurnDetector([0.9])
+    endpoint = Endpointer(detector, clock, EndpointerConfig(mode="silence"))
+    consumer = asyncio.create_task(endpoint.next_end_of_turn())
+
+    frames = _frames(10)
+    _start_turn(endpoint, frames, at=2)
+    speech_end_ns = frames[9].t_mono_ns
+    endpoint.on_vad(SpeechEnd(t_mono_ns=speech_end_ns))
+    await _settle(clock)
+    await _advance(clock, 880)  # speech_end + silence_only_ms
+
+    decision = await asyncio.wait_for(consumer, timeout=1.0)
+    assert decision.reason == "silence"
+    assert decision.detector_start_ns is None
+    assert decision.detector_end_ns is None
+    assert detector.calls == []
+
+
+async def test_an_aborted_detector_call_is_not_reported() -> None:
+    """A newer VAD event cancels the call; the turn continues, so no timing."""
+    clock = FakeClock()
+    detector = SlowDetector(delay_ms=100.0, probabilities=[0.9], clock=clock)
+    endpoint = Endpointer(detector, clock)
+    consumer = asyncio.create_task(endpoint.next_end_of_turn())
+
+    frames = _frames(10)
+    _start_turn(endpoint, frames, at=2)
+    speech_end_ns = frames[9].t_mono_ns
+    endpoint.on_vad(SpeechEnd(t_mono_ns=speech_end_ns))
+    await _settle(clock)
+    await _advance(clock, 380)  # eot deadline: the call starts
+    assert len(detector.calls) == 1
+
+    endpoint.on_vad(SpeechStart(t_mono_ns=400_000_000))
+    await _settle(clock)
+    assert consumer.done() is False  # the newer speech cancelled the call
+    endpoint.on_vad(SpeechEnd(t_mono_ns=600_000_000))
+    await _settle(clock)
+
+    # The next committed turn gets its own call (eot at 800 ms, 100 ms long);
+    # the aborted call left no timing on the decision.
+    await _advance(clock, 420)  # from 380 ms to the new eot deadline at 800 ms
+    await _advance(clock, 100)  # the detector's work
+    decision = await asyncio.wait_for(consumer, timeout=1.0)
+    assert decision.reason == "semantic"
+    assert decision.speech_end_ns == 600_000_000
+    assert decision.detector_start_ns == 800_000_000
+    assert decision.detector_end_ns == 900_000_000
+    assert len(detector.calls) == 2
+
+
 async def test_incomplete_utterance_decides_at_the_cap() -> None:
     clock = FakeClock()
     detector = FakeTurnDetector([0.2])

@@ -96,6 +96,11 @@ class EndOfTurn:
     decided_ns: int
     p_complete: float | None
     reason: EndReason
+    #: When the last Smart Turn call of this turn started, or ``None`` when no
+    #: detector ran (``mode="silence"``). Added additively in wave 04 (§5).
+    detector_start_ns: int | None = None
+    #: When that call returned (or failed), or ``None`` when no detector ran.
+    detector_end_ns: int | None = None
 
 
 class Endpointer:
@@ -131,6 +136,8 @@ class Endpointer:
         self._in_turn = False
         self._speech_start_ns: int | None = None
         self._last_speech_end_ns: int | None = None
+        self._detector_start_ns: int | None = None
+        self._detector_end_ns: int | None = None
         self._revision = 0
         self._changed = asyncio.Event()
 
@@ -162,6 +169,8 @@ class Endpointer:
                 self._speech_start_ns = event.t_mono_ns
                 self._turn_frames = list(self._pre_roll)
                 self._turn_samples = self._pre_roll_samples
+                self._detector_start_ns = None
+                self._detector_end_ns = None
             self._last_speech_end_ns = None
             self._revision += 1
             self._changed.set()
@@ -190,6 +199,8 @@ class Endpointer:
         self._in_turn = False
         self._speech_start_ns = None
         self._last_speech_end_ns = None
+        self._detector_start_ns = None
+        self._detector_end_ns = None
         self._revision += 1
         self._changed.set()
 
@@ -259,6 +270,7 @@ class Endpointer:
                 await self._wait_or_change(cap_ns, revision)
             return None
         audio = self._detector_audio()
+        started_ns = self.clock.now_ns()
         detector_task = asyncio.create_task(self.detector.p_complete(audio))
         change_task = asyncio.create_task(self._changed.wait())
         tasks: set[asyncio.Task[object]] = {detector_task, change_task}
@@ -276,6 +288,12 @@ class Endpointer:
             await asyncio.gather(*tasks, return_exceptions=True)
         if change_task in done:
             return None
+        finished_ns = self.clock.now_ns()
+        # The call started and reached a decision boundary (returned, raised, or
+        # was cut at the cap): record it. A call aborted by a newer VAD event is
+        # not the turn's last detector timing, because the turn continues.
+        self._detector_start_ns = started_ns
+        self._detector_end_ns = finished_ns
         if sleep_task is not None and sleep_task in done and detector_task not in done:
             return None
         try:
@@ -294,12 +312,16 @@ class Endpointer:
             decided_ns=self.clock.now_ns(),
             p_complete=probability,
             reason=reason,
+            detector_start_ns=self._detector_start_ns,
+            detector_end_ns=self._detector_end_ns,
         )
         self._turn_frames = []
         self._turn_samples = 0
         self._in_turn = False
         self._speech_start_ns = None
         self._last_speech_end_ns = None
+        self._detector_start_ns = None
+        self._detector_end_ns = None
         self._revision += 1
         self._changed.set()
         return decision

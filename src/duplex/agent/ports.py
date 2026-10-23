@@ -22,6 +22,7 @@ imported from here (they land on main in the same wave):
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
 import numpy as np
@@ -38,6 +39,7 @@ __all__ = [
     "ToolRegistryPort",
     "Tracer",
     "TurnContextPort",
+    "TurnMetricsData",
 ]
 
 
@@ -52,6 +54,10 @@ class EndOfTurnPort(Protocol):
     def speech_end_ns(self) -> int: ...
     @property
     def decided_ns(self) -> int: ...
+    @property
+    def detector_start_ns(self) -> int | None: ...
+    @property
+    def detector_end_ns(self) -> int | None: ...
     @property
     def p_complete(self) -> float | None: ...
     @property
@@ -112,18 +118,107 @@ class ToolRegistryPort(Protocol):
     def is_local(self, name: str) -> bool: ...
 
 
-class Tracer(Protocol):
-    """Turn/span marks; wave-04's telemetry implements this (interfaces.md §4)."""
+@dataclass(frozen=True, slots=True)
+class TurnMetricsData:
+    """One turn's server-side latency waterfall, as the tracer computes it.
 
-    def mark(self, name: str, turn_id: int) -> None: ...
-    def end_turn(self, turn_id: int, interrupted: bool) -> None: ...
+    The fields are exactly the ``turn.metrics`` event without its envelope
+    (``v``, ``type``, ``session_id``, ``seq``). ``stages_ms`` omits stages whose
+    marks are missing (an interrupted or audio-less turn), so the session only
+    sends the event when every stage of the frozen ``StagesMs`` model exists;
+    ``v2v_server_ms`` is the server-side sum, never a caller-clock measurement.
+    """
+
+    turn_id: int
+    interrupted: bool
+    stages_ms: dict[str, float]
+    v2v_server_ms: float | None
+
+
+class Tracer(Protocol):
+    """Per-turn marks and spans; wave-04's telemetry implements this (interfaces §1).
+
+    All times are server monotonic nanoseconds on the session's clock. ``mark``
+    with ``t_ns=None`` uses the tracer's own clock (the session always passes
+    an explicit time, so the two clocks can never disagree). ``end_turn``
+    returns the turn's latency waterfall when it is complete, and the session
+    turns a non-``None`` result into a ``turn.metrics`` data-channel event.
+    """
+
+    def begin_turn(
+        self,
+        turn_id: int,
+        *,
+        user_text: str = "",
+        engines: Mapping[str, str] | None = None,
+    ) -> None:
+        """Open the root span of one agent turn (the disclosure included)."""
+        ...
+
+    def mark(self, name: str, turn_id: int, t_ns: int | None = None) -> None:
+        """Record one named mark at ``t_ns`` (or the tracer's clock now)."""
+        ...
+
+    def tool_call(
+        self,
+        turn_id: int,
+        *,
+        call_id: str,
+        name: str,
+        args_masked: str,
+        start_ns: int,
+        end_ns: int,
+        ok: bool,
+        error: str | None = None,
+    ) -> None:
+        """Record one tool call (``args_masked`` is already PII-masked JSON)."""
+        ...
+
+    def end_turn(
+        self, turn_id: int, *, interrupted: bool, agent_text_played: str
+    ) -> TurnMetricsData | None:
+        """Close the turn's root span and return its metrics when complete."""
+        ...
+
+    def close(self, *, session_end_reason: str | None = None) -> None:
+        """Flush spans and write the session trace file."""
+        ...
 
 
 class NullTracer:
     """Default tracer: every call is a no-op."""
 
-    def mark(self, name: str, turn_id: int) -> None:
+    def begin_turn(
+        self,
+        turn_id: int,
+        *,
+        user_text: str = "",
+        engines: Mapping[str, str] | None = None,
+    ) -> None:
+        """Open a turn; the null tracer ignores it."""
+
+    def mark(self, name: str, turn_id: int, t_ns: int | None = None) -> None:
         """Record a named mark; the null tracer ignores it."""
 
-    def end_turn(self, turn_id: int, interrupted: bool) -> None:
-        """Record a turn end; the null tracer ignores it."""
+    def tool_call(
+        self,
+        turn_id: int,
+        *,
+        call_id: str,
+        name: str,
+        args_masked: str,
+        start_ns: int,
+        end_ns: int,
+        ok: bool,
+        error: str | None = None,
+    ) -> None:
+        """Record a tool call; the null tracer ignores it."""
+
+    def end_turn(
+        self, turn_id: int, *, interrupted: bool, agent_text_played: str
+    ) -> TurnMetricsData | None:
+        """Close a turn; the null tracer has no metrics."""
+        return None
+
+    def close(self, *, session_end_reason: str | None = None) -> None:
+        """Close the session; the null tracer ignores it."""

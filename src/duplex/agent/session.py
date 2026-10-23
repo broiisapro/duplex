@@ -34,8 +34,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -43,7 +44,14 @@ from duplex.agent.bargein import BargeIn, decide_at_speech_end, may_still_be_bac
 from duplex.agent.config import SessionConfig, resolve_today_iso
 from duplex.agent.history import History
 from duplex.agent.playback import Playback
-from duplex.agent.ports import EndOfTurnPort, EndpointerPort, NullTracer, ToolPolicyPort, Tracer
+from duplex.agent.ports import (
+    EndOfTurnPort,
+    EndpointerPort,
+    NullTracer,
+    ToolPolicyPort,
+    Tracer,
+    TurnMetricsData,
+)
 from duplex.agent.prompts import (
     DISCLOSURE_TEXT,
     EMERGENCY_TEXT,
@@ -71,10 +79,12 @@ from duplex.core.events import (
     ServerEvent,
     SessionEndEvent,
     SessionReadyEvent,
+    StagesMs,
     ToolCallMadeEvent,
     ToolResultEvent,
     TranscriptFinalEvent,
     TranscriptPartialEvent,
+    TurnMetricsEvent,
 )
 from duplex.core.protocols import (
     ASRStream,
@@ -115,6 +125,16 @@ CLIENT_QUEUE_CAPACITY: Final = 16
 CONTROL_QUEUE_CAPACITY: Final = 16
 #: Safety valve: a model that keeps calling tools forever is cut off.
 MAX_TOOL_ROUNDS: Final = 8
+#: Every stage of the frozen ``StagesMs`` model; a ``turn.metrics`` event can
+#: only be built when the tracer's data has all of them.
+_METRICS_STAGES: Final = (
+    "endpoint",
+    "asr_final",
+    "eot_decision",
+    "llm_ttft",
+    "tts_first_audio",
+    "first_frame_out",
+)
 #: Default config singleton (B008: no call in an argument default).
 _DEFAULT_CONFIG: Final = SessionConfig()
 
@@ -162,6 +182,7 @@ class AgentSession:
         tool_specs: Sequence[ToolSpec] | None = None,
         slow_tools: frozenset[str] | None = None,
         on_recording_changed: Callable[[bool], None] | None = None,
+        engines: Mapping[str, str] | None = None,
     ) -> None:
         self._transport = transport
         self._vad = vad
@@ -174,6 +195,7 @@ class AgentSession:
         self._clock = clock
         self._config = config
         self._tracer: Tracer = tracer if tracer is not None else NullTracer()
+        self._engines: dict[str, str] = dict(engines or {})
         self._tool_specs: list[ToolSpec] = (
             list(tool_specs) if tool_specs is not None else list(TOOL_SPECS)
         )
@@ -218,6 +240,8 @@ class AgentSession:
         self._suppressed_bargeins: list[tuple[int, int]] = []
         self._end_call_requested = False
         self._notice_tasks: set[asyncio.Task[None]] = set()
+        #: Turns whose first TTS frame has already been marked (one per turn).
+        self._tts_marked: set[int] = set()
         #: Session-scoped counters the eval metrics consume.
         self.turns_committed = 0
         self.llm_calls = 0
@@ -334,6 +358,7 @@ class AgentSession:
 
     def _on_first_frame_out(self, turn_id: int) -> None:
         """The playback pacer published the first frame of ``turn_id``."""
+        self._tracer.mark("first_frame_out", turn_id, self._clock.now_ns())
         self._machine.handle("first_audio_out", self._clock.now_ns())
 
     async def _sender_loop(self) -> None:
@@ -468,7 +493,7 @@ class AgentSession:
         self.last_pause_latency_ms = latency_ms
         self.pause_latencies_ms.append(latency_ms)
         self._machine.handle("speech_detected_while_speaking", now)
-        self._tracer.mark("bargein.pause", self._machine.turn_id)
+        self._tracer.mark("bargein.pause", self._machine.turn_id, now)
         deadline_ns = event.t_mono_ns + self._config.bargein_decide_ms * 1_000_000
         self._decide_task = asyncio.create_task(
             self._decide_later(deadline_ns), name="duplex-bargein-decide"
@@ -516,7 +541,7 @@ class AgentSession:
         self._cancel_decide_task()
         turn_id = self._machine.turn_id
         self.bargeins_confirmed += 1
-        self._tracer.mark("bargein.cancel", turn_id)
+        self._tracer.mark("bargein.cancel", turn_id, self._clock.now_ns())
         started = self._clock.now_ns()
         await self._interrupt_active_turn("bargein")
         if self._machine.state == "paused":
@@ -619,12 +644,27 @@ class AgentSession:
             self._suppressed_bargeins.remove((eot.speech_start_ns, eot.speech_end_ns))
         return matched
 
+    def _mark_end_of_turn(self, turn_id: int, eot: EndOfTurnPort) -> None:
+        """Record the endpointing marks of a committed turn (interfaces §1).
+
+        The times are the endpointer's own (capture and decision times), not the
+        moment this session processes them, so the endpoint stage is exact.
+        """
+        self._tracer.mark("speech_start", turn_id, eot.speech_start_ns)
+        self._tracer.mark("speech_end", turn_id, eot.speech_end_ns)
+        self._tracer.mark("eot", turn_id, eot.decided_ns)
+        if eot.detector_start_ns is not None:
+            self._tracer.mark("eot_detector_start", turn_id, eot.detector_start_ns)
+        if eot.detector_end_ns is not None:
+            self._tracer.mark("eot_detector_end", turn_id, eot.detector_end_ns)
+
     async def _commit_user_turn(self, eot: EndOfTurnPort) -> None:
         turn_id = self._machine.next_turn_id
         self._machine.handle("user_turn_committed", eot.decided_ns)
         assert self._machine.turn_id == turn_id
         assert self._asr_stream is not None
         final = await self._asr_stream.finalize()
+        asr_final_ns = self._clock.now_ns()
         self.turns_committed += 1
         self._history.append_user_turn(final.text, turn_id=turn_id)
         self._emit(
@@ -635,6 +675,9 @@ class AgentSession:
                 text=final.text,
             )
         )
+        self._tracer.begin_turn(turn_id, user_text=final.text, engines=self._engines)
+        self._mark_end_of_turn(turn_id, eot)
+        self._tracer.mark("asr_final", turn_id, asr_final_ns)
         kind = classify_user_text(final.text)
         if kind is not None:
             self._emit(
@@ -652,6 +695,7 @@ class AgentSession:
 
     async def _start_opening_turn(self) -> None:
         """Speak the AI disclosure as turn 0 (FR-1.27)."""
+        self._tracer.begin_turn(self._machine.turn_id, engines=self._engines)
         await self._start_turn(self._machine.turn_id, fixed_text=DISCLOSURE_TEXT)
 
     async def _start_turn(
@@ -710,11 +754,15 @@ class AgentSession:
     async def _generate(self, turn_id: int, group: asyncio.TaskGroup) -> None:
         """Stream the LLM, chunk it and hand every chunk to synthesis."""
         rounds = 0
+        first_token_seen = False
         while True:
             used_tool = False
             async for event in self._stream_llm():
                 if self._require_cancel().is_set:
                     return
+                if not first_token_seen and isinstance(event, (TextDelta, ToolCallEvent)):
+                    first_token_seen = True
+                    self._tracer.mark("llm_first_token", turn_id, self._clock.now_ns())
                 if isinstance(event, TextDelta):
                     for chunk in self._chunker.push(event.text):
                         await self._spawn_chunk(turn_id, chunk, group)
@@ -725,6 +773,7 @@ class AgentSession:
                     await self._handle_tool_call(turn_id, event, group)
                     if self._end_call_requested:
                         return
+            self._tracer.mark("llm_done", turn_id, self._clock.now_ns())
             for chunk in self._chunker.flush():
                 await self._spawn_chunk(turn_id, chunk, group)
             if not used_tool or self._require_cancel().is_set:
@@ -752,7 +801,7 @@ class AgentSession:
         task.add_done_callback(lambda _task: self._chunk_slots.release())
 
     async def _synth_chunk(self, turn_id: int, index: int, text: str) -> None:
-        frames = self._tts.synthesize(text, self._config.voice, self._require_cancel())
+        frames = self._tts_frames(turn_id, text)
         result = await self._playback.submit(turn_id, index, text, frames)
         self._emit(
             AgentTextEvent(
@@ -765,6 +814,30 @@ class AgentSession:
             )
         )
 
+    def _tts_frames(self, turn_id: int, text: str) -> AsyncIterator[AudioFrame]:
+        """Synthesize ``text``, marking the turn's first produced TTS frame."""
+        return self._mark_first_tts_frame(
+            turn_id, self._tts.synthesize(text, self._config.voice, self._require_cancel())
+        )
+
+    async def _mark_first_tts_frame(
+        self, turn_id: int, frames: AsyncIterator[AudioFrame]
+    ) -> AsyncIterator[AudioFrame]:
+        """Pass every TTS frame through, marking the first one of the turn."""
+        try:
+            async for frame in frames:
+                if turn_id not in self._tts_marked:
+                    self._tts_marked.add(turn_id)
+                    self._tracer.mark("tts_first_audio", turn_id, self._clock.now_ns())
+                yield frame
+        finally:
+            # Playback may close this wrapper early on cancel; close the engine's
+            # producer too, exactly as it did before the wrapper existed.
+            closer = getattr(frames, "aclose", None)
+            if closer is not None:
+                with contextlib.suppress(RuntimeError):
+                    await closer()
+
     async def _handle_tool_call(
         self, turn_id: int, event: ToolCallEvent, group: asyncio.TaskGroup
     ) -> None:
@@ -772,16 +845,29 @@ class AgentSession:
         args = parse_tool_args(event.args_json)
         call = ToolCall(id=event.id, name=event.name, args_json=event.args_json)
         self._history.record_tool_call(call)
+        masked = mask_args(args)
+        masked_json = json.dumps(masked, sort_keys=True, default=str)
         context = TurnContext(
             previous_agent_text_played=self._history.previous_agent_text_played(),
             last_user_text=self._history.last_user_text(),
         )
+        started_ns = self._clock.now_ns()
         decision = self._policy.check(event.name, args, context)
         if not decision.allowed:
+            error = ToolError(decision.code or "blocked", decision.message or "not allowed")
+            self._tracer.tool_call(
+                turn_id,
+                call_id=event.id,
+                name=event.name,
+                args_masked=masked_json,
+                start_ns=started_ns,
+                end_ns=self._clock.now_ns(),
+                ok=False,
+                error=f"{error.code}: {error.message}",
+            )
             self._emit(
                 GuardrailEvent(session_id=self.session_id, seq=self._next_seq(), kind="blocked")
             )
-            error = ToolError(decision.code or "blocked", decision.message or "not allowed")
             self._history.record_tool_result(event.id, tool_error_content(error))
             return
         if event.name in self._slow_tools or event.name not in self._tool_names:
@@ -793,7 +879,7 @@ class AgentSession:
                 seq=self._next_seq(),
                 turn_id=turn_id,
                 name=event.name,
-                args_masked=mask_args(args),
+                args_masked=masked,
             )
         )
         if event.name in self._local_tools or event.name == "end_call":
@@ -802,6 +888,16 @@ class AgentSession:
             try:
                 result = await self._tools.call(event.name, args)
             except ToolError as error:
+                self._tracer.tool_call(
+                    turn_id,
+                    call_id=event.id,
+                    name=event.name,
+                    args_masked=masked_json,
+                    start_ns=started_ns,
+                    end_ns=self._clock.now_ns(),
+                    ok=False,
+                    error=f"{error.code}: {error.message}",
+                )
                 self._emit(
                     ToolResultEvent(
                         session_id=self.session_id,
@@ -814,6 +910,15 @@ class AgentSession:
                 )
                 self._history.record_tool_result(event.id, tool_error_content(error))
                 return
+        self._tracer.tool_call(
+            turn_id,
+            call_id=event.id,
+            name=event.name,
+            args_masked=masked_json,
+            start_ns=started_ns,
+            end_ns=self._clock.now_ns(),
+            ok=True,
+        )
         self._policy.observe(event.name, args, result)
         self._emit(
             ToolResultEvent(
@@ -839,7 +944,36 @@ class AgentSession:
         self._playback.forget(turn_id)
         if self._machine.state != "listening":
             self._machine.handle("playback_finished", self._clock.now_ns())
-        self._tracer.end_turn(turn_id, interrupted=interrupted)
+        self._tracer.mark("playback_done", turn_id, self._clock.now_ns())
+        metrics = self._tracer.end_turn(turn_id, interrupted=interrupted, agent_text_played=played)
+        if metrics is not None:
+            self._emit_turn_metrics(metrics)
+
+    def _emit_turn_metrics(self, data: TurnMetricsData) -> None:
+        """Send ``turn.metrics`` when the tracer's waterfall has every stage.
+
+        The frozen ``StagesMs`` model requires all six keys; a partial waterfall
+        (interrupted or audio-less turn) is kept by the tracer's trace file but
+        not sent as an event, because the wire shape has no optional stages.
+        """
+        stages = data.stages_ms
+        if data.v2v_server_ms is None or any(name not in stages for name in _METRICS_STAGES):
+            logger.debug(
+                "session %s: turn %d metrics incomplete; no turn.metrics event",
+                self.session_id,
+                data.turn_id,
+            )
+            return
+        self._emit(
+            TurnMetricsEvent(
+                session_id=self.session_id,
+                seq=self._next_seq(),
+                turn_id=data.turn_id,
+                interrupted=data.interrupted,
+                stages_ms=StagesMs(**{name: float(stages[name]) for name in _METRICS_STAGES}),
+                v2v_server_ms=float(data.v2v_server_ms),
+            )
+        )
 
     async def _interrupt_active_turn(self, reason: str) -> None:
         """Tear down the in-flight turn: cancel, wait within budget, commit played."""
@@ -907,3 +1041,7 @@ class AgentSession:
             await self._playback.aclose()
         self._post(self._outbox, None, "dropped_events")
         self._machine.handle("session_closed", self._clock.now_ns())
+        try:
+            self._tracer.close(session_end_reason=self._closing_reason)
+        except Exception:  # pragma: no cover - a tracer bug must not block teardown
+            logger.exception("session %s: tracer close failed", self.session_id)
