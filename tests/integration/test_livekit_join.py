@@ -367,3 +367,36 @@ async def test_clear_playback_stops_the_callers_audio_within_300ms(
     finally:
         await transport.close()
         await caller.close()
+
+
+async def test_caller_disconnect_ends_incoming_audio(require_livekit: None) -> None:
+    """When the caller leaves, ``incoming_audio`` ends promptly (no track event)."""
+    room_name = unique_room("leave")
+    transport = LiveKitTransport(
+        livekit_url(),
+        mint_token(f"agent-{room_name}", room_name),
+        identity=f"agent-{room_name}",
+        clock=MonotonicClock(),
+    )
+    await transport.start()
+    caller = Caller(room_name)
+    frames: list[AudioFrame] = []
+    try:
+        await caller.connect()
+        await caller.publish_tone()
+        send_task = asyncio.create_task(caller.send(tone_pcm(0.6, 48000), 48000))
+        await send_task
+        await asyncio.sleep(0.2)
+
+        started = time.monotonic()
+        collect_task = asyncio.create_task(collect(transport.incoming_audio(), frames, 5.0))
+        await asyncio.sleep(0.2)
+        await caller.close()
+        await collect_task
+        elapsed = time.monotonic() - started
+        assert frames, "no caller audio was delivered before the disconnect"
+        assert elapsed < 4.5, f"incoming_audio lingered {elapsed:.1f} s after the caller left"
+        print(f"livekit: incoming_audio ended {elapsed:.2f} s after the caller left")
+    finally:
+        await transport.close()
+        await caller.close()
