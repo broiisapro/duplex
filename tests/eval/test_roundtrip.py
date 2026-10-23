@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 import numpy as np
 import pytest
@@ -155,8 +156,9 @@ async def test_loopback_fake_roundtrip_end_to_end() -> None:
 def test_roundtrip_command_is_registered() -> None:
     result = CliRunner().invoke(duplex_eval_app, ["roundtrip", "--help"])
     assert result.exit_code == 0, result.output
+    help_text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
     for option in ("--transport", "--engines", "--n"):
-        assert option in result.output
+        assert option in help_text
 
 
 def test_report_line_format() -> None:
