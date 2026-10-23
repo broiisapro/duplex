@@ -140,6 +140,7 @@ class LiveKitTransport:
         self._started = False
         self._closed = False
         self._disconnected = False
+        self._inbound_finished = False
         self._closed_event = asyncio.Event()
 
     # -- read-only view ------------------------------------------------------
@@ -196,6 +197,7 @@ class LiveKitTransport:
         room = rtc.Room(loop)
         room.on("track_subscribed", self._on_track_subscribed)
         room.on("track_unsubscribed", self._on_track_unsubscribed)
+        room.on("participant_disconnected", self._on_participant_disconnected)
         room.on("data_received", self._on_data_received)
         room.on("disconnected", self._on_disconnected)
         self._room = room
@@ -322,9 +324,16 @@ class LiveKitTransport:
         finally:
             self._finish_inbound()
 
+    def _on_participant_disconnected(self, participant: rtc.RemoteParticipant) -> None:
+        """The caller left the room (the SDK does not emit track_unsubscribed for it)."""
+        logger.info("livekit: %s left the room", participant.identity)
+        self._finish_inbound()
+
     def _finish_inbound(self) -> None:
-        if not self._closed:
-            _put_sentinel(self._inbound)
+        if self._closed or self._inbound_finished:
+            return
+        self._inbound_finished = True
+        _put_sentinel(self._inbound)
 
     def incoming_audio(self) -> AsyncIterator[AudioFrame]:
         """Yield the caller's 16 kHz frames until the call ends (single consumer)."""

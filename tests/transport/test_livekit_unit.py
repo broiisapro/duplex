@@ -258,3 +258,26 @@ def test_outbound_frames_are_tagged_for_the_tracer() -> None:
     """A sanity check that the event models used above are the frozen ones."""
     event: ServerEvent = SessionEndEvent(session_id="s1", seq=1, reason="done")
     assert event.model_dump()["v"] == 1
+
+
+@dataclass
+class FakeParticipant:
+    identity: str = "caller-s1"
+
+
+async def test_participant_disconnected_ends_incoming_audio() -> None:
+    """The SDK emits no track_unsubscribed when a participant leaves; we still end."""
+    transport, _source, _clock = transport_with_source()
+    received: list[object] = []
+    task = asyncio.create_task(_drain(transport.incoming_audio(), received))
+    await asyncio.sleep(0)
+
+    transport._on_participant_disconnected(cast(rtc.RemoteParticipant, FakeParticipant()))
+    await asyncio.wait_for(task, timeout=1.0)
+    assert received == []
+
+
+async def test_a_repeated_disconnect_is_harmless() -> None:
+    transport, _source, _clock = transport_with_source()
+    transport._on_participant_disconnected(cast(rtc.RemoteParticipant, FakeParticipant()))
+    transport._on_participant_disconnected(cast(rtc.RemoteParticipant, FakeParticipant()))
