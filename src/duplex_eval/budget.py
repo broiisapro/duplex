@@ -432,11 +432,7 @@ def stages_from_marks(
 def _caller_turns(
     record: Mapping[str, Any], issues: list[str], session_id: str
 ) -> list[_CallerTurn]:
-    frames = [
-        frame
-        for frame in (record.get("frames") or [])
-        if isinstance(frame, Mapping) and isinstance(frame.get("t_ns"), int)
-    ]
+    frames = _record_frames(record)
     turns: list[_CallerTurn] = []
     for utterance in record.get("utterances") or []:
         if not isinstance(utterance, Mapping):
@@ -467,6 +463,38 @@ def _caller_turns(
             )
         turns.append(_CallerTurn(index=index, last_sample_ns=last_sample_ns, v2v_ms=v2v_ms))
     return turns
+
+
+def _record_frames(record: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Frames from either shape a call record can use on disk.
+
+    ``records.save_call`` writes the compact columnar layout
+    (``{"t_ns": [...], "rms_dbfs": [...], ...}``, interfaces.md section 4),
+    while an in-memory draft may carry a list of frame objects.  Both are
+    accepted so the budget works on a saved run and on a hand-built fixture.
+    """
+    payload = record.get("frames")
+    if isinstance(payload, Mapping):
+        columns = [
+            payload.get(name) or [] for name in ("t_ns", "rms_dbfs", "n_samples", "sample_rate")
+        ]
+        length = min((len(column) for column in columns), default=0)
+        return [
+            {
+                "t_ns": int(columns[0][index]),
+                "rms_dbfs": float(columns[1][index]),
+                "n_samples": int(columns[2][index]),
+                "sample_rate": int(columns[3][index]),
+            }
+            for index in range(length)
+        ]
+    if isinstance(payload, list):
+        return [
+            dict(frame)
+            for frame in payload
+            if isinstance(frame, Mapping) and isinstance(frame.get("t_ns"), int)
+        ]
+    return []
 
 
 def _join(

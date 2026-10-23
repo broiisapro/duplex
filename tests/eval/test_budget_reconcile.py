@@ -135,9 +135,8 @@ def test_deliberately_inconsistent_fixture_fails_with_a_clear_message(
     record_path = run / "sessions" / "s-0001" / "call.json"
     record: dict[str, Any] = json.loads(record_path.read_text())
     last = record["utterances"][0]["last_sample_ns"]
-    for frame in record["frames"]:
-        if frame["t_ns"] == last + 1340 * MS:
-            frame["t_ns"] += 900 * MS
+    times = record["frames"]["t_ns"]
+    times[times.index(last + 1340 * MS)] += 900 * MS
     record_path.write_text(json.dumps(record, indent=2, sort_keys=True))
 
     with pytest.raises(BudgetReconcileError, match="does not reconcile within 15%"):

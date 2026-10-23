@@ -5,44 +5,41 @@
   "ended_reason": "caller_hangup",
   "errors": [],
   "events": [],
-  "frames": [
-    {
-      "n_samples": 480,
-      "rms_dbfs": -58.0,
-      "sample_rate": 24000,
-      "t_ns": 1120000000
-    },
-    {
-      "n_samples": 480,
-      "rms_dbfs": -18.0,
-      "sample_rate": 24000,
-      "t_ns": 2660000000
-    },
-    {
-      "n_samples": 480,
-      "rms_dbfs": -17.0,
-      "sample_rate": 24000,
-      "t_ns": 2680000000
-    },
-    {
-      "n_samples": 480,
-      "rms_dbfs": -58.0,
-      "sample_rate": 24000,
-      "t_ns": 4220000000
-    },
-    {
-      "n_samples": 480,
-      "rms_dbfs": -18.0,
-      "sample_rate": 24000,
-      "t_ns": 5620000000
-    },
-    {
-      "n_samples": 480,
-      "rms_dbfs": -17.0,
-      "sample_rate": 24000,
-      "t_ns": 5640000000
-    }
-  ],
+  "format": "duplex.call.v1",
+  "frames": {
+    "n_samples": [
+      480,
+      480,
+      480,
+      480,
+      480,
+      480
+    ],
+    "rms_dbfs": [
+      -58.0,
+      -18.0,
+      -17.0,
+      -58.0,
+      -18.0,
+      -17.0
+    ],
+    "sample_rate": [
+      24000,
+      24000,
+      24000,
+      24000,
+      24000,
+      24000
+    ],
+    "t_ns": [
+      1120000000,
+      2660000000,
+      2680000000,
+      4220000000,
+      5620000000,
+      5640000000
+    ]
+  },
   "scenario_id": "budget-s-0002",
   "session_id": "s-0002",
   "utterances": [
