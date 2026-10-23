@@ -33,6 +33,57 @@
 8. If the caller speaks while the agent speaks, the `TurnStateMachine` goes `SPEAKING` → `PAUSED` (`Playback.pause()`, `Transport.clear_playback()`), then either `INTERRUPTED` (cancel the LLM/TTS tasks, truncate history) or back to `SPEAKING` (resume).
 9. `TurnTrace` records stage timestamps, emits OTel spans, sends `turn.metrics` over the data channel (topic `duplex.events`), and writes `runs/<session>/trace.v1.json`.
 
+## Turn latency stages
+
+Every agent turn emits one `turn.metrics` data-channel event and one trace
+turn. The stages are defined only from server monotonic timestamps on the
+session's clock; a missing mark omits that stage (an interrupted or audio-less
+turn), and no stage can be negative.
+
+| Stage (`stages_ms`) | Definition |
+|---|---|
+| `endpoint` | `eot` − `speech_end` (silence wait + detector) |
+| `eot_decision` | `eot_detector_end` − `eot_detector_start` (inside `endpoint`; 0 when no detector ran) |
+| `asr_final` | `asr_final` − `eot` |
+| `llm_ttft` | `llm_first_token` − `asr_final` |
+| `tts_first_audio` | `tts_first_audio` − `llm_first_token` |
+| `first_frame_out` | `first_frame_out` − `tts_first_audio` |
+| `v2v_server_ms` | `first_frame_out` − `speech_end` = the sum of the six stages above |
+
+Mark names, all in server monotonic nanoseconds: `speech_start`,
+`speech_end`, `eot` (the endpointer's decision time), `eot_detector_start`,
+`eot_detector_end`, `asr_final`, `llm_first_token`, `llm_done`,
+`tts_first_audio`, `first_frame_out`, `bargein.pause`, `bargein.cancel`,
+`playback_done`. The caller's voice-to-voice latency is computed only on the
+caller's clock and is never mixed with these server stages (PRD §5).
+
+## Session state
+
+```mermaid
+stateDiagram-v2
+    [*] --> listening
+    listening --> thinking: user_turn_committed / llm_started
+    thinking --> thinking: tool_started / tool_finished
+    thinking --> speaking: first_audio_out
+    thinking --> listening: playback_finished
+    thinking --> interrupted: bargein_confirmed
+    speaking --> speaking: tool_started / tool_finished
+    speaking --> paused: speech_detected_while_speaking
+    speaking --> listening: playback_finished
+    speaking --> interrupted: bargein_confirmed
+    paused --> paused: tool_finished
+    paused --> speaking: bargein_rejected
+    paused --> listening: playback_finished
+    paused --> interrupted: bargein_confirmed
+    interrupted --> listening: playback_finished
+    interrupted --> thinking: user_turn_committed
+```
+
+The diagram is exactly the transition table in `src/duplex/agent/state.py`
+(`LEGAL_TRANSITIONS`); `session_closed` is legal from every state, is
+idempotent and does not change the reported state (it is omitted from the
+diagram for clarity).
+
 ## Frozen interfaces
 
 Source of truth: `src/duplex/core/protocols.py` (methods and semantics), `src/duplex/core/types.py` (value types), `src/duplex/core/events.py` (data-channel events). Frozen after the foundation wave; changes need an orchestrator-approved contract PR.
@@ -56,6 +107,20 @@ Server → client: `session.ready`, `agent.state`, `transcript.partial`, `transc
 Client → server: `consent.update`, `client.hello`.
 
 HTTP API: `POST /api/session {voice?} → {session_id, room, token, livekit_url}` (429 `{error:"capacity"}` above 8 local sessions); `GET /api/health → {ok, models, sessions}`.
+
+## Cross-agent interfaces
+
+Decision K38 fixes these shapes; both sides implement them exactly, and the
+contract suites and mypy conformance tests fail if they drift.
+
+| Interface | Module | Implementer | Consumers |
+|---|---|---|---|
+| `EndpointerPort` / `EndOfTurnPort`, `Endpointer`, `EndOfTurn` | `duplex.agent.ports`, `duplex.turn.endpointer` | turn workstream | session, telemetry |
+| `ToolPolicyPort`, `ToolPolicy`, `TurnContext`, `PolicyDecision`, `classify_user_text` | `duplex.agent.ports`, `duplex.tools.policy` | tools workstream | session |
+| `Tracer`, `TurnMetricsData`, `NullTracer` | `duplex.agent.ports` | telemetry workstream | session, eval |
+| `EngineSet`, `load_engines`, `build_session` | `duplex.agent.factory` | session workstream | agent server, eval callers |
+| `loopback_pair`, `LoopbackTransport`, `LoopbackCallerEnd` | `duplex.transport.loopback` | transport workstream | eval callers, session tests |
+| `Transport`, `VADEngine`, `TurnDetector`, `StreamingASR`, `ASRStream`, `LLMProvider`, `TTSEngine`, `ToolBackend` | `duplex.core.protocols` | frozen contract | every component |
 
 ## Decisions
 
