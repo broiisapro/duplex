@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from duplex.agent.config import SessionConfig
 from duplex.core.clock import FakeClock
 from duplex.core.config import Settings
 from duplex.core.protocols import Transport
@@ -33,6 +34,9 @@ class FakeEngines:
             "llm": "scripted",
             "tts": "fake",
         }
+    )
+    session_config: SessionConfig = field(
+        default_factory=lambda: SessionConfig(bargein_decide_ms=500, chunk_queue_max=3)
     )
     closed: int = 0
 

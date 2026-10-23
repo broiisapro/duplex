@@ -11,7 +11,7 @@ SCHEMA_BANNER = /* This file is produced by make schemas from schemas/*.json; do
 
 .DEFAULT_GOAL := setup
 
-.PHONY: setup lint test test-mlx web infra-up infra-down ports e2e-fake models-smoke eval-ci eval-full schemas schemas-check
+.PHONY: setup lint test test-mlx web infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full schemas schemas-check
 
 # Install the Python workspace and the web app.
 setup:
@@ -60,6 +60,15 @@ infra-down:
 # Print the resolved host ports for DUPLEX_PORT_BASE.
 ports:
 	@sh infra/ports.sh
+
+# Local development stack: clinic + agent + web. Needs `make infra-up` first.
+# `dev` uses the real MLX engines (takes the GPU lock); `dev-fake` uses the
+# fake engines (real Silero + Smart Turn only) for a fast, model-light loop.
+dev:
+	$(UV) run duplex dev --engines real
+
+dev-fake:
+	$(UV) run duplex dev --engines fake
 
 # Fake-engine end-to-end suite (mirrors the e2e-fake CI job): start the stack,
 # run the suite, always stop the stack again.

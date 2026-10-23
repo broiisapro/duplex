@@ -69,6 +69,10 @@ async def test_the_session_factory_receives_the_documented_arguments(
         assert config.session_id == info.session_id
         assert config.voice == "am_adam"
         assert config.today_iso == "2026-10-20"
+        # The agent factory's config/agent.toml tuning is kept; only the
+        # per-session fields are overridden.
+        assert config.bargein_decide_ms == 500
+        assert config.chunk_queue_max == 3
         assert call["on_recording_changed"] is None
     finally:
         await manager.aclose()
