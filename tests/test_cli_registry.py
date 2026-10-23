@@ -67,7 +67,6 @@ DUPLEX_STUBS: list[tuple[tuple[str, ...], str, str]] = [
 
 DUPLEX_EVAL_STUBS: list[tuple[tuple[str, ...], str, str]] = [
     (("asr-bench", "--dataset", "librispeech-test-clean"), "asr-bench", "04"),
-    (("roundtrip",), "roundtrip", "04"),
     (("compare", "evals/results/a", "evals/results/b"), "compare", "08"),
 ]
 

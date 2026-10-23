@@ -1,0 +1,509 @@
+"""Roundtrip audio check: does the agent's audio arrive intelligible and intact?
+
+This is the check ORCHESTRATOR's "what verified means" asks for: it catches
+sample-rate and format bugs on the agent's outbound path -- chipmunk audio
+(played at the wrong rate), slow audio, clipped or dropped audio.
+
+Two measurements:
+
+* **intelligibility** -- the received agent audio is transcribed with an ASR
+  and compared with the text the agent says it played (``agent.text``), via
+  :func:`duplex.asr.normalize.normalize_en` and ``jiwer``. WER above 10% fails.
+* **duration** -- the received audio's duration is compared with the sum of the
+  server-side chunk durations. For the fake engine the TTS cadence is exactly
+  60 ms per word; for loopback real-engine runs the transport's
+  ``played_samples`` is the exact server-side reference. The tolerance is 2%.
+
+The command prints exactly one summary line::
+
+    ROUNDTRIP: WER <x>% duration_err <y>% PASS|FAIL
+
+and names the offending turn and ratio when it fails.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final, Literal
+
+import jiwer
+import numpy as np
+from numpy.typing import NDArray
+
+from duplex.asr.normalize import normalize_en
+from duplex.core.protocols import StreamingASR
+from duplex.core.types import Done, LLMEvent, TextDelta
+from duplex.schemas.scenario import Scenario
+from duplex_eval.records import CallRecord
+
+if TYPE_CHECKING:
+    from duplex_eval.synth import CallerSynthesizer
+
+__all__ = [
+    "DEFAULT_WER_MAX",
+    "DURATION_TOLERANCE",
+    "FAKE_TTS_MS_PER_WORD",
+    "RoundtripReport",
+    "TurnAudio",
+    "TurnCheck",
+    "agent_turns_from_record",
+    "duration_error",
+    "evaluate",
+    "expected_ms_from_words",
+    "report_line",
+    "run_roundtrip",
+    "word_error_rate",
+]
+
+#: WER gate (PRD roundtrip check).
+DEFAULT_WER_MAX: Final = 0.10
+#: Duration gate (PRD roundtrip check).
+DURATION_TOLERANCE: Final = 0.02
+#: FakeTTS cadence: 60 ms of audio per word.
+FAKE_TTS_MS_PER_WORD: Final = 60.0
+#: Silence threshold for segmenting the agent's audio into turns.
+SILENCE_DBFS: Final = -45.0
+#: A silence gap longer than this separates two agent utterances.
+TURN_GAP_MS: Final = 300.0
+#: Text chunks may arrive slightly outside their audio span.
+CHUNK_GRACE_MS: Final = 200.0
+AGENT_SAMPLE_RATE: Final = 24_000
+
+
+@dataclass(frozen=True, slots=True)
+class TurnAudio:
+    """One agent utterance's received audio plus the text the agent played."""
+
+    pcm: NDArray[np.int16]
+    sample_rate: int
+    text: str
+    turn_id: int | None = None
+
+    @property
+    def duration_ms(self) -> float:
+        return len(self.pcm) * 1000.0 / self.sample_rate
+
+
+@dataclass(frozen=True, slots=True)
+class TurnCheck:
+    """One turn's intelligibility and duration result."""
+
+    turn_id: int | None
+    reference: str
+    hypothesis: str
+    wer: float
+    received_ms: float
+    expected_ms: float | None = None
+    duration_error: float | None = None
+    ok: bool = True
+    reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RoundtripReport:
+    """The whole roundtrip result (all turns across all calls)."""
+
+    turns: list[TurnCheck]
+    wer: float
+    duration_error: float | None
+    passed: bool
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def failures(self) -> list[TurnCheck]:
+        return [turn for turn in self.turns if not turn.ok]
+
+    def line(self) -> str:
+        """The one-line summary the command prints."""
+        duration = "n/a" if self.duration_error is None else f"{self.duration_error * 100:.1f}%"
+        state = "PASS" if self.passed else "FAIL"
+        return f"ROUNDTRIP: WER {self.wer * 100:.1f}% duration_err {duration} {state}"
+
+
+def word_error_rate(reference: str, hypothesis: str) -> float:
+    """Word error rate after :func:`normalize_en`; 0 for two empty strings."""
+    ref = normalize_en(reference).strip()
+    hyp = normalize_en(hypothesis).strip()
+    if not ref and not hyp:
+        return 0.0
+    if not ref:
+        return 1.0
+    try:
+        return float(jiwer.wer(ref, hyp))
+    except ValueError:  # pragma: no cover - jiwer edge case
+        return 1.0
+
+
+def duration_error(expected_ms: float, received_samples: int, sample_rate: int) -> float:
+    """Signed relative duration error: ``(received - expected) / expected``."""
+    if expected_ms <= 0:
+        msg = f"expected duration must be positive (got {expected_ms})"
+        raise ValueError(msg)
+    if sample_rate <= 0:
+        msg = f"sample rate must be positive (got {sample_rate})"
+        raise ValueError(msg)
+    received_ms = received_samples * 1000.0 / sample_rate
+    return (received_ms - expected_ms) / expected_ms
+
+
+def expected_ms_from_words(text: str, *, ms_per_word: float = FAKE_TTS_MS_PER_WORD) -> float:
+    """Server-side duration for the fake TTS: 60 ms per word."""
+    return len(text.split()) * ms_per_word
+
+
+def agent_turns_from_record(
+    record: CallRecord,
+    agent_pcm: NDArray[np.int16],
+    *,
+    sample_rate: int = AGENT_SAMPLE_RATE,
+    silence_dbfs: float = SILENCE_DBFS,
+    gap_ms: float = TURN_GAP_MS,
+) -> list[TurnAudio]:
+    """Segment one call's received audio into agent utterances.
+
+    Frames are concatenated in receipt order (``agent_pcm`` is that
+    concatenation). A turn starts at the first voiced frame and ends at the last
+    one before at least ``gap_ms`` of silence. Each turn's text is the
+    ``agent.text`` chunks received within its span (plus a small grace).
+    """
+    frames = list(record.frames)
+    if not frames:
+        return []
+    gap_ns = int(gap_ms * 1_000_000)
+    grace_ns = int(CHUNK_GRACE_MS * 1_000_000)
+    chunk_times = [
+        (int(entry["t_ns"]), entry["event"])
+        for entry in record.events
+        if isinstance(entry.get("event"), dict) and entry["event"].get("type") == "agent.text"
+    ]
+
+    turns: list[TurnAudio] = []
+    offset = 0
+    start_sample: int | None = None
+    start_ns = 0
+    end_sample = 0
+    end_ns = 0
+    previous_end_ns = 0
+    for frame in frames:
+        length = frame.n_samples
+        if frame.rms_dbfs > silence_dbfs:
+            if start_sample is None:
+                start_sample = offset
+                start_ns = frame.t_ns
+            end_sample = offset + length
+            end_ns = frame.t_ns + round(length * 1_000_000 / frame.sample_rate)
+            previous_end_ns = end_ns
+        elif start_sample is not None and frame.t_ns - previous_end_ns >= gap_ns:
+            turns.append(
+                _turn_audio(
+                    agent_pcm,
+                    start_sample,
+                    end_sample,
+                    sample_rate,
+                    chunk_times,
+                    start_ns,
+                    end_ns,
+                    grace_ns,
+                )
+            )
+            start_sample = None
+        offset += length
+    if start_sample is not None:
+        turns.append(
+            _turn_audio(
+                agent_pcm,
+                start_sample,
+                end_sample,
+                sample_rate,
+                chunk_times,
+                start_ns,
+                end_ns,
+                grace_ns,
+            )
+        )
+    return turns
+
+
+def _turn_audio(
+    pcm: NDArray[np.int16],
+    start: int,
+    end: int,
+    sample_rate: int,
+    chunk_times: Sequence[tuple[int, dict[str, Any]]],
+    start_ns: int,
+    end_ns: int,
+    grace_ns: int,
+) -> TurnAudio:
+    start = max(0, min(start, pcm.size))
+    end = max(start, min(end, pcm.size))
+    texts: list[str] = []
+    turn_id: int | None = None
+    for received_ns, payload in chunk_times:
+        if start_ns - grace_ns <= received_ns <= end_ns + grace_ns:
+            if turn_id is None and isinstance(payload.get("turn_id"), int):
+                turn_id = int(payload["turn_id"])
+            texts.append(str(payload.get("text", "")))
+    return TurnAudio(
+        pcm=np.asarray(pcm[start:end], dtype=np.int16),
+        sample_rate=sample_rate,
+        text=" ".join(text.strip() for text in texts if text.strip()).strip(),
+        turn_id=turn_id,
+    )
+
+
+async def evaluate(
+    turns: Sequence[TurnAudio],
+    *,
+    asr: StreamingASR | None = None,
+    hypotheses: Sequence[str] | None = None,
+    expected_ms: Sequence[float | None] | None = None,
+    expected_total_ms: float | None = None,
+    wer_max: float = DEFAULT_WER_MAX,
+    tolerance: float = DURATION_TOLERANCE,
+    notes: Sequence[str] | None = None,
+) -> RoundtripReport:
+    """Measure every turn and build the report.
+
+    ``hypotheses`` bypasses the ASR (used for fake-engine plumbing checks and
+    synthetic tests); otherwise ``asr`` transcribes each turn's audio.
+    ``expected_ms`` is per turn; ``expected_total_ms`` is the fallback when only
+    the whole call's server duration is known (loopback real engines).
+    """
+    if hypotheses is not None and len(hypotheses) != len(turns):
+        msg = f"need one hypothesis per turn ({len(turns)} turns, {len(hypotheses)} hypotheses)"
+        raise ValueError(msg)
+    if expected_ms is not None and len(expected_ms) != len(turns):
+        msg = f"need one expected duration per turn ({len(turns)} turns, {len(expected_ms)} values)"
+        raise ValueError(msg)
+    from duplex_eval.personas import PersonaHearing
+
+    hearing = PersonaHearing(asr) if asr is not None else None
+    checks: list[TurnCheck] = []
+    references: list[str] = []
+    measured: list[str] = []
+    received_total = 0.0
+    expected_total = 0.0
+    for index, turn in enumerate(turns):
+        if hypotheses is not None:
+            hypothesis = hypotheses[index]
+        elif hearing is not None:
+            hypothesis = await hearing.transcribe(turn.pcm, turn.sample_rate)
+        else:
+            hypothesis = turn.text
+        expected = expected_ms[index] if expected_ms is not None else None
+        error = (
+            duration_error(expected, len(turn.pcm), turn.sample_rate)
+            if expected is not None
+            else None
+        )
+        wer = word_error_rate(turn.text, hypothesis)
+        reasons: list[str] = []
+        if wer > wer_max:
+            reasons.append(f"WER {wer * 100:.1f}%")
+        if error is not None and abs(error) > tolerance:
+            reasons.append(f"duration off by {error * 100:+.1f}%")
+        checks.append(
+            TurnCheck(
+                turn_id=turn.turn_id,
+                reference=turn.text,
+                hypothesis=hypothesis,
+                wer=wer,
+                received_ms=turn.duration_ms,
+                expected_ms=expected,
+                duration_error=error,
+                ok=not reasons,
+                reason="; ".join(reasons) or None,
+            )
+        )
+        references.append(turn.text)
+        measured.append(hypothesis)
+        received_total += turn.duration_ms
+        if expected is not None:
+            expected_total += expected
+    overall_wer = word_error_rate(" ".join(references), " ".join(measured))
+    if expected_total > 0:
+        aggregate_error: float | None = (received_total - expected_total) / expected_total
+    elif expected_total_ms is not None and expected_total_ms > 0:
+        aggregate_error = (received_total - expected_total_ms) / expected_total_ms
+    else:
+        aggregate_error = None
+    passed = overall_wer <= wer_max and (
+        aggregate_error is None or abs(aggregate_error) <= tolerance
+    )
+    all_notes = list(notes or [])
+    if aggregate_error is None:
+        all_notes.append("duration not measured: no server-side reference for this profile")
+    return RoundtripReport(
+        turns=checks,
+        wer=overall_wer,
+        duration_error=aggregate_error,
+        passed=passed,
+        notes=all_notes,
+    )
+
+
+def report_line(report: RoundtripReport) -> str:
+    """Public alias of :meth:`RoundtripReport.line` (for scripts)."""
+    return report.line()
+
+
+# --- running the check ------------------------------------------------------
+
+
+ROUNDTRIP_TEXT: Final = "Hello, what are your hours on Saturday?"
+ROUNDTRIP_REPLY: Final = (
+    "We are open from nine in the morning until one in the afternoon on Saturdays."
+)
+
+
+def roundtrip_scenario() -> Scenario:
+    """The short one-turn scenario the command runs (and repeats)."""
+    return Scenario.model_validate(
+        {
+            "id": "roundtrip_hours",
+            "family": "faq",
+            "caller_voice": "am_adam",
+            "max_turns": 3,
+            "turns": [{"say": ROUNDTRIP_TEXT, "after_agent_silence_ms": 150}],
+        }
+    )
+
+
+async def run_roundtrip(
+    *,
+    transport: Literal["livekit", "loopback"] = "loopback",
+    engines: Literal["real", "fake"] = "fake",
+    n: int = 5,
+    agent_url: str | None = None,
+    clinic_url: str | None = None,
+    out_dir: Path | None = None,
+    synth: CallerSynthesizer | None = None,
+    asr: StreamingASR | None = None,
+) -> RoundtripReport:
+    """Run ``n`` short calls and check the received agent audio.
+
+    Loopback fake runs use the deterministic fake engines and FakeTTS's exact
+    60 ms/word cadence as the server-side duration. Loopback real runs use the
+    transport's ``played_samples`` for the whole-call duration. LiveKit runs
+    segment the recorded agent audio and use the fake cadence (fake engines) or
+    report duration as not measured (real engines, no server stats).
+    """
+    if n < 1:
+        raise ValueError(f"n must be at least 1 (got {n})")
+    if synth is None:
+        synth = _default_synth(engines)
+    scenario = roundtrip_scenario()
+    turns: list[TurnAudio] = []
+    expected: list[float | None] = []
+    notes: list[str] = []
+    total_expected_ms: float | None = None
+    if transport == "loopback":
+        from duplex.core.clock import MonotonicClock
+        from duplex.testing.fakes import ScriptedProvider
+        from duplex_eval.loopback_caller import LoopbackCaller, LoopbackEngines, fake_engines_for
+
+        engine_factory: Callable[[Scenario], LoopbackEngines] | None = None
+        if engines == "fake":
+            scripts: list[list[LLMEvent]] = [
+                [TextDelta(text=ROUNDTRIP_REPLY), Done(usage={}, finish_reason="stop")]
+            ]
+
+            def engine_factory(item: Scenario) -> LoopbackEngines:
+                return fake_engines_for(item, llm=ScriptedProvider(scripts))
+
+        loop_caller = LoopbackCaller(
+            MonotonicClock(), engines_factory=engine_factory, engine_profile=engines
+        )
+        played_total = 0
+        for index in range(n):
+            call = await loop_caller.run_call(
+                scenario, synth, timeout_s=30.0, session_id=f"roundtrip-{index}"
+            )
+            for utterance in call.outcome.agent_utterances:
+                if utterance.pcm.size == 0 or not utterance.text.strip():
+                    continue
+                turns.append(
+                    TurnAudio(
+                        pcm=utterance.pcm,
+                        sample_rate=24000,
+                        text=utterance.text,
+                    )
+                )
+                expected.append(
+                    expected_ms_from_words(utterance.text) if engines == "fake" else None
+                )
+            played_total += call.played_samples
+        if engines == "real":
+            total_expected_ms = played_total * 1000.0 / 24000
+            notes.append("duration reference: loopback transport played_samples")
+        else:
+            notes.append("ASR not consulted in fake-engine mode; WER is a plumbing check")
+    else:
+        from duplex_eval.caller import LiveKitCaller
+        from duplex_eval.runner import DEFAULT_AGENT_URL
+
+        live_caller = LiveKitCaller(agent_url or DEFAULT_AGENT_URL, clinic_base_url=clinic_url)
+        base = Path(out_dir or "evals/results/roundtrip") / "audio"
+        base.mkdir(parents=True, exist_ok=True)
+        for index in range(n):
+            path = base / f"agent_{index}.wav"
+            record = await live_caller.run(
+                scenario,
+                synth,
+                agent_audio_path=path,
+                timeout_s=30.0,
+            )
+            if not path.is_file():
+                notes.append(f"call {index}: no agent audio received")
+                continue
+            import soundfile as sf
+
+            pcm, rate = sf.read(str(path), dtype="int16", always_2d=False)
+            call_turns = agent_turns_from_record(record, np.asarray(pcm), sample_rate=rate)
+            for turn in call_turns:
+                turns.append(turn)
+                expected.append(expected_ms_from_words(turn.text) if engines == "fake" else None)
+        if engines == "real":
+            notes.append("duration not measured over LiveKit real engines (no server stats)")
+        else:
+            notes.append("ASR not consulted in fake-engine mode; WER is a plumbing check")
+
+    if not turns:
+        return RoundtripReport(
+            turns=[],
+            wer=1.0,
+            duration_error=None,
+            passed=False,
+            notes=[*notes, "no agent audio was received"],
+        )
+    if engines == "fake":
+        return await evaluate(
+            turns,
+            hypotheses=[turn.text for turn in turns],
+            expected_ms=expected,
+            expected_total_ms=total_expected_ms,
+            notes=notes,
+        )
+    if asr is None:
+        from duplex.asr.parakeet import ParakeetASR
+
+        asr = ParakeetASR()
+    return await evaluate(
+        turns,
+        asr=asr,
+        expected_ms=expected,
+        expected_total_ms=total_expected_ms,
+        notes=notes,
+    )
+
+
+def _default_synth(engines: str) -> CallerSynthesizer:
+    from duplex_eval.synth import CallerSynth, FakeCallerSynth
+
+    if engines == "real":
+        from duplex.tts.kokoro_mlx import KokoroTTS
+
+        return CallerSynth(KokoroTTS(), Path(".cache/duplex-eval/synth"))
+    return FakeCallerSynth()
