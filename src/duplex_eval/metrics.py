@@ -618,12 +618,35 @@ def _measure_false_pauses(record: CallRecord, metrics: CallMetrics) -> None:
 
 
 def _measure_wer(record: CallRecord, metrics: CallMetrics) -> None:
-    references = [
-        utterance for utterance in record.utterances if utterance.kind in {"turn", "interruption"}
-    ]
-    finals = [payload for _t_ns, payload in _events(record, "transcript.final")]
-    for utterance, final in zip(references, finals, strict=False):
-        reference = normalize_en(utterance.text)
+    """Pair each final with the latest caller turn that started before it.
+
+    An interruption that never commits a turn has no final; pairing by order
+    alone would then score every later final against the wrong reference.  The
+    event receipt time is on the caller clock, like the utterance boundaries,
+    so this stays on one clock.
+    """
+    candidates = sorted(
+        (
+            utterance
+            for utterance in record.utterances
+            if utterance.kind in {"turn", "interruption"}
+        ),
+        key=lambda utterance: (utterance.first_sample_ns, utterance.index),
+    )
+    used: set[int] = set()
+    for receipt_ns, final in _events(record, "transcript.final"):
+        match: InjectedUtterance | None = None
+        for utterance in candidates:
+            if utterance.index in used:
+                continue
+            if utterance.first_sample_ns <= receipt_ns + round(250 * _MS):
+                match = utterance
+            else:
+                break
+        if match is None:
+            continue
+        used.add(match.index)
+        reference = normalize_en(match.text)
         hypothesis = normalize_en(str(final.get("text", "")))
         if not reference:
             continue
