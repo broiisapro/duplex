@@ -80,6 +80,7 @@ class TurnAudio:
     sample_rate: int
     text: str
     turn_id: int | None = None
+    start_ns: int = 0
 
     @property
     def duration_ms(self) -> float:
@@ -250,6 +251,7 @@ def _turn_audio(
         sample_rate=sample_rate,
         text=" ".join(text.strip() for text in texts if text.strip()).strip(),
         turn_id=turn_id,
+        start_ns=start_ns,
     )
 
 
@@ -352,7 +354,7 @@ def report_line(report: RoundtripReport) -> str:
 # --- running the check ------------------------------------------------------
 
 
-ROUNDTRIP_TEXT: Final = "Hello, what are your hours on Saturday?"
+ROUNDTRIP_TEXT: Final = "What are your opening hours?"
 ROUNDTRIP_REPLY: Final = (
     "We are open from nine in the morning until one in the afternoon on Saturdays."
 )
@@ -393,7 +395,7 @@ async def run_roundtrip(
     if n < 1:
         raise ValueError(f"n must be at least 1 (got {n})")
     if synth is None:
-        synth = _default_synth(engines)
+        synth = _default_synth(engines, transport)
     scenario = roundtrip_scenario()
     turns: list[TurnAudio] = []
     expected: list[float | None] = []
@@ -429,6 +431,7 @@ async def run_roundtrip(
                         pcm=utterance.pcm,
                         sample_rate=24000,
                         text=utterance.text,
+                        start_ns=utterance.start_ns,
                     )
                 )
                 expected.append(
@@ -462,9 +465,26 @@ async def run_roundtrip(
 
             pcm, rate = sf.read(str(path), dtype="int16", always_2d=False)
             call_turns = agent_turns_from_record(record, np.asarray(pcm), sample_rate=rate)
+            caller_speech_ns = min(
+                (utterance.first_sample_ns for utterance in record.utterances),
+                default=None,
+            )
             for turn in call_turns:
                 turns.append(turn)
-                expected.append(expected_ms_from_words(turn.text) if engines == "fake" else None)
+                opening = caller_speech_ns is not None and turn.start_ns < caller_speech_ns
+                if opening:
+                    # The disclosure starts as soon as the server session
+                    # exists; the caller may miss its first milliseconds while
+                    # joining. Its WER is still checked, its duration is not.
+                    notes.append(
+                        "opening turn skipped for duration: it can start before the "
+                        "caller's subscription completes"
+                    )
+                    expected.append(None)
+                else:
+                    expected.append(
+                        expected_ms_from_words(turn.text) if engines == "fake" else None
+                    )
         if engines == "real":
             notes.append("duration not measured over LiveKit real engines (no server stats)")
         else:
@@ -499,11 +519,16 @@ async def run_roundtrip(
     )
 
 
-def _default_synth(engines: str) -> CallerSynthesizer:
+def _default_synth(engines: str, transport: str) -> CallerSynthesizer:
     from duplex_eval.synth import CallerSynth, FakeCallerSynth
 
     if engines == "real":
         from duplex.tts.kokoro_mlx import KokoroTTS
 
         return CallerSynth(KokoroTTS(), Path(".cache/duplex-eval/synth"))
+    if transport == "livekit":
+        from duplex_eval.cli.synth_cache import DEFAULT_EXPORT
+
+        if (DEFAULT_EXPORT / "manifest.json").is_file():
+            return CallerSynth(None, Path(".cache/duplex-eval/synth"), export_dir=DEFAULT_EXPORT)
     return FakeCallerSynth()
