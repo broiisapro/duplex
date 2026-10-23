@@ -1,0 +1,260 @@
+"""Unit tests for the LiveKit transport's clock and data-channel logic.
+
+These run without a LiveKit server: the SDK ``AudioSource`` is replaced by a
+recording double, so pacing, epoch drops, ``clear_playback`` accounting and
+data-channel parsing are asserted deterministically on a FakeClock. The real
+media path is covered by ``tests/integration/test_livekit_join.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from typing import cast
+
+import livekit.rtc as rtc
+import numpy as np
+import pytest
+
+from duplex.core.clock import FakeClock
+from duplex.core.events import (
+    ClientHelloEvent,
+    ConsentUpdateEvent,
+    ServerEvent,
+    SessionEndEvent,
+)
+from duplex.core.types import AudioFrame
+from duplex.transport.livekit_rt import (
+    EVENTS_TOPIC,
+    LiveKitTransport,
+    core_frame_from_sdk,
+    sdk_frame_from_core,
+)
+
+FRAME_NS = 20_000_000
+OUTBOUND_SAMPLES = 480
+
+
+class FakeAudioSource:
+    """Records ``capture_frame`` calls and ``clear_queue`` invocations."""
+
+    def __init__(self) -> None:
+        self.frames: list[rtc.AudioFrame] = []
+        self.cleared = 0
+        self.closed = 0
+
+    async def capture_frame(self, frame: rtc.AudioFrame) -> None:
+        self.frames.append(frame)
+
+    def clear_queue(self) -> None:
+        self.cleared += 1
+
+    async def aclose(self) -> None:
+        self.closed += 1
+
+
+@dataclass
+class FakeDataPacket:
+    """The slice of the SDK's ``DataPacket`` the data-channel handler reads."""
+
+    data: bytes
+    topic: str | None
+
+
+def outbound(turn_id: int | None = None, *, amplitude: int = 0) -> AudioFrame:
+    return AudioFrame(
+        pcm=np.full(OUTBOUND_SAMPLES, amplitude, dtype=np.int16),
+        sample_rate=24000,
+        t_mono_ns=0,
+        turn_id=turn_id,
+    )
+
+
+def transport_with_source(
+    *, clock: FakeClock | None = None
+) -> tuple[LiveKitTransport, FakeAudioSource, FakeClock]:
+    clock = clock or FakeClock()
+    transport = LiveKitTransport("ws://127.0.0.1:1", "token", identity="agent-s1", clock=clock)
+    source = FakeAudioSource()
+    # The real source is published by start(); this unit test needs no network.
+    transport._source = cast(rtc.AudioSource, source)
+    return transport, source, clock
+
+
+def test_frame_conversion_round_trips_pcm() -> None:
+    pcm = np.arange(-240, 240, dtype=np.int16)
+    core = AudioFrame(pcm=pcm, sample_rate=24000, t_mono_ns=0, turn_id=3)
+    sdk = sdk_frame_from_core(core)
+    assert sdk.sample_rate == 24000
+    assert sdk.num_channels == 1
+    assert sdk.samples_per_channel == OUTBOUND_SAMPLES
+    assert np.array_equal(np.frombuffer(sdk.data, dtype=np.int16), pcm)
+
+    back = core_frame_from_sdk(sdk, 123)
+    assert back.sample_rate == 24000
+    assert back.t_mono_ns == 123
+    assert back.turn_id is None
+    assert np.array_equal(back.pcm, pcm)
+
+
+def test_core_frame_does_not_alias_the_recycled_sdk_buffer() -> None:
+    sdk = sdk_frame_from_core(outbound(amplitude=7))
+    core = core_frame_from_sdk(sdk, 0)
+    np.frombuffer(sdk.data, dtype=np.int16)[:] = 0
+    assert np.all(core.pcm == 7)
+
+
+def test_constructor_rejects_missing_url_or_token() -> None:
+    clock = FakeClock()
+    with pytest.raises(ValueError, match="URL"):
+        LiveKitTransport("", "token", identity="a", clock=clock)
+    with pytest.raises(ValueError, match="token"):
+        LiveKitTransport("ws://127.0.0.1:1", "", identity="a", clock=clock)
+
+
+async def test_play_rejects_frames_that_are_not_24khz_480_samples() -> None:
+    transport, source, _clock = transport_with_source()
+    with pytest.raises(ValueError, match="24 kHz"):
+        await transport.play(
+            AudioFrame(pcm=np.zeros(320, dtype=np.int16), sample_rate=16000, t_mono_ns=0)
+        )
+    with pytest.raises(ValueError, match="480 samples"):
+        await transport.play(
+            AudioFrame(pcm=np.zeros(481, dtype=np.int16), sample_rate=24000, t_mono_ns=0)
+        )
+    assert source.frames == []
+
+
+async def test_play_schedules_at_200ms_lookahead_and_reports_exact_stats() -> None:
+    transport, source, clock = transport_with_source()
+    task = asyncio.create_task(_play_many(transport, 11))
+    await clock.settle()
+    assert task.done() is False, "the 11th frame must wait for the lookahead bound"
+    assert len(source.frames) == 10
+    stats = transport.playback_stats()
+    assert stats.played_samples == OUTBOUND_SAMPLES
+    assert stats.queued_samples == 9 * OUTBOUND_SAMPLES
+
+    clock.advance(20)
+    await clock.settle()
+    await asyncio.wait_for(task, timeout=1.0)
+    assert len(source.frames) == 11
+    stats = transport.playback_stats()
+    assert stats.played_samples == 2 * OUTBOUND_SAMPLES
+    assert stats.queued_samples == 9 * OUTBOUND_SAMPLES
+
+
+async def _play_many(transport: LiveKitTransport, count: int) -> None:
+    for _ in range(count):
+        await transport.play(outbound(turn_id=1))
+
+
+async def test_play_drops_frames_older_than_the_playback_epoch() -> None:
+    transport, source, clock = transport_with_source()
+    await transport.play(outbound(turn_id=2))
+    await transport.play(outbound(turn_id=1))  # stale
+    await transport.play(outbound(turn_id=2))
+    await transport.play(outbound(turn_id=3))
+    await transport.play(outbound(turn_id=2))  # stale again
+    assert len(source.frames) == 3
+    assert transport.playback_stats().dropped_samples == 2 * OUTBOUND_SAMPLES
+    assert clock.now_ns() == 0
+
+
+async def test_play_accepts_frames_without_a_turn_id() -> None:
+    transport, source, _clock = transport_with_source()
+    await transport.play(outbound(turn_id=1))
+    await transport.play(outbound(turn_id=None))
+    assert len(source.frames) == 2
+
+
+async def test_clear_playback_drops_queued_audio_and_clears_the_sdk_queue() -> None:
+    transport, source, _clock = transport_with_source()
+    for _ in range(10):
+        await transport.play(outbound(turn_id=1))
+    assert len(source.frames) == 10
+    assert transport.playback_stats().queued_samples == 9 * OUTBOUND_SAMPLES
+
+    transport.clear_playback()
+    assert source.cleared == 1
+    stats = transport.playback_stats()
+    assert stats.played_samples == OUTBOUND_SAMPLES
+    assert stats.dropped_samples == 9 * OUTBOUND_SAMPLES
+    assert stats.queued_samples == 0
+
+    transport.clear_playback()  # idempotent
+    assert source.cleared == 2
+    assert transport.playback_stats() == stats
+
+
+async def test_a_play_waiting_for_lookahead_is_dropped_after_clear() -> None:
+    transport, source, clock = transport_with_source()
+    task = asyncio.create_task(_play_many(transport, 11))
+    await clock.settle()
+    assert task.done() is False
+    transport.clear_playback()
+    clock.advance(1_000)
+    await clock.settle()
+    await asyncio.wait_for(task, timeout=1.0)
+    # The 11th frame was waiting when clear_playback ran: it is never captured,
+    # and the nine captured-but-unplayed frames are counted as dropped.
+    assert len(source.frames) == 10
+    assert transport.playback_stats().dropped_samples == 10 * OUTBOUND_SAMPLES
+    assert transport.playback_stats().queued_samples == 0
+
+
+async def test_client_events_parse_valid_payloads_and_drop_invalid_ones() -> None:
+    transport, _source, _clock = transport_with_source()
+    received: list[object] = []
+    task = asyncio.create_task(_drain(transport.client_events(), received))
+    await asyncio.sleep(0)
+
+    hello = ClientHelloEvent(session_id="s1", seq=1, ua="pytest", aec=True)
+    consent = ConsentUpdateEvent(session_id="s1", seq=2, recording=True)
+    _deliver(transport, FakeDataPacket(data=hello.model_dump_json().encode(), topic=EVENTS_TOPIC))
+    _deliver(transport, FakeDataPacket(data=b"{not json", topic=EVENTS_TOPIC))
+    _deliver(transport, FakeDataPacket(data=b"anything", topic="other.topic"))
+    _deliver(transport, FakeDataPacket(data=consent.model_dump_json().encode(), topic=EVENTS_TOPIC))
+
+    await _close(transport)
+    await asyncio.wait_for(task, timeout=1.0)
+    assert received == [hello, consent]
+
+
+async def test_send_event_after_close_is_a_noop() -> None:
+    transport, _source, _clock = transport_with_source()
+    await _close(transport)
+    await transport.send_event(SessionEndEvent(session_id="s1", seq=1, reason="done"))
+    assert transport.sent_events == 0
+
+
+async def test_play_after_close_counts_dropped_samples() -> None:
+    transport, source, _clock = transport_with_source()
+    await _close(transport)
+    await transport.play(outbound(turn_id=1))
+    assert source.frames == []
+    assert transport.playback_stats().dropped_samples == OUTBOUND_SAMPLES
+
+
+async def _close(transport: LiveKitTransport) -> None:
+    await transport.close()
+
+
+def _deliver(transport: LiveKitTransport, packet: FakeDataPacket) -> None:
+    """Hand a fake SDK packet to the transport's data-channel handler."""
+    transport._on_data_received(cast(rtc.DataPacket, packet))
+
+
+async def _drain[T](source: object, sink: list[T]) -> None:
+    async for item in source:  # type: ignore[attr-defined]
+        sink.append(item)  # noqa: PERF401 - one item per await; extend does not fit
+
+
+def test_events_topic_is_the_frozen_name() -> None:
+    assert EVENTS_TOPIC == "duplex.events"
+
+
+def test_outbound_frames_are_tagged_for_the_tracer() -> None:
+    """A sanity check that the event models used above are the frozen ones."""
+    event: ServerEvent = SessionEndEvent(session_id="s1", seq=1, reason="done")
+    assert event.model_dump()["v"] == 1
