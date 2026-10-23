@@ -1,3 +1,835 @@
-"""Run orchestration: sessions, transports, seeds and result collection."""
+"""Run orchestration: suites, concurrency levels, clinic resets and results.
+
+``duplex-eval run`` executes a named suite through simulated callers and writes
+one run directory via agent j's ``write_run``: ``summary.json``,
+``report.md`` and one compact JSON record per call.
+
+Transports:
+
+* ``livekit`` talks to a running agent server (``POST /api/session``); the
+  server's ``GET /api/health`` is probed before the run so a missing server
+  fails with a readable message instead of a pile of failed calls.
+* ``loopback`` builds the agent sessions in-process (see
+  :mod:`duplex_eval.loopback_caller`), so no server or network is needed.
+
+Concurrency: ``--sessions 1,4,8`` runs the whole suite once per level, with
+``level`` concurrent callers per scenario. Every record carries the level it
+ran at, and the summary's per-scenario ``SessionStats.n`` records it so
+``duplex-eval check`` can evaluate the per-level gates. A supplementary
+``concurrency.json`` reports the per-level latency percentiles and the frame
+accounting (see :func:`compute_level_stats` for what is measured and what is
+explicitly "not reported").
+
+Calibration: the clinic is reset before every scenario with the suite's pinned
+calendar (``clinic_seed``/``clinic_today``) through ``POST /admin/reset``; a
+missing clinic is reported as a run warning and the calls still run.
+"""
 
 from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import os
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Final, Literal
+
+import httpx
+
+from duplex.core.clock import Clock, MonotonicClock
+from duplex.core.config import Settings
+from duplex.schemas.scenario import Scenario, load_scenario_file
+from duplex_eval.caller import LiveKitCaller, fetch_clinic_state
+from duplex_eval.driver import Hearer, TurnSource
+from duplex_eval.loopback_caller import (
+    LoopbackCaller,
+    LoopbackEngines,
+    fake_engines_for,
+)
+from duplex_eval.metrics import measure_call
+from duplex_eval.records import CallRecord, RunMeta
+from duplex_eval.report import compute_summary, write_run
+from duplex_eval.synth import CallerSynth, CallerSynthesizer, FakeCallerSynth
+
+__all__ = [
+    "DEFAULT_AGENT_URL",
+    "DEFAULT_CLINIC_TODAY",
+    "DEFAULT_CLINIC_URL",
+    "LevelStats",
+    "RunError",
+    "RunOptions",
+    "RunResult",
+    "SuitePlan",
+    "build_synth",
+    "compute_level_stats",
+    "load_suite_plan",
+    "parse_levels",
+    "run_suite",
+]
+
+REPO_ROOT: Final = Path(__file__).resolve().parents[2]
+DEFAULT_SUITES_DIR: Final = REPO_ROOT / "evals" / "suites"
+DEFAULT_SCENARIOS_DIR: Final = REPO_ROOT / "evals" / "scenarios"
+DEFAULT_EXPORT_DIR: Final = REPO_ROOT / "evals" / "fixtures" / "audio" / "ci"
+DEFAULT_CACHE_DIR: Final = REPO_ROOT / ".cache" / "duplex-eval" / "synth"
+#: The clinic calendar pinned by the eval suites (a Monday).
+DEFAULT_CLINIC_TODAY: Final = "2026-11-02"
+DEFAULT_SEED: Final = 1234
+#: Caller frame duration, for the received-gap drop estimate.
+FRAME_NS: Final = 20_000_000
+#: Gaps longer than this are turn boundaries, not dropped frames.
+MAX_INTRA_TURN_GAP_NS: Final = 400_000_000
+
+type EngineProfile = Literal["fake", "real"]
+type TransportName = Literal["livekit", "loopback"]
+
+
+def _default_url(port: int) -> str:
+    return f"http://127.0.0.1:{port}"
+
+
+_settings = Settings.from_env()
+DEFAULT_AGENT_URL: Final = _default_url(_settings.ports.agent)
+DEFAULT_CLINIC_URL: Final = _default_url(_settings.ports.clinic)
+
+
+class RunError(RuntimeError):
+    """A run could not start or a suite could not be loaded."""
+
+
+@dataclass(frozen=True, slots=True)
+class SuitePlan:
+    """A suite resolved to concrete scenario definitions and clinic settings."""
+
+    name: str
+    scenarios: tuple[Scenario, ...]
+    seed: int = DEFAULT_SEED
+    clinic_seed: int = DEFAULT_SEED
+    clinic_today: str = DEFAULT_CLINIC_TODAY
+    description: str = ""
+
+    def by_id(self) -> dict[str, Scenario]:
+        return {scenario.id: scenario for scenario in self.scenarios}
+
+
+@dataclass(frozen=True, slots=True)
+class RunOptions:
+    """Everything one ``duplex-eval run`` invocation controls."""
+
+    suite: str
+    engines: EngineProfile = "fake"
+    llm: str = "mlx"
+    transport: TransportName = "livekit"
+    sessions: tuple[int, ...] = (1,)
+    seed: int = DEFAULT_SEED
+    out: Path = Path("evals/results/latest")
+    repeat: int = 1
+    caller_hears: Literal["audio", "text"] = "audio"
+    agent_url: str | None = None
+    clinic_url: str | None = None
+    timeout_s: float = 120.0
+    suites_dir: Path | None = None
+    scenarios_dir: Path | None = None
+    reset_clinic: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class LevelStats:
+    """Per-concurrency-level report (latency and frame accounting)."""
+
+    level: int
+    calls: int
+    v2v_p50_ms: float | None = None
+    v2v_p95_ms: float | None = None
+    dropped_frame_rate: float | None = None
+    late_frame_rate: float | None = None
+    host_wait_p95_ms: float | None = None
+    peak_rss_mb: float | None = None
+    notes: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "level": self.level,
+            "calls": self.calls,
+            "v2v_p50_ms": self.v2v_p50_ms,
+            "v2v_p95_ms": self.v2v_p95_ms,
+            "dropped_frame_rate": self.dropped_frame_rate,
+            "late_frame_rate": self.late_frame_rate,
+            "host_wait_p95_ms": self.host_wait_p95_ms,
+            "peak_rss_mb": self.peak_rss_mb,
+            "notes": self.notes,
+        }
+
+
+@dataclass
+class RunResult:
+    """The outcome of one ``run_suite`` call."""
+
+    options: RunOptions
+    plan: SuitePlan
+    records: list[CallRecord]
+    summary: Any
+    paths: Any
+    levels: dict[int, LevelStats]
+    warnings: list[str] = field(default_factory=list)
+    output_dir: Path = Path("evals/results/latest")
+
+    @property
+    def passed(self) -> int:
+        return sum(1 for result in self.summary.per_scenario if result.success)
+
+    @property
+    def total(self) -> int:
+        return len(self.summary.per_scenario)
+
+    @property
+    def exit_code(self) -> int:
+        return 0 if self.passed == self.total else 1
+
+    def lines(self) -> list[str]:
+        """The human-readable run summary, including every failure."""
+        state = "PASS" if self.passed == self.total else "FAIL"
+        lines = [f"SUITE {self.plan.name}: {self.passed}/{self.total} {state}"]
+        for result in self.summary.per_scenario:
+            if not result.success:
+                reason = result.failure_reason or "failed"
+                lines.append(f"  FAIL {result.scenario_id}: {reason}")
+        lines.extend(f"  warning: {warning}" for warning in self.warnings)
+        lines.append(f"  results: {self.output_dir}")
+        return lines
+
+
+# --- suite loading ----------------------------------------------------------
+
+
+def _fallback_suite(suite_file: Path, *, scenarios_dir: Path) -> SuitePlan:
+    """Read a suite YAML without the scenario catalogue (temporary until it lands)."""
+    import yaml
+
+    try:
+        data = yaml.safe_load(suite_file.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise RunError(f"cannot read suite {suite_file}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RunError(f"suite {suite_file} must be a mapping")
+    ids = data.get("scenarios")
+    if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+        raise RunError(f"suite {suite_file}: scenarios must be a list of scenario ids")
+    scenarios: list[Scenario] = []
+    for identifier in ids:
+        path = scenarios_dir / f"{identifier}.yaml"
+        if not path.is_file():
+            raise RunError(f"scenario {identifier!r} not found at {path}")
+        scenarios.append(load_scenario_file(str(path)))
+    clinic_today = str(data.get("clinic_today", DEFAULT_CLINIC_TODAY))
+    return SuitePlan(
+        name=str(data.get("name") or suite_file.stem),
+        scenarios=tuple(scenarios),
+        seed=int(data.get("seed", DEFAULT_SEED)),
+        clinic_seed=int(data.get("clinic_seed", DEFAULT_SEED)),
+        clinic_today=clinic_today,
+        description=str(data.get("description", "")),
+    )
+
+
+def load_suite_plan(
+    name: str,
+    *,
+    suites_dir: Path | None = None,
+    scenarios_dir: Path | None = None,
+) -> SuitePlan:
+    """Load a suite by name (or YAML path) and resolve its scenarios.
+
+    Uses agent j's loader when it is on main (``duplex_eval.scenarios``);
+    otherwise a minimal reader understands the same suite file shape. A
+    ``name`` that is an existing YAML path is accepted (tests and ad-hoc
+    suites), and its scenarios resolve from ``scenarios_dir``.
+    """
+    suites = Path(suites_dir) if suites_dir is not None else DEFAULT_SUITES_DIR
+    scenario_root = Path(scenarios_dir) if scenarios_dir is not None else DEFAULT_SCENARIOS_DIR
+    candidate = Path(name)
+    suite_file = candidate if candidate.is_file() else suites / f"{name}.yaml"
+    if not suite_file.is_file():
+        raise RunError(f"no suite named {name!r} in {suites}")
+
+    try:
+        from duplex_eval import scenarios as catalog
+
+        loader = getattr(catalog, "load_suite", None)
+        all_loader = getattr(catalog, "load_scenarios", None)
+        if callable(loader) and callable(all_loader):
+            suite = loader(name, directory=suites)
+            ids = list(suite.scenarios)
+            catalogue = all_loader([scenario_root] if scenarios_dir is not None else None)
+            by_id = {scenario.id: scenario for scenario in catalogue}
+            missing = [identifier for identifier in ids if identifier not in by_id]
+            if missing:
+                raise RunError(f"suite {suite.name!r} names unknown scenarios: {missing}")
+            return SuitePlan(
+                name=suite.name,
+                scenarios=tuple(by_id[identifier] for identifier in ids),
+                seed=int(getattr(suite, "seed", DEFAULT_SEED)),
+                clinic_seed=int(getattr(suite, "clinic_seed", DEFAULT_SEED)),
+                clinic_today=str(getattr(suite, "clinic_today", DEFAULT_CLINIC_TODAY)),
+                description=str(getattr(suite, "description", "")),
+            )
+    except ImportError:
+        pass
+    except (OSError, ValueError) as exc:
+        raise RunError(str(exc)) from exc
+    return _fallback_suite(suite_file, scenarios_dir=scenario_root)
+
+
+def parse_levels(raw: str) -> tuple[int, ...]:
+    """Parse ``--sessions`` (``1``, ``1,4,8``) into sorted unique positive levels."""
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    if not parts:
+        raise RunError("--sessions needs at least one positive integer")
+    levels: list[int] = []
+    for part in parts:
+        try:
+            value = int(part)
+        except ValueError as exc:
+            raise RunError(f"--sessions values must be integers (got {part!r})") from exc
+        if value < 1:
+            raise RunError(f"--sessions values must be positive (got {value})")
+        levels.append(value)
+    return tuple(sorted(set(levels)))
+
+
+def validate_options(options: RunOptions) -> None:
+    """Reject impossible combinations before a single call is made."""
+    if not options.suite.strip():
+        raise RunError("--suite must not be empty")
+    if options.engines not in ("fake", "real"):
+        raise RunError(f"--engines must be fake or real (got {options.engines!r})")
+    if options.transport not in ("livekit", "loopback"):
+        raise RunError(f"--transport must be livekit or loopback (got {options.transport!r})")
+    if options.llm not in ("mlx", "recorded", "scripted", "openai_compat"):
+        raise RunError(
+            f"--llm must be mlx, recorded, scripted or openai_compat (got {options.llm!r})"
+        )
+    if options.caller_hears not in ("audio", "text"):
+        raise RunError(f"--caller-hears must be audio or text (got {options.caller_hears!r})")
+    if options.repeat < 1:
+        raise RunError(f"--repeat must be at least 1 (got {options.repeat})")
+    if not options.sessions or any(level < 1 for level in options.sessions):
+        raise RunError("--sessions values must be positive integers")
+
+
+# --- synthesis --------------------------------------------------------------
+
+
+def build_synth(options: RunOptions) -> CallerSynthesizer:
+    """Choose caller audio for the run's engine profile.
+
+    Fake-engine LiveKit runs need real speech for the server's Silero VAD, so
+    the committed FLAC export is preferred. Loopback fake runs use the fast
+    deterministic fake (their VAD is the energy fake). Real engines always use
+    Kokoro directly.
+    """
+    if options.engines == "real":
+        from duplex.tts.kokoro_mlx import KokoroTTS
+
+        return CallerSynth(KokoroTTS(), DEFAULT_CACHE_DIR)
+    if options.transport == "livekit" and (DEFAULT_EXPORT_DIR / "manifest.json").is_file():
+        return CallerSynth(None, DEFAULT_CACHE_DIR, export_dir=DEFAULT_EXPORT_DIR)
+    return FakeCallerSynth()
+
+
+# --- clinic -----------------------------------------------------------------
+
+
+async def _reset_clinic(
+    client: httpx.AsyncClient, clinic_url: str, *, seed: int, today: str
+) -> str | None:
+    """Reset the clinic calendar; returns an error string when unavailable."""
+    try:
+        response = await client.post(
+            f"{clinic_url}/admin/reset", json={"seed": seed, "today": today}
+        )
+    except httpx.HTTPError as exc:
+        return f"clinic reset failed: {exc}"
+    if response.status_code != 200:
+        return f"clinic reset returned HTTP {response.status_code} (is CLINIC_ADMIN=1?)"
+    return None
+
+
+async def _read_clinic(
+    client: httpx.AsyncClient, clinic_url: str
+) -> tuple[dict[str, Any], str | None]:
+    return await fetch_clinic_state(clinic_url, client=client)
+
+
+# --- engine metadata --------------------------------------------------------
+
+
+def _engine_names(options: RunOptions) -> dict[str, str]:
+    asr = "fake" if options.engines == "fake" else os.environ.get("DUPLEX_ASR", "parakeet")
+    return {
+        "asr": asr,
+        "llm": options.llm,
+        "tts": "fake" if options.engines == "fake" else "kokoro",
+        "transport": options.transport,
+        "vad": "energy"
+        if options.engines == "fake" and options.transport == "loopback"
+        else "silero",
+        "eot": "scripted" if options.engines == "fake" else "smart-turn",
+    }
+
+
+async def _health(client: httpx.AsyncClient, agent_url: str) -> dict[str, Any] | None:
+    try:
+        response = await client.get(f"{agent_url}/api/health")
+    except httpx.HTTPError:
+        return None
+    if response.status_code != 200:
+        return None
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _git_sha() -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    return proc.stdout.strip() or "unknown"
+
+
+def _load_avg() -> list[float]:
+    try:
+        one, five, fifteen = os.getloadavg()
+    except OSError:
+        return []
+    return [one, five, fifteen]
+
+
+# --- per-level stats --------------------------------------------------------
+
+
+def _dropped_frame_rate(record: CallRecord) -> float | None:
+    """Estimate dropped outbound frames from gaps between voiced received frames.
+
+    A missing frame shows up as a >20 ms gap between two voiced frames inside
+    the same agent turn (gaps up to 400 ms are still intra-turn). This is a
+    caller-side lower bound: it sees audio that never arrived, not audio the
+    server sent late. Server-side playback stats are not exposed by the agent
+    API, so this is the documented source.
+    """
+    frames = sorted(record.frames, key=lambda frame: frame.t_ns)
+    expected = 0
+    missing = 0
+    for before, after in itertools.pairwise(frames):
+        gap = after.t_ns - before.t_ns
+        if gap <= FRAME_NS or gap > MAX_INTRA_TURN_GAP_NS:
+            continue
+        if before.rms_dbfs <= -45.0 or after.rms_dbfs <= -45.0:
+            continue
+        in_gap = max(0, round(gap / FRAME_NS) - 1)
+        expected += in_gap + 1
+        missing += in_gap
+    if expected == 0:
+        return None
+    return missing / expected
+
+
+def compute_level_stats(
+    level: int,
+    records: Sequence[CallRecord],
+    scenarios: Mapping[str, Scenario],
+    *,
+    late_frame_rate: float | None = None,
+    health: Mapping[str, Any] | None = None,
+) -> LevelStats:
+    """Aggregate one concurrency level's caller-clock latency and frame accounting."""
+    from duplex_eval.metrics import percentiles
+
+    v2v: list[float] = []
+    drops: list[float] = []
+    for record in records:
+        call = measure_call(record, scenarios.get(record.scenario_id))
+        v2v.extend(call.v2v_ms)
+        rate = _dropped_frame_rate(record)
+        if rate is not None:
+            drops.append(rate)
+    notes: list[str] = []
+    if late_frame_rate is None:
+        notes.append("late_frame_rate not reported: no server playback stats in /api/health")
+    host_wait: float | None = None
+    rss: float | None = None
+    if health:
+        runtime = health.get("runtime") or health.get("sessions", {}).get("runtime")
+        if isinstance(runtime, dict):
+            raw_wait = runtime.get("host_wait_p95_ms")
+            raw_rss = runtime.get("peak_rss_mb") or runtime.get("rss_mb")
+            host_wait = float(raw_wait) if isinstance(raw_wait, (int, float)) else None
+            rss = float(raw_rss) if isinstance(raw_rss, (int, float)) else None
+    if host_wait is None:
+        notes.append("host_wait_p95_ms not reported: the agent API exposes no model-host stats")
+    if rss is None:
+        notes.append("peak_rss_mb not reported: the agent API exposes no process RSS")
+    pct = percentiles(v2v) if v2v else None
+    return LevelStats(
+        level=level,
+        calls=len(records),
+        v2v_p50_ms=pct.p50 if pct else None,
+        v2v_p95_ms=pct.p95 if pct else None,
+        dropped_frame_rate=(sum(drops) / len(drops)) if drops else None,
+        late_frame_rate=late_frame_rate,
+        host_wait_p95_ms=host_wait,
+        peak_rss_mb=rss,
+        notes=notes,
+    )
+
+
+# --- the run ----------------------------------------------------------------
+
+
+async def run_suite(
+    options: RunOptions,
+    *,
+    clock: Clock | None = None,
+    synth: CallerSynthesizer | None = None,
+    engines_factory: Callable[[Scenario], LoopbackEngines] | None = None,
+) -> RunResult:
+    """Run one suite at every requested concurrency level and write the results."""
+    validate_options(options)
+    plan = load_suite_plan(
+        options.suite, suites_dir=options.suites_dir, scenarios_dir=options.scenarios_dir
+    )
+    if not plan.scenarios:
+        raise RunError(f"suite {plan.name!r} has no scenarios")
+    clock = clock or MonotonicClock()
+    built_synth = synth is None
+    synth = synth or build_synth(options)
+    agent_url = (options.agent_url or DEFAULT_AGENT_URL).rstrip("/")
+    clinic_url = (options.clinic_url or DEFAULT_CLINIC_URL).rstrip("/")
+    settings = Settings.from_env()
+    loopback_settings = settings.model_copy(update={"llm_provider": options.llm})
+    factory = engines_factory or _default_engines_factory(options, loopback_settings)
+
+    warnings: list[str] = []
+    if (
+        built_synth
+        and options.transport == "livekit"
+        and options.engines == "fake"
+        and not (DEFAULT_EXPORT_DIR / "manifest.json").is_file()
+    ):
+        warnings.append(
+            "no exported caller audio at evals/fixtures/audio/ci; the server's Silero VAD "
+            "may ignore the synthetic fake caller"
+        )
+    pinned = os.environ.get("CLINIC_TODAY", "").strip()
+    if options.transport == "livekit" and pinned and pinned != plan.clinic_today:
+        warnings.append(
+            f"CLINIC_TODAY is {pinned} but the suite pins {plan.clinic_today}; "
+            "the server's calendar will not match the scenario expectations"
+        )
+    records: list[CallRecord] = []
+    level_by_session: dict[str, int] = {}
+    stats: dict[int, LevelStats] = {}
+    health_payload: dict[str, Any] | None = None
+
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        if options.transport == "livekit":
+            health_payload = await _health(client, agent_url)
+            if health_payload is None:
+                raise RunError(
+                    f"no agent server at {agent_url} (GET /api/health failed); "
+                    "start one with `duplex serve`"
+                )
+        load_start = _load_avg()
+        for level in options.sessions:
+            level_records: list[CallRecord] = []
+            for repeat in range(options.repeat):
+                for scenario in plan.scenarios:
+                    if options.reset_clinic:
+                        reset_error = await _reset_clinic(
+                            client,
+                            clinic_url,
+                            seed=plan.clinic_seed,
+                            today=plan.clinic_today,
+                        )
+                        if reset_error:
+                            message = f"clinic: {reset_error}"
+                            if message not in warnings:
+                                warnings.append(message)
+                    tasks = [
+                        _one_call(
+                            options,
+                            scenario,
+                            synth,
+                            clock,
+                            agent_url=agent_url,
+                            clinic_url=clinic_url,
+                            settings=loopback_settings,
+                            engines_factory=factory,
+                            level=level,
+                            repeat=repeat,
+                            ordinal=copy_index,
+                        )
+                        for copy_index in range(level)
+                    ]
+                    results = await asyncio.gather(*tasks, return_exceptions=True)
+                    for result in results:
+                        if isinstance(result, BaseException):
+                            level_records.append(
+                                _failed_record(
+                                    scenario,
+                                    f"eval-{scenario.id}-l{level}-r{repeat}",
+                                    f"{type(result).__name__}: {result}",
+                                )
+                            )
+                        else:
+                            level_records.append(result)
+            for record in level_records:
+                level_by_session[record.session_id] = level
+            level_health = health_payload
+            if options.transport == "livekit":
+                level_health = await _health(client, agent_url) or health_payload
+            stats[level] = compute_level_stats(
+                level,
+                level_records,
+                plan.by_id(),
+                health=level_health,
+            )
+            records.extend(level_records)
+        load_end = _load_avg()
+
+    engines = _engine_names(options)
+    if isinstance(health_payload, dict) and isinstance(health_payload.get("engines"), dict):
+        engines.update({str(k): str(v) for k, v in health_payload["engines"].items()})
+    meta = RunMeta(
+        run_id=f"{plan.name}-s{options.seed}-l{'-'.join(str(level) for level in options.sessions)}",
+        git_sha=_git_sha(),
+        engines=engines,
+        sessions=list(options.sessions),
+        seed=options.seed,
+        load_avg=[*load_start, *load_end],
+        transport=options.transport,
+        suite=plan.name,
+    )
+    summary = compute_summary(records, meta, list(plan.scenarios), levels=level_by_session)
+    _apply_level_stats(summary, records, stats, level_by_session)
+    out_dir = Path(options.out)
+    paths = write_run(out_dir, summary, records)
+    _write_run_files(out_dir, options, plan, stats, warnings, load_start, load_end)
+    return RunResult(
+        options=options,
+        plan=plan,
+        records=records,
+        summary=summary,
+        paths=paths,
+        levels=stats,
+        warnings=warnings,
+        output_dir=out_dir,
+    )
+
+
+async def _one_call(
+    options: RunOptions,
+    scenario: Scenario,
+    synth: CallerSynthesizer,
+    clock: Clock,
+    *,
+    agent_url: str,
+    clinic_url: str,
+    settings: Settings,
+    engines_factory: Callable[[Scenario], LoopbackEngines] | None,
+    level: int,
+    repeat: int,
+    ordinal: int,
+) -> CallRecord:
+    """Run one simulated call and return its record (errors become a record)."""
+    session_id = f"eval-{scenario.id}-l{level}-r{repeat}-n{ordinal}"
+    turn_source, hearer = _persona_hooks(options, scenario, synth, settings)
+    if options.transport == "livekit":
+        live_caller = LiveKitCaller(
+            agent_url,
+            clock=clock,
+            clinic_base_url=clinic_url,
+        )
+        record = await live_caller.run(
+            scenario,
+            synth,
+            turn_source=turn_source,
+            hearer=hearer,
+            timeout_s=options.timeout_s,
+        )
+        return record
+
+    loop_caller = LoopbackCaller(
+        clock,
+        engines_factory=engines_factory,
+        engine_profile=options.engines,
+        settings=settings,
+    )
+    call = await loop_caller.run_call(
+        scenario,
+        synth,
+        turn_source=turn_source,
+        hearer=hearer,
+        timeout_s=options.timeout_s,
+        session_id=session_id,
+    )
+    record = call.record
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        state, error = await _read_clinic(client, clinic_url)
+    record.clinic_state = state
+    if error:
+        record.errors.append(error)
+    return record
+
+
+def _default_engines_factory(
+    options: RunOptions, settings: Settings
+) -> Callable[[Scenario], LoopbackEngines]:
+    """Build the loopback fake engines with the provider selected by ``--llm``."""
+    if options.engines != "fake":
+        return fake_engines_for
+
+    from duplex.llm.factory import make_provider
+
+    if options.llm == "scripted":
+        from duplex.testing.fakes import ScriptedProvider
+
+        def scripted(scenario: Scenario) -> LoopbackEngines:
+            return fake_engines_for(scenario, llm=ScriptedProvider([]))
+
+        return scripted
+    provider = make_provider(settings)
+
+    def shared(scenario: Scenario) -> LoopbackEngines:
+        return fake_engines_for(scenario, llm=provider)
+
+    return shared
+
+
+def _persona_hooks(
+    options: RunOptions,
+    scenario: Scenario,
+    synth: CallerSynthesizer,
+    settings: Settings,
+) -> tuple[TurnSource | None, Hearer | None]:
+    """Wire the LLM persona caller for persona scenarios (issue #134)."""
+    if scenario.persona is None:
+        return None, None
+    try:
+        from duplex_eval import personas
+    except ImportError as exc:
+        raise RunError("persona scenarios need duplex_eval.personas") from exc
+    persona_cls = getattr(personas, "PersonaCaller", None)
+    if persona_cls is None:
+        raise RunError("persona scenarios need the persona caller (issue #134)")
+    from duplex.llm.factory import make_provider
+
+    provider = make_provider(settings.model_copy(update={"llm_provider": options.llm}))
+    asr = None
+    if options.caller_hears == "audio":
+        from duplex.asr.parakeet import ParakeetASR
+
+        asr = ParakeetASR() if options.engines == "real" else None
+        if asr is None:
+            raise RunError(
+                "persona --caller-hears audio needs the real ASR engine; "
+                "use --caller-hears text in fake runs"
+            )
+    persona = persona_cls(
+        scenario.persona,
+        provider,
+        asr,
+        synth,
+        seed=scenario.seed,
+        hears=options.caller_hears,
+    )
+    hearing = persona.hearing()
+    hearer = hearing.transcribe if hearing is not None else None
+    return persona.next_turn, hearer
+
+
+def _failed_record(scenario: Scenario, session_id: str, error: str) -> CallRecord:
+    return CallRecord(
+        scenario_id=scenario.id,
+        session_id=session_id,
+        caller_voice=scenario.caller_voice,
+        ended_reason="error",
+        errors=[error],
+    )
+
+
+def _apply_level_stats(
+    summary: Any,
+    records: Sequence[CallRecord],
+    stats: Mapping[int, LevelStats],
+    level_by_session: Mapping[str, int],
+) -> None:
+    """Copy per-level frame accounting into the summary's per-scenario rows."""
+    for record, result in zip(records, summary.per_scenario, strict=True):
+        level = level_by_session.get(record.session_id, 1)
+        stat = stats.get(level)
+        if stat is None:
+            continue
+        result.sessions.late_frame_rate = stat.late_frame_rate
+        result.sessions.dropped_frame_rate = stat.dropped_frame_rate
+        result.sessions.host_wait_p95_ms = stat.host_wait_p95_ms
+        result.sessions.peak_rss_mb = stat.peak_rss_mb
+
+
+def _write_run_files(
+    out_dir: Path,
+    options: RunOptions,
+    plan: SuitePlan,
+    stats: Mapping[int, LevelStats],
+    warnings: Sequence[str],
+    load_start: Sequence[float],
+    load_end: Sequence[float],
+) -> None:
+    """Write ``concurrency.json`` and ``run.json`` next to the summary."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "suite": plan.name,
+        "description": plan.description,
+        "clinic_seed": plan.clinic_seed,
+        "clinic_today": plan.clinic_today,
+        "suite_seed": plan.seed,
+        "run_seed": options.seed,
+        "engines": options.engines,
+        "llm": options.llm,
+        "transport": options.transport,
+        "sessions": list(options.sessions),
+        "repeat": options.repeat,
+        "caller_hears": options.caller_hears,
+        "load_avg_start": list(load_start),
+        "load_avg_end": list(load_end),
+        "warnings": list(warnings),
+        "levels": {str(level): stat.as_dict() for level, stat in sorted(stats.items())},
+    }
+    (out_dir / "concurrency.json").write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    (out_dir / "run.json").write_text(
+        json.dumps(
+            {k: v for k, v in payload.items() if k not in {"levels"}}
+            | {
+                "level_stats": {str(level): stat.as_dict() for level, stat in sorted(stats.items())}
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
