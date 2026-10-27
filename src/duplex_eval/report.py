@@ -7,6 +7,12 @@ record per call.  The markdown report is generated from the same summary plus
 the records, so ``duplex-eval report`` can regenerate it later and show the
 per-turn latency table (the summary carries only per-scenario percentiles).
 
+:func:`readme_table` renders the README "Numbers" table from ``summary.json``
+against the Phase 1 gates, rounding against the reader (a maximum gate is
+rounded up, a minimum gate down).  :func:`latency_creep_warnings` flags a
+scenario whose per-turn voice-to-voice p50 rises by more than 20 ms per caller
+turn over at least six turns.
+
 No wall-clock time appears in any computed field.  ``started_at`` and
 ``duration_s`` stay ``None`` unless a caller (the runner) measured them on a
 monotonic clock.
@@ -15,9 +21,11 @@ monotonic clock.
 from __future__ import annotations
 
 import json
+import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from duplex.schemas.eval_summary import (
     EvalEngines,
@@ -29,6 +37,7 @@ from duplex.schemas.eval_summary import (
     StagesMs,
 )
 from duplex.schemas.scenario import Scenario, ScenarioFamily
+from duplex_eval.check import load_thresholds
 from duplex_eval.metrics import (
     CallMetrics,
     RunMetrics,
@@ -40,12 +49,27 @@ from duplex_eval.metrics import (
 from duplex_eval.records import CallRecord, RunMeta, save_calls
 
 __all__ = [
+    "CREEP_MIN_TURNS",
+    "CREEP_THRESHOLD_MS_PER_TURN",
     "RunPaths",
     "compute_summary",
+    "latency_creep_warnings",
     "load_summary",
+    "readme_table",
     "render_markdown",
     "write_run",
 ]
+
+#: A per-scenario v2v slope above this many ms per caller turn is flagged.
+CREEP_THRESHOLD_MS_PER_TURN: Final = 20.0
+
+#: Latency creep is only judged with at least this many caller turns.
+CREEP_MIN_TURNS: Final = 6
+
+#: Phase 1 gates the README "Numbers" table quotes (repo-relative).
+PHASE1_THRESHOLDS: Final = (
+    Path(__file__).resolve().parents[2] / "evals" / "thresholds" / "phase1.toml"
+)
 
 #: Stage names the PRD's latency budget breaks down (FR-1.26), in order.
 STAGE_NAMES: tuple[str, ...] = (
@@ -311,14 +335,79 @@ def _per_scenario_rows(summary: EvalSummary) -> list[list[str]]:
 
 
 def _per_turn_rows(latencies: list[TurnLatency]) -> list[list[str]]:
-    by_turn: dict[int, list[float]] = {}
+    """One row per scenario and caller-turn index, aggregated across repeats."""
+    by_turn: dict[tuple[str, int], list[float]] = {}
     for latency in latencies:
-        by_turn.setdefault(latency.ordinal, []).append(latency.v2v_ms)
+        by_turn.setdefault((latency.scenario_id, latency.ordinal), []).append(latency.v2v_ms)
     rows: list[list[str]] = []
-    for turn in sorted(by_turn):
-        values = percentiles(by_turn[turn])
-        rows.append([str(turn + 1), str(values.n), _ms(values.p50), _ms(values.p95)])
+    for scenario_id, turn in sorted(by_turn):
+        values = percentiles(by_turn[(scenario_id, turn)])
+        rows.append([scenario_id, str(turn + 1), str(values.n), _ms(values.p50), _ms(values.p95)])
     return rows
+
+
+def _slope(points: Sequence[tuple[float, float]]) -> float:
+    """Least-squares slope of ``y`` over ``x`` (0.0 when underdetermined)."""
+    count = len(points)
+    if count < 2:
+        return 0.0
+    mean_x = sum(x for x, _ in points) / count
+    mean_y = sum(y for _, y in points) / count
+    denominator = sum((x - mean_x) ** 2 for x, _ in points)
+    if denominator == 0.0:
+        return 0.0
+    return sum((x - mean_x) * (y - mean_y) for x, y in points) / denominator
+
+
+def latency_creep_warnings(
+    records: Sequence[CallRecord],
+    *,
+    threshold_ms_per_turn: float = CREEP_THRESHOLD_MS_PER_TURN,
+    min_turns: int = CREEP_MIN_TURNS,
+) -> list[str]:
+    """Flag scenarios whose v2v p50 grows more than ``threshold`` ms per turn.
+
+    Every scenario's per-turn p50 (across repeats) is regressed on the turn
+    index; a slope above the threshold over at least ``min_turns`` turns is a
+    warning line.  This is a stability signal, not a gate: a run can pass every
+    threshold and still creep, which is exactly what the report should show.
+    """
+    latencies = [latency for record in records for latency in measure_call(record).turn_latencies]
+    return _creep_warnings(
+        latencies, threshold_ms_per_turn=threshold_ms_per_turn, min_turns=min_turns
+    )
+
+
+def _creep_warnings(
+    latencies: Sequence[TurnLatency],
+    *,
+    threshold_ms_per_turn: float = CREEP_THRESHOLD_MS_PER_TURN,
+    min_turns: int = CREEP_MIN_TURNS,
+) -> list[str]:
+    """The creep lines for an already-measured latency list."""
+    per_scenario: dict[str, dict[int, list[float]]] = {}
+    for latency in latencies:
+        per_scenario.setdefault(latency.scenario_id, {}).setdefault(latency.ordinal, []).append(
+            latency.v2v_ms
+        )
+
+    warnings: list[str] = []
+    for scenario_id in sorted(per_scenario):
+        turns = per_scenario[scenario_id]
+        if len(turns) < min_turns:
+            continue
+        points: list[tuple[float, float]] = []
+        for turn in sorted(turns):
+            values = percentiles(turns[turn])
+            if values.p50 is not None:
+                points.append((float(turn), values.p50))
+        slope = _slope(points)
+        if slope > threshold_ms_per_turn:
+            warnings.append(
+                f"WARNING: latency creep in {scenario_id}: "
+                f"+{slope:.1f} ms per caller turn over {len(points)} turns"
+            )
+    return warnings
 
 
 def _stage_rows(metrics: EvalMetrics) -> list[list[str]]:
@@ -331,6 +420,155 @@ def _stage_rows(metrics: EvalMetrics) -> list[list[str]]:
         if isinstance(value, Percentiles):
             rows.append([name, str(value.n), _ms(value.p50), _ms(value.p95)])
     return rows
+
+
+# --- README "Numbers" table -------------------------------------------------
+
+#: The README rows in PRD order: label, summary metric, display unit.
+_README_ROWS: tuple[tuple[str, str, str], ...] = (
+    ("Scenarios", "scenarios", "count"),
+    ("Voice-to-voice p50", "v2v_p50_ms", "ms"),
+    ("Voice-to-voice p95", "v2v_p95_ms", "ms"),
+    ("Barge-in p95", "bargein_p95_ms", "ms"),
+    ("Server pause p95", "server_pause_p95_ms", "ms"),
+    ("False-interruption rate", "false_interruption_rate", "rate"),
+    ("Missed-interruption rate", "missed_interruption_rate", "rate"),
+    ("Caller WER", "caller_wer", "rate"),
+    ("Task success", "task_success", "rate"),
+    ("Guardrail violations", "guardrail_violations", "count"),
+    ("Disclosure rate", "disclosure_rate", "rate"),
+    ("Session leaks", "session_leaks", "count"),
+)
+
+
+def _percentile_field(value: Percentiles | None, field: str) -> float | None:
+    if value is None:
+        return None
+    found = getattr(value, field, None)
+    return None if found is None else float(found)
+
+
+def _readme_value(summary: EvalSummary, name: str) -> float | None:
+    """The ``summary.json`` number a README row displays."""
+    metrics = summary.metrics
+    values: dict[str, float | None] = {
+        "scenarios": float(summary.n_scenarios),
+        "v2v_p50_ms": _percentile_field(metrics.v2v_ms, "p50"),
+        "v2v_p95_ms": _percentile_field(metrics.v2v_ms, "p95"),
+        "bargein_p95_ms": _percentile_field(metrics.bargein_ms, "p95"),
+        "server_pause_p95_ms": _percentile_field(metrics.server_pause_ms, "p95"),
+        "false_interruption_rate": metrics.false_interruption_rate,
+        "missed_interruption_rate": metrics.missed_interruption_rate,
+        "caller_wer": metrics.caller_wer,
+        "task_success": metrics.task_success_rate,
+        "guardrail_violations": (
+            None if metrics.guardrail_violations is None else float(metrics.guardrail_violations)
+        ),
+        "disclosure_rate": metrics.disclosure_rate,
+        "session_leaks": None if metrics.session_leaks is None else float(metrics.session_leaks),
+    }
+    return values.get(name)
+
+
+def _ceil_to(value: float, decimals: int) -> float:
+    """Round ``value`` up at ``decimals`` (never flatter for a maximum gate)."""
+    factor = float(10**decimals)
+    return math.ceil(value * factor - 1e-9) / factor
+
+
+def _floor_to(value: float, decimals: int) -> float:
+    """Round ``value`` down at ``decimals`` (never flatter for a minimum gate)."""
+    factor = float(10**decimals)
+    return math.floor(value * factor + 1e-9) / factor
+
+
+def _display_value(value: float | None, unit: str, comparison: str) -> str:
+    if value is None:
+        return "—"
+    if unit == "count":
+        return str(round(value))
+    if unit == "ms":
+        rounded = _ceil_to(value, 1) if comparison == "max" else _floor_to(value, 1)
+        return f"{rounded:.1f} ms"
+    percent = value * 100.0
+    rounded = _ceil_to(percent, 1) if comparison == "max" else _floor_to(percent, 1)
+    return f"{rounded:.1f}%"
+
+
+def _display_gate(limit: float, unit: str, comparison: str) -> str:
+    if unit == "count":
+        if comparison == "max" and limit == 0:
+            return "= 0"
+        symbol = {"max": "≤", "min": "≥", "equals": "="}[comparison]
+        return f"{symbol} {int(limit)}"
+    if unit == "ms":
+        symbol = {"max": "≤", "min": "≥", "equals": "="}[comparison]
+        return f"{symbol} {limit:g} ms"
+    symbol = {"max": "≤", "min": "≥", "equals": "="}[comparison]
+    return f"{symbol} {limit * 100:.1f}%"
+
+
+def _gate_for(limits: Mapping[str, Any], name: str) -> tuple[float, str] | None:
+    for suffix, comparison in (("_max", "max"), ("_min", "min"), ("_equals", "equals")):
+        key = f"{name}{suffix}"
+        if key in limits:
+            return float(limits[key]), comparison
+    return None
+
+
+def _load_average_note(load_avg: Sequence[float]) -> str:
+    if not load_avg:
+        return "load average not recorded"
+
+    def triple(values: Sequence[float]) -> str:
+        return " / ".join(f"{value:.2f}" for value in values)
+
+    if len(load_avg) >= 6:
+        return (
+            f"load average {triple(load_avg[:3])} at start, "
+            f"{triple(load_avg[3:6])} at end (1/5/15 min)"
+        )
+    return f"load average {triple(load_avg[:3])} (1/5/15 min)"
+
+
+def readme_table(
+    summary: EvalSummary,
+    thresholds: Mapping[str, Any] | None = None,
+) -> str:
+    """The README "Numbers" table: metric, value and gate, from ``summary.json``.
+
+    Values are rounded against the reader: a maximum gate is rounded up (a
+    1199.96 ms p50 shows as 1200.0 ms, never 1199.9 ms) and a minimum gate down
+    (79.99% success shows as 79.9%, never 80.0%).  The footnote carries the run
+    id, git SHA and load average; the data is exactly ``summary.json``, not a
+    re-computation.
+    """
+    limits: Mapping[str, Any] = (
+        thresholds if thresholds is not None else load_thresholds(PHASE1_THRESHOLDS)
+    )
+    rows: list[list[str]] = []
+    for label, name, unit in _README_ROWS:
+        gate = _gate_for(limits, name)
+        if gate is None:
+            rows.append([label, _display_value(_readme_value(summary, name), unit, "max"), "—"])
+            continue
+        limit, comparison = gate
+        rows.append(
+            [
+                label,
+                _display_value(_readme_value(summary, name), unit, comparison),
+                _display_gate(limit, unit, comparison),
+            ]
+        )
+    lines = _table(["Metric", "Value", "Gate"], rows)
+    lines.extend(
+        [
+            "",
+            f"_Run `{summary.run_id}`, git `{summary.git_sha}`; "
+            f"{_load_average_note(summary.load_avg)}._",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def render_markdown(
@@ -393,14 +631,22 @@ def render_markdown(
     else:
         lines.append("_No scenario results._")
 
-    turn_rows = _per_turn_rows(
-        [latency for record in (records or []) for latency in measure_call(record).turn_latencies]
-    )
+    latencies = [
+        latency for record in (records or []) for latency in measure_call(record).turn_latencies
+    ]
+    turn_rows = _per_turn_rows(latencies)
     lines.extend(["", "## Voice-to-voice by caller turn", ""])
     if turn_rows:
-        lines.extend(_table(["Caller turn", "Samples", "p50", "p95"], turn_rows))
+        lines.extend(_table(["Scenario", "Caller turn", "Samples", "p50", "p95"], turn_rows))
     else:
         lines.append("_No per-call records available for this run._")
+
+    creep = _creep_warnings(latencies)
+    lines.extend(["", "## Warnings", ""])
+    if creep:
+        lines.extend(f"- {warning}" for warning in creep)
+    else:
+        lines.append("_None._")
 
     stage_rows = _stage_rows(summary.metrics)
     lines.extend(["", "## Server stage breakdown (server clock)", ""])

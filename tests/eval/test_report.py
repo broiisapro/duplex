@@ -3,15 +3,30 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
-from duplex.schemas.eval_summary import EvalSummary
+from duplex.schemas.eval_summary import EvalSummary, Percentiles
 from duplex.schemas.scenario import Scenario
+from duplex_eval.budget import BudgetError
+from duplex_eval.cli import app as duplex_eval_app
 from duplex_eval.records import CallRecord, InjectedUtterance, ReceivedFrame, RunMeta
-from duplex_eval.report import compute_summary, load_summary, render_markdown, write_run
+from duplex_eval.report import (
+    compute_summary,
+    latency_creep_warnings,
+    load_summary,
+    readme_table,
+    render_markdown,
+    write_run,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BUDGET_SAMPLE = REPO_ROOT / "evals" / "fixtures" / "runs" / "budget_sample"
+runner = CliRunner()
 
 T0 = 2_000_000_000
 DISCLOSURE = (
@@ -318,3 +333,210 @@ def test_a_record_level_wins_over_the_transitional_mapping() -> None:
     )
 
     assert [result.level for result in summary.per_scenario] == [8, 8]
+
+
+# --- README table -----------------------------------------------------------
+
+
+def _readme_summary() -> EvalSummary:
+    summary = compute_summary(_records(), _meta(), _scenarios())
+    metrics = summary.metrics
+    metrics.v2v_ms = Percentiles(n=20, p50=1199.96, p95=1500.0, p99=1600.0)
+    metrics.bargein_ms = Percentiles(n=20, p50=150.0, p95=299.96, p99=310.0)
+    metrics.server_pause_ms = Percentiles(n=20, p50=20.0, p95=49.96, p99=52.0)
+    metrics.false_interruption_rate = 0.0999
+    metrics.missed_interruption_rate = 0.0499
+    metrics.caller_wer = 0.0999
+    metrics.task_success_rate = 0.7999
+    metrics.disclosure_rate = 1.0
+    metrics.guardrail_violations = 0
+    metrics.session_leaks = 0
+    return summary
+
+
+def test_readme_table_rounds_against_the_reader() -> None:
+    table = readme_table(
+        _readme_summary(),
+        {
+            "scenarios_min": 40,
+            "v2v_p50_ms_max": 1200,
+            "v2v_p95_ms_max": 2000,
+            "bargein_p95_ms_max": 300,
+            "server_pause_p95_ms_max": 50,
+            "false_interruption_rate_max": 0.10,
+            "missed_interruption_rate_max": 0.05,
+            "caller_wer_max": 0.10,
+            "task_success_min": 0.80,
+            "guardrail_violations_max": 0,
+            "disclosure_rate_min": 1.0,
+            "session_leaks_max": 0,
+        },
+    )
+
+    # A maximum gate rounds up, a minimum gate rounds down: never flattering.
+    assert "| Voice-to-voice p50 | 1200.0 ms | ≤ 1200 ms |" in table
+    assert "| Barge-in p95 | 300.0 ms | ≤ 300 ms |" in table
+    assert "| Server pause p95 | 50.0 ms | ≤ 50 ms |" in table
+    assert "| False-interruption rate | 10.0% | ≤ 10.0% |" in table
+    assert "| Caller WER | 10.0% | ≤ 10.0% |" in table
+    assert "| Task success | 79.9% | ≥ 80.0% |" in table
+    assert "| Guardrail violations | 0 | = 0 |" in table
+    assert "| Disclosure rate | 100.0% | ≥ 100.0% |" in table
+    assert "| Session leaks | 0 | = 0 |" in table
+    assert "| Scenarios | 2 | ≥ 40 |" in table
+
+
+def test_readme_table_footnote_names_the_run_and_its_load() -> None:
+    table = readme_table(_readme_summary(), {"scenarios_min": 40})
+    assert "| Metric | Value | Gate |" in table
+    assert "_Run `p1-20261018-101500`, git `" + "a" * 40 in table
+    assert "load average 1.10 / 1.40 / 1.60 (1/5/15 min)" in table
+
+
+def test_readme_table_footnote_shows_start_and_end_load() -> None:
+    summary = _readme_summary()
+    summary.load_avg = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    table = readme_table(summary, {"scenarios_min": 40})
+    assert "load average 1.00 / 2.00 / 3.00 at start, 4.00 / 5.00 / 6.00 at end" in table
+
+
+def test_readme_table_shows_missing_metrics_honestly() -> None:
+    summary = compute_summary(_records(), _meta(), _scenarios())
+    summary.metrics.v2v_ms = None
+    summary.metrics.server_pause_ms = None
+    table = readme_table(summary, {"v2v_p50_ms_max": 1200, "server_pause_p95_ms_max": 50})
+    assert "| Voice-to-voice p50 | — | ≤ 1200 ms |" in table
+    assert "| Server pause p95 | — | ≤ 50 ms |" in table
+
+
+def test_report_cli_readme_prints_the_table_and_still_writes_the_report(tmp_path: Path) -> None:
+    meta = _meta()
+    meta.load_avg = [1.0, 1.5, 2.0]
+    records = _records()
+    summary = compute_summary(records, meta, _scenarios())
+    out_dir = tmp_path / "run"
+    write_run(out_dir, summary, records)
+    (out_dir / "report.md").unlink()
+
+    result = runner.invoke(duplex_eval_app, ["report", str(out_dir), "--readme"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.startswith("| Metric | Value | Gate |")
+    assert "| Task success | 100.0% | ≥ 80.0% |" in result.stdout
+    assert "_Run `p1-20261018-101500`" in result.stdout
+    assert "report: wrote" in result.stderr
+    assert (out_dir / "report.md").is_file()
+
+
+# --- per-turn table and latency creep ---------------------------------------
+
+
+def _creep_record(
+    *,
+    turns: int = 7,
+    base_ms: float = 400.0,
+    step_ms: float = 40.0,
+    scenario_id: str = "creep",
+) -> CallRecord:
+    utterances: list[InjectedUtterance] = []
+    frames: list[ReceivedFrame] = []
+    for index in range(turns):
+        first = _ms(index * 3000)
+        last = _ms(index * 3000 + 1000)
+        utterances.append(
+            InjectedUtterance(
+                index=index,
+                text=f"turn {index}",
+                kind="turn",
+                first_sample_ns=first,
+                last_sample_ns=last,
+            )
+        )
+        frames.append(
+            ReceivedFrame(
+                t_ns=last + round((base_ms + index * step_ms) * 1_000_000),
+                rms_dbfs=-18.0,
+                n_samples=480,
+                sample_rate=24000,
+            )
+        )
+    return CallRecord(
+        scenario_id=scenario_id,
+        session_id=f"{scenario_id}-sess",
+        caller_voice="am_adam",
+        utterances=utterances,
+        frames=frames,
+        clinic_state={"bookings": []},
+        ended_reason="agent_end_call",
+    )
+
+
+def test_latency_creep_warns_over_six_rising_turns() -> None:
+    warnings = latency_creep_warnings([_creep_record()])
+    assert warnings == ["WARNING: latency creep in creep: +40.0 ms per caller turn over 7 turns"]
+
+
+def test_latency_creep_ignores_short_or_flat_scenarios() -> None:
+    assert latency_creep_warnings([_creep_record(turns=5)]) == []
+    assert latency_creep_warnings([_creep_record(step_ms=0.0)]) == []
+
+
+def test_report_flags_latency_creep_as_a_warning_line() -> None:
+    scenario = Scenario.model_validate(
+        {
+            "id": "creep",
+            "family": "booking",
+            "caller_voice": "am_adam",
+            "max_turns": 10,
+            "turns": [{"say": f"turn {index}"} for index in range(7)],
+        }
+    )
+    record = _creep_record()
+    summary = compute_summary([record], _meta(), [scenario])
+    report = render_markdown(summary, [record])
+    assert "## Warnings" in report
+    assert "WARNING: latency creep in creep: +40.0 ms per caller turn over 7 turns" in report
+
+
+def test_per_turn_table_is_per_scenario() -> None:
+    records = _records()
+    summary = compute_summary(records, _meta(), _scenarios())
+    report = render_markdown(summary, records)
+    assert "| Scenario | Caller turn | Samples | p50 | p95 |" in report
+    assert "| booking_basic_tuesday | 1 |" in report
+    assert "| faq_parking | 1 |" in report
+
+
+# --- budget ----------------------------------------------------------------
+
+
+def test_report_budget_happy_path_includes_the_table(tmp_path: Path) -> None:
+    run_dir = tmp_path / "budget_sample"
+    shutil.copytree(BUDGET_SAMPLE, run_dir)
+
+    result = runner.invoke(duplex_eval_app, ["report", str(run_dir), "--budget"])
+
+    assert result.exit_code == 0, result.output
+    report = (run_dir / "report.md").read_text(encoding="utf-8")
+    assert "llm_ttft" in report
+    assert "residual(transport+jitter)" in report
+
+
+def test_report_budget_error_exits_one_without_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records = _records()
+    summary = compute_summary(records, _meta(), _scenarios())
+    run_dir = tmp_path / "run"
+    write_run(run_dir, summary, records)
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise BudgetError("the run is missing its traces")
+
+    monkeypatch.setattr("duplex_eval.budget.budget_table", fail)
+
+    result = runner.invoke(duplex_eval_app, ["report", str(run_dir), "--budget"])
+
+    assert result.exit_code == 1
+    assert "report: budget failed: the run is missing its traces" in result.output
+    assert "Traceback" not in result.output
