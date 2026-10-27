@@ -360,6 +360,19 @@
           "minimum": 0,
           "type": "integer"
         },
+        "level": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Concurrency level this execution ran at, when the runner reports it."
+        },
         "repeat": {
           "default": 0,
           "description": "Zero-based repeat index within the run.",

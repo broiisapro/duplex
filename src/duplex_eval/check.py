@@ -9,11 +9,13 @@ Two file shapes are accepted:
 * **flat** — the 12 single-run gates, for example ``v2v_p50_ms_max = 1200``;
 * **per level** — a ``[sessions.<n>]`` table per concurrency level, with
   ``sessions_completed_rate_min``, ``late_frame_rate_max`` and
-  ``task_success_min``.
+  ``task_success_min``.  A row belongs to a level through its
+  ``ScenarioResult.level`` field (the level the call ran at), never through
+  the ``SessionStats.n`` counter.
 
 Every key ends in ``_max`` (fail when above), ``_min`` (fail when below) or
 ``_equals`` (fail when different).  ``sessions_completed_rate_min = 1.0`` is
-how ``sessions_completed == sessions`` is expressed per level.  A metric with
+how "every session at this level completed" is expressed.  A metric with
 no samples is a failure, not a pass: a run that did not measure a gate has not
 passed it.
 """
@@ -169,7 +171,8 @@ def _check_flat(summary: EvalSummary, thresholds: Mapping[str, Any]) -> CheckRes
 
 
 def _level_rows(summary: EvalSummary, level: int) -> list[ScenarioResult]:
-    return [result for result in summary.per_scenario if result.sessions.n == level]
+    """Executions stamped with ``level``; rows without a level belong to no gate."""
+    return [result for result in summary.per_scenario if result.level == level]
 
 
 def _check_level(

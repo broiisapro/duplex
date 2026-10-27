@@ -238,6 +238,10 @@ export interface ScenarioResult {
    */
   guardrail_violations?: number;
   /**
+   * Concurrency level this execution ran at, when the runner reports it.
+   */
+  level?: number | null;
+  /**
    * Zero-based repeat index within the run.
    */
   repeat?: number;

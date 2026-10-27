@@ -137,12 +137,16 @@ def _scenario_result(
         scenario_id=record.scenario_id,
         family=family,
         repeat=repeat,
+        level=level,
         success=bool(success),
         guardrail_violations=metrics.guardrail_violations,
         disclosure_seen=metrics.disclosure_seen,
         caller_wer=metrics.caller_wer,
         v2v_ms=percentiles(metrics.v2v_ms) if metrics.v2v_ms else None,
         bargein_ms=percentiles(metrics.bargein_ms) if metrics.bargein_ms else None,
+        # ``n`` keeps the pre-level encoding (one row stands for a level's
+        # worth of sessions) so the frozen counter still balances; gates read
+        # ``level`` and never this field to decide which table a row belongs to.
         sessions=SessionStats(n=level, completed=0 if metrics.session_leak else level),
         failure_reason="; ".join(metrics.failure_reasons) or None,
     )
@@ -161,9 +165,12 @@ def compute_summary(
     whose scenario is absent raises ``ValueError`` rather than guessing a
     family, because a summary is a contract, not a best effort.
 
-    ``levels`` maps a session id to its concurrency level (``4`` for a level-4
-    cursor run); it becomes ``SessionStats.n`` so ``duplex-eval check`` can
-    evaluate the per-level concurrency gates.  Absent, every session is level 1.
+    A record's :attr:`~duplex_eval.records.CallRecord.level` is the concurrency
+    level the call ran at and is copied to :attr:`ScenarioResult.level`, which
+    is what ``duplex-eval check`` groups the per-level concurrency gates by.
+    ``levels`` maps a session id to its level for callers that cannot stamp the
+    record yet (the wave-05 runner migration); it is consulted only when the
+    record carries no level.  When neither is set the call is level 1.
     """
     by_id = _scenario_map(scenarios)
     if not by_id:
@@ -180,7 +187,9 @@ def compute_summary(
     for record, call in zip(records, metrics.calls, strict=True):
         repeat = repeats.get(record.scenario_id, 0)
         repeats[record.scenario_id] = repeat + 1
-        level = (levels or {}).get(record.session_id, 1)
+        level = record.level
+        if level is None:
+            level = (levels or {}).get(record.session_id, 1)
         per_scenario.append(
             _scenario_result(record, call, by_id[record.scenario_id].family, repeat, level)
         )

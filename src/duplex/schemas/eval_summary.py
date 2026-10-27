@@ -176,6 +176,11 @@ class ScenarioResult(BaseModel):
     scenario_id: str = Field(description="The scenario id.")
     family: ScenarioFamily = Field(description="The scenario family.")
     repeat: int = Field(default=0, ge=0, description="Zero-based repeat index within the run.")
+    level: int | None = Field(
+        default=None,
+        ge=1,
+        description="Concurrency level this execution ran at, when the runner reports it.",
+    )
     success: bool = Field(description="Whether the scenario met its expected outcome.")
     guardrail_violations: int = Field(
         default=0, ge=0, description="Guardrail violations in this scenario's sessions."

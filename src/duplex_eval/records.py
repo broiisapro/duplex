@@ -7,7 +7,8 @@ A :class:`CallRecord` is what one simulated caller observed during one call
   speech sample on the caller's monotonic clock;
 * every agent frame it received, timestamped on the same caller clock;
 * every data-channel event the agent sent, with the caller's receipt time;
-* the final clinic state and the reason the call ended.
+* the final clinic state and the reason the call ended;
+* the concurrency ``level`` the call ran at, when the runner knows it.
 
 The record is deliberately caller-side only.  Server times appear nowhere
 except inside the raw events (``turn.metrics``), and evaluation code never
@@ -122,6 +123,7 @@ class CallRecord:
     scenario_id: str
     session_id: str
     caller_voice: str
+    level: int | None = None
     utterances: list[InjectedUtterance] = field(default_factory=list)
     frames: list[ReceivedFrame] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
@@ -129,6 +131,11 @@ class CallRecord:
     clinic_state: dict[str, Any] = field(default_factory=dict)
     ended_reason: str = ""
     errors: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.level is not None and self.level < 1:
+            msg = f"level must be >= 1 when set (got {self.level})"
+            raise ValueError(msg)
 
     def event_payloads(self, event_type: str) -> list[dict[str, Any]]:
         """The raw ``event`` objects of one type, in caller receipt order."""
@@ -195,6 +202,7 @@ def _record_to_dict(record: CallRecord) -> dict[str, Any]:
         "scenario_id": record.scenario_id,
         "session_id": record.session_id,
         "caller_voice": record.caller_voice,
+        "level": record.level,
         "utterances": [_utterance_to_json(item) for item in record.utterances],
         "frames": _frame_columns(record.frames),
         "events": record.events,
@@ -274,6 +282,7 @@ def load_call(path: Path) -> CallRecord:
         scenario_id=str(data["scenario_id"]),
         session_id=str(data["session_id"]),
         caller_voice=str(data["caller_voice"]),
+        level=None if data.get("level") is None else int(data["level"]),
         utterances=[
             InjectedUtterance(
                 index=int(item["index"]),

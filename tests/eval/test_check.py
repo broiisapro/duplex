@@ -18,6 +18,7 @@ from duplex.schemas.eval_summary import (
     SessionStats,
     StagesMs,
 )
+from duplex.schemas.scenario import Scenario
 from duplex_eval.check import (
     check_summary,
     format_result,
@@ -26,6 +27,7 @@ from duplex_eval.check import (
 from duplex_eval.cli import app as duplex_eval_app
 from duplex_eval.records import CallRecord, InjectedUtterance, RunMeta
 from duplex_eval.report import compute_summary, write_run
+from duplex_eval.testing import SyntheticProfile, synthetic_call_record
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PHASE1 = REPO_ROOT / "evals" / "thresholds" / "phase1.toml"
@@ -72,6 +74,7 @@ def _concurrency_summary() -> EvalSummary:
         ScenarioResult(
             scenario_id=f"scenario_{index}",
             family="booking",
+            level=level,
             success=True,
             sessions=SessionStats(n=level, completed=level, late_frame_rate=0.0),
         )
@@ -230,7 +233,7 @@ def test_concurrency_summary_passes_all_levels() -> None:
 
 def test_concurrency_late_frames_fail_at_the_offending_level() -> None:
     summary = _concurrency_summary()
-    level_four = [row for row in summary.per_scenario if row.sessions.n == 4]
+    level_four = [row for row in summary.per_scenario if row.level == 4]
     level_four[0].sessions.late_frame_rate = 0.05
 
     result = check_summary(summary, load_thresholds(CONCURRENCY))
@@ -240,7 +243,7 @@ def test_concurrency_late_frames_fail_at_the_offending_level() -> None:
 
 def test_concurrency_session_completion_is_an_equality_gate() -> None:
     summary = _concurrency_summary()
-    level_one = [row for row in summary.per_scenario if row.sessions.n == 1]
+    level_one = [row for row in summary.per_scenario if row.level == 1]
     level_one[0].sessions.completed = 0
 
     result = check_summary(summary, load_thresholds(CONCURRENCY))
@@ -250,7 +253,7 @@ def test_concurrency_session_completion_is_an_equality_gate() -> None:
 
 def test_concurrency_task_success_per_level() -> None:
     summary = _concurrency_summary()
-    level_eight = [row for row in summary.per_scenario if row.sessions.n == 8]
+    level_eight = [row for row in summary.per_scenario if row.level == 8]
     for row in level_eight[:3]:
         row.success = False
 
@@ -261,7 +264,7 @@ def test_concurrency_task_success_per_level() -> None:
 
 def test_concurrency_level_without_results_fails() -> None:
     summary = _concurrency_summary()
-    summary.per_scenario = [row for row in summary.per_scenario if row.sessions.n != 4]
+    summary.per_scenario = [row for row in summary.per_scenario if row.level != 4]
     summary.n_runs = len(summary.per_scenario)
 
     result = check_summary(summary, load_thresholds(CONCURRENCY))
@@ -270,6 +273,97 @@ def test_concurrency_level_without_results_fails() -> None:
     assert any("sessions.4.sessions_completed_rate missing" in line for line in failures)
     assert any("sessions.4.late_frame_rate missing" in line for line in failures)
     assert any("sessions.4.task_success missing" in line for line in failures)
+
+
+def test_concurrency_gates_use_the_row_level_not_sessions_n() -> None:
+    """A row's ``level`` decides its table; the old ``sessions.n`` encoding is inert."""
+    summary = _concurrency_summary()
+    level_four = [row for row in summary.per_scenario if row.level == 4]
+    for row in level_four:
+        # This would have moved these rows to the level-8 table before J1.
+        row.sessions.n = 8
+        row.sessions.completed = 8
+
+    result = check_summary(summary, load_thresholds(CONCURRENCY))
+    assert result.passed
+    assert format_result(result) == "THRESHOLDS: PASS (9/9)"
+
+
+def test_concurrency_row_without_a_level_fails_the_gates_honestly() -> None:
+    summary = _concurrency_summary()
+    for row in summary.per_scenario:
+        row.level = None
+
+    result = check_summary(summary, load_thresholds(CONCURRENCY))
+    assert not result.passed
+    assert any("sessions.1.sessions_completed_rate missing" in line for line in result.lines())
+
+
+# --- server pause gate ------------------------------------------------------
+
+
+def _synthetic_pause_run(*, with_pause: bool) -> tuple[EvalSummary, list[CallRecord]]:
+    scenario = Scenario.model_validate(
+        {
+            "id": "interrupt_once",
+            "family": "interruption",
+            "caller_voice": "am_adam",
+            "max_turns": 6,
+            "turns": [
+                {"say": "I'd like an initial assessment on Tuesday."},
+                {
+                    "say": "Actually, make it Wednesday.",
+                    "interrupt_after_agent_audio_ms": 200,
+                },
+            ],
+        }
+    )
+    record = synthetic_call_record(
+        scenario, profile=SyntheticProfile(server_pause_ms=40.0), session_id="sess-1", index=0
+    )
+    if not with_pause:
+        for entry in record.events:
+            entry["event"].pop("server_pause_ms", None)
+    meta = RunMeta(
+        run_id="p1-pause",
+        git_sha="d" * 40,
+        engines={"asr": "fake", "llm": "recorded", "tts": "fake"},
+        suite="full",
+    )
+    summary = compute_summary([record], meta, [scenario])
+    return summary, [record]
+
+
+def test_server_pause_gate_passes_with_measured_turn_metrics() -> None:
+    summary, _records = _synthetic_pause_run(with_pause=True)
+
+    assert summary.metrics.server_pause_ms is not None
+    assert summary.metrics.server_pause_ms.n >= 1
+    result = check_summary(summary, {"server_pause_p95_ms_max": 50})
+    assert result.passed
+    assert format_result(result) == "THRESHOLDS: PASS (1/1)"
+
+
+def test_server_pause_gate_fails_honestly_without_data() -> None:
+    """No fabricated caller-clock pause: a run that did not measure it fails."""
+    summary, _records = _synthetic_pause_run(with_pause=False)
+
+    assert summary.metrics.server_pause_ms is None
+    result = check_summary(summary, {"server_pause_p95_ms_max": 50})
+    assert not result.passed
+    assert result.lines() == ["THRESHOLDS: FAIL — server_pause_p95_ms missing (limit 50)"]
+
+
+def test_server_pause_gate_fails_when_the_pause_exceeds_the_limit() -> None:
+    summary, _records = _synthetic_pause_run(with_pause=True)
+    assert summary.metrics.server_pause_ms is not None
+    summary.metrics.server_pause_ms.p95 = 80.0
+    summary.metrics.server_pause_ms.p50 = 80.0
+    summary.metrics.server_pause_ms.p99 = 80.0
+
+    result = check_summary(summary, {"server_pause_p95_ms_max": 50})
+    assert not result.passed
+    assert result.lines() == ["THRESHOLDS: FAIL — server_pause_p95_ms 80 > 50"]
 
 
 # --- CLI --------------------------------------------------------------------
