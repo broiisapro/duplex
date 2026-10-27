@@ -70,27 +70,51 @@ dev:
 dev-fake:
 	$(UV) run duplex dev --engines fake
 
-# Fake-engine end-to-end suite (mirrors the e2e-fake CI job): start the stack,
-# run the LiveKit integration tests, smoke the fake-engine agent API, then always
-# stop the server and the stack. The eval suite line is the placeholder agent k
-# replaces when the eval runner lands.
+# Fake-engine end-to-end suite: the real WebRTC path from PRD section 12.
+# Starts the LiveKit/Jaeger stack, a seeded clinic with deterministic ids and
+# clock (so recorded LLM fixtures replay byte-for-byte), the fake-engine agent,
+# the LiveKit integration tests, the 12-scenario `ci` eval suite and the `ci`
+# thresholds; always stops the agent, clinic and stack it started.
 e2e-fake:
 	@sh -c 'set -eu; \
-	  trap "sh infra/stack.sh down >/dev/null 2>&1 || true" EXIT; \
-	  sh infra/stack.sh up; \
-	  DUPLEX_REQUIRE_LIVEKIT=1 $(UV) run pytest -q -m livekit; \
 	  eval "$$(sh infra/ports.sh)"; \
-	  $(UV) run duplex serve --engines fake > "$${TMPDIR:-/tmp}/duplex-e2e-agent.log" 2>&1 & server=$$!; \
-	  trap "kill $$server 2>/dev/null || true; wait $$server 2>/dev/null || true; sh infra/stack.sh down >/dev/null 2>&1 || true" EXIT INT TERM; \
-	  i=0; \
-	  until curl -sf "http://127.0.0.1:$$AGENT_PORT/api/health" | grep -q "\"ok\":true"; do \
-	    i=$$((i+1)); \
-	    if [ $$i -gt 90 ]; then echo "e2e-fake: the agent did not become healthy" >&2; cat "$${TMPDIR:-/tmp}/duplex-e2e-agent.log" >&2; exit 1; fi; \
-	    sleep 1; \
-	  done; \
-	  curl -sf -X POST "http://127.0.0.1:$$AGENT_PORT/api/session" -H "content-type: application/json" -d "{}" | grep -q "\"token\""; \
-	  echo "e2e-fake: livekit tests and the fake-engine agent smoke passed"; \
-	  echo "e2e-fake: suite not implemented yet (Epic 04)"'
+	  export CLINIC_TODAY=2026-11-02; \
+	  clinic_log="$${TMPDIR:-/tmp}/duplex-e2e-clinic.log"; \
+	  server_log="$${TMPDIR:-/tmp}/duplex-e2e-agent.log"; \
+	  clinic_pid=""; server_pid=""; \
+	  teardown() { \
+	    if [ -n "$$server_pid" ]; then kill "$$server_pid" 2>/dev/null || true; wait "$$server_pid" 2>/dev/null || true; fi; \
+	    if [ -n "$$clinic_pid" ]; then kill "$$clinic_pid" 2>/dev/null || true; wait "$$clinic_pid" 2>/dev/null || true; fi; \
+	    sh infra/stack.sh down >/dev/null 2>&1 || true; \
+	  }; \
+	  trap teardown EXIT INT TERM; \
+	  wait_for() { \
+	    url="$$1"; name="$$2"; i=0; \
+	    until curl -sf "$$url" >/dev/null 2>&1; do \
+	      i=$$((i + 1)); \
+	      if [ "$$i" -gt 90 ]; then \
+	        echo "e2e-fake: $$name did not become ready" >&2; \
+	        echo "e2e-fake: clinic log:" >&2; cat "$$clinic_log" >&2 || true; \
+	        echo "e2e-fake: agent log:" >&2; cat "$$server_log" >&2 || true; \
+	        exit 1; \
+	      fi; \
+	      sleep 1; \
+	    done; \
+	  }; \
+	  sh infra/stack.sh up; \
+	  if ! curl -sf "http://127.0.0.1:$$CLINIC_PORT/health" >/dev/null 2>&1; then \
+	    PYTHONPATH="$$PWD/evals/fixtures/llm/ci/support$${PYTHONPATH:+:$$PYTHONPATH}" \
+	    DUPLEX_EVAL_DETERMINISTIC_IDS=1 CLINIC_ADMIN=1 \
+	    $(UV) run clinic serve --seed 1234 > "$$clinic_log" 2>&1 & clinic_pid=$$!; \
+	    wait_for "http://127.0.0.1:$$CLINIC_PORT/health" "the clinic"; \
+	  fi; \
+	  $(UV) run duplex serve --engines fake > "$$server_log" 2>&1 & server_pid=$$!; \
+	  wait_for "http://127.0.0.1:$$AGENT_PORT/api/health" "the agent"; \
+	  DUPLEX_REQUIRE_LIVEKIT=1 $(UV) run pytest -q -m livekit; \
+	  $(UV) run duplex-eval run --suite ci --engines fake --transport livekit \
+	    --llm recorded --seed 1234 --out evals/results/ci; \
+	  $(UV) run duplex-eval check evals/results/ci/summary.json \
+	    --thresholds evals/thresholds/ci.toml'
 
 # Export schemas/*.json from the pydantic contracts and regenerate the web
 # TypeScript types (deterministic; see src/duplex/schemas/export.py).
