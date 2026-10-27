@@ -38,6 +38,12 @@ export type TraceMark = (typeof TRACE_MARKS)[number];
 
 const TRACE_MARK_SET: ReadonlySet<string> = new Set(TRACE_MARKS);
 
+/**
+ * Marks that are durations in milliseconds, not timestamps from session start
+ * (`server_pause_ms` is a latency, so it must never move the axis).
+ */
+const DURATION_MARKS: ReadonlySet<string> = new Set(["server_pause_ms"]);
+
 export class TimelineError extends Error {
   constructor(message: string) {
     super(message);
@@ -67,12 +73,16 @@ export interface TurnTimeline {
   marks: MarkPoint[];
   /** Any other numeric mark (barge-in timings), chronological. */
   extras: MarkPoint[];
+  /** Stage marks this turn never reached, positioned between its neighbours. */
+  gaps: MarkPoint[];
   toolSpans: ToolSpan[];
   /** Marks in `marks` only, restricted to TraceMark keys. */
   byKey: Partial<Record<TraceMark, MarkPoint>>;
   speechEndMs: number | null;
   /** Last mark of the turn minus speech_end. */
   totalMs: number | null;
+  /** VAD SpeechStart -> playback cleared for the barge-in, in ms; null if unrecorded. */
+  serverPauseMs: number | null;
 }
 
 export interface TimelineLayout {
@@ -141,6 +151,7 @@ function presentMarks(marks: TurnMarks | undefined): { key: string; tNs: number 
   if (marks === undefined) return [];
   const out: { key: string; tNs: number }[] = [];
   for (const [key, value] of Object.entries(marks)) {
+    if (DURATION_MARKS.has(key)) continue; // a duration, not a timestamp
     if (typeof value === "number" && Number.isFinite(value)) {
       out.push({ key, tNs: value });
     }
@@ -151,6 +162,41 @@ function presentMarks(marks: TurnMarks | undefined): { key: string; tNs: number 
 
 function toMs(tNs: number, originNs: number): number {
   return (tNs - originNs) / 1e6;
+}
+
+/**
+ * Where an unmeasured stage sits on the turn's axis: at the nearest measured
+ * neighbour in pipeline order, so a gap lands between the stages around it
+ * rather than at an invented timestamp.
+ */
+function gapPosition(
+  key: TraceMark,
+  present: readonly { key: string; tNs: number }[],
+): number | null {
+  const index = TRACE_MARKS.indexOf(key);
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const mark = present.find((presentMark) => presentMark.key === TRACE_MARKS[i]);
+    if (mark !== undefined) return mark.tNs;
+  }
+  for (let i = index + 1; i < TRACE_MARKS.length; i += 1) {
+    const mark = present.find((presentMark) => presentMark.key === TRACE_MARKS[i]);
+    if (mark !== undefined) return mark.tNs;
+  }
+  return null;
+}
+
+/**
+ * The server pause of a barge-in, in ms. A trace may carry the measured value
+ * directly (`server_pause_ms`) or the two marks it is the difference of
+ * (VAD speech start -> playback cleared); anything else means "not recorded".
+ */
+function serverPauseMs(turn: TurnTrace, present: readonly { key: string; tNs: number }[]): number | null {
+  const direct = turn.t?.["server_pause_ms"];
+  if (typeof direct === "number" && Number.isFinite(direct)) return round2(direct);
+  const start = present.find((mark) => mark.key === "bargein_vad_start");
+  const cleared = present.find((mark) => mark.key === "playback_cleared");
+  if (start === undefined || cleared === undefined) return null;
+  return round2((cleared.tNs - start.tNs) / 1e6);
 }
 
 function buildTurn(turn: TurnTrace, originNs: number, toolStartMs: number): TurnTimeline {
@@ -165,6 +211,15 @@ function buildTurn(turn: TurnTrace, originNs: number, toolStartMs: number): Turn
       byKey[mark.key as TraceMark] = point;
     } else {
       extras.push(point);
+    }
+  }
+
+  const gaps: MarkPoint[] = [];
+  for (const key of TRACE_MARKS) {
+    if (byKey[key] !== undefined) continue;
+    const position = gapPosition(key, present);
+    if (position !== null) {
+      gaps.push({ key, ms: round2(toMs(position, originNs)) });
     }
   }
 
@@ -196,10 +251,12 @@ function buildTurn(turn: TurnTrace, originNs: number, toolStartMs: number): Turn
     interrupted: turn.interrupted === true,
     marks,
     extras,
+    gaps,
     toolSpans,
     byKey,
     speechEndMs: speechEnd === null ? null : round2(speechEnd.ms),
     totalMs,
+    serverPauseMs: serverPauseMs(turn, present),
   };
 }
 
@@ -347,6 +404,22 @@ export function renderTimeline(root: HTMLElement, layout: TimelineLayout, view: 
       row.append(mark);
     }
 
+    for (const point of turn.gaps) {
+      if (point.ms < view.startMs - 1000 || point.ms > view.endMs + 1000) continue;
+      // A stage the turn never reached: a dashed gap, not a fabricated mark.
+      const gap = svgElement("line", {
+        x1: String(x(point.ms)),
+        y1: String(trackY - 7),
+        x2: String(x(point.ms)),
+        y2: String(trackY + 7),
+        class: `timeline-gap mark-${point.key}`,
+      });
+      const title = svgElement("title", {});
+      title.textContent = `${point.key}: not reported`;
+      gap.append(title);
+      row.append(gap);
+    }
+
     for (const point of turn.extras) {
       if (point.ms < view.startMs - 1000 || point.ms > view.endMs + 1000) continue;
       const mark = svgElement("rect", {
@@ -391,6 +464,21 @@ export function renderTimeline(root: HTMLElement, layout: TimelineLayout, view: 
       title.textContent = turn.agentText;
       played.append(title);
       row.append(played);
+    }
+
+    if (turn.serverPauseMs !== null) {
+      const pause = svgElement("text", {
+        x: String(WIDTH - 12),
+        y: String(rowY + ROW_HEIGHT - 6),
+        class: "timeline-pause",
+        "text-anchor": "end",
+      });
+      pause.textContent = `server pause: ${Math.round(turn.serverPauseMs)} ms`;
+      const title = svgElement("title", {});
+      title.textContent =
+        "VAD speech start to playback cleared (server clock) for this turn's barge-in";
+      pause.append(title);
+      row.append(pause);
     }
 
     if (turn.totalMs !== null) {

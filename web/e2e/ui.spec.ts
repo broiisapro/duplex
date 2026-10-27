@@ -46,6 +46,16 @@ test("the mock session walks through the scripted states and events", async ({ p
   await expect(page.locator("#hud .hud-svg")).toContainText("Server-measured");
   await expect(page.locator("#hud .hud-svg")).toContainText("p50 1050 ms");
 
+  // The interrupted turn is a partial waterfall: the eot stage it never
+  // reached is a dashed gap, and its measured server pause is shown.
+  await expect(page.locator("#hud .hud-gap.stage-eot_decision")).toHaveCount(1);
+  await expect(
+    page.locator("#hud .hud-gap.stage-eot_decision title"),
+  ).toHaveText("eot: not reported");
+  await expect(page.locator("#hud .hud-row.interrupted .hud-total")).toContainText(
+    "pause 48 ms",
+  );
+
   // Partials are replaced by finals per turn: exactly two caller lines.
   const callerLines = await page.locator("#caller-transcript li").allTextContents();
   expect(callerLines).toEqual([

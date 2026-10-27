@@ -5,12 +5,14 @@
  * `connect()` does the whole join:
  *   1. POST /api/session (see api.ts) -> session id, room, token, URL
  *   2. livekit-client Room.connect(livekit_url, token)
- *   3. publish the microphone with AEC/NS/AGC explicitly requested
- *   4. subscribe the agent's audio (identity `agent-<session_id>`) into the
+ *   3. send `client.hello` immediately, without waiting for the microphone:
+ *      it is what tells the agent the caller is present (wave-05 K45), and a
+ *      slow permission prompt must not miss the session's join timeout
+ *   4. publish the microphone with AEC/NS/AGC explicitly requested
+ *   5. subscribe the agent's audio (identity `agent-<session_id>`) into the
  *      page's <audio> element
- *   5. listen on the reliable `duplex.events` topic and hand every validated
+ *   6. listen on the reliable `duplex.events` topic and hand every validated
  *      event to the caller (the reducer)
- *   6. send `client.hello` once joined
  *
  * The only LiveKit URL and token ever used are the ones the session response
  * carries; nothing is hard-coded or stored here.
@@ -64,15 +66,6 @@ function describeDisconnect(reason: unknown): string {
     return DisconnectReason[reason] ?? `reason_${reason}`;
   }
   return "disconnected";
-}
-
-function readAec(publication: { track?: { mediaStreamTrack?: MediaStreamTrack } } | undefined): boolean {
-  try {
-    const settings = publication?.track?.mediaStreamTrack?.getSettings();
-    return settings?.echoCancellation ?? true;
-  } catch {
-    return true;
-  }
 }
 
 export async function connect(options: ConnectOptions): Promise<RoomConnection> {
@@ -129,7 +122,10 @@ export async function connect(options: ConnectOptions): Promise<RoomConnection> 
 
   await room.connect(session.livekit_url, session.token);
 
-  const microphone = await room.localParticipant.setMicrophoneEnabled(true, {
+  // Start capture first, but do not wait for it: the permission prompt can
+  // take longer than the session's 5 s `caller_never_joined` timeout, and
+  // `client.hello` is what tells the agent the caller is in the room (K45).
+  const microphone = room.localParticipant.setMicrophoneEnabled(true, {
     echoCancellation: true,
     noiseSuppression: true,
     autoGainControl: true,
@@ -138,9 +134,14 @@ export async function connect(options: ConnectOptions): Promise<RoomConnection> 
   await send({
     type: "client.hello",
     ua: typeof navigator === "undefined" ? "unknown" : navigator.userAgent,
-    aec: readAec(microphone),
+    // The capture setting the app requests; the track's own settings are not
+    // known until the microphone promise resolves, which the join does not
+    // block on.
+    aec: true,
     headphones: null,
   });
+
+  await microphone;
 
   let closed = false;
   const disconnect = async (): Promise<void> => {

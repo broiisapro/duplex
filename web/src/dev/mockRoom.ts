@@ -181,14 +181,16 @@ export const MOCK_SCRIPT: readonly MockStep[] = [
       {
         type: "turn.metrics",
         interrupted: true,
+        // A barge-in that lands before end-of-turn decision: the stage is a
+        // gap in the waterfall, and the pause is measured on the server clock.
         stages_ms: {
           endpoint: 170,
           asr_final: 340,
-          eot_decision: 210,
           llm_ttft: 260,
           tts_first_audio: 330,
           first_frame_out: 20,
         },
+        server_pause_ms: 48,
         turn_id: 0,
         v2v_server_ms: 980,
       },

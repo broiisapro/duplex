@@ -100,12 +100,50 @@ describe("validateServerEvent", () => {
     expect(result.ok).toBe(false);
   });
 
-  it("rejects a turn.metrics event with a missing stage", () => {
-    const event = turnMetrics();
-    const stages = event.stages_ms as unknown as Record<string, number | undefined>;
-    delete stages["llm_ttft"];
-    const result = validateServerEvent(event);
-    expect(result).toEqual({ ok: false, error: "field 'stages_ms.llm_ttft' must be number" });
+  it("accepts a partial turn.metrics event (wave-05 K44)", () => {
+    const partial: Record<string, unknown> = {
+      type: "turn.metrics",
+      v: 1,
+      seq: 8,
+      session_id: "s-1",
+      turn_id: 3,
+      interrupted: true,
+      stages_ms: { endpoint: 210, asr_final: 330, eot_decision: null },
+      server_pause_ms: 48,
+    };
+    const result = validateServerEvent(partial);
+    expect(result.ok).toBe(true);
+  });
+
+  it("accepts a turn.metrics event without a voice-to-voice total", () => {
+    const event = turnMetrics() as unknown as Record<string, unknown>;
+    delete event["v2v_server_ms"];
+    expect(validateServerEvent(event).ok).toBe(true);
+    event["v2v_server_ms"] = null;
+    expect(validateServerEvent(event).ok).toBe(true);
+  });
+
+  it("rejects a wrongly typed stage, total or pause", () => {
+    const badStage = turnMetrics() as unknown as Record<string, unknown>;
+    (badStage["stages_ms"] as Record<string, unknown>)["llm_ttft"] = "soon";
+    expect(validateServerEvent(badStage)).toEqual({
+      ok: false,
+      error: "field 'stages_ms.llm_ttft' must be number or null",
+    });
+
+    const badTotal = { ...turnMetrics(), v2v_server_ms: "fast" };
+    expect(validateServerEvent(badTotal).ok).toBe(false);
+
+    const badPause = { ...turnMetrics(), server_pause_ms: "48" };
+    expect(validateServerEvent(badPause).ok).toBe(false);
+  });
+
+  it("rejects a turn.metrics event whose stages are not an object", () => {
+    const event = { ...turnMetrics(), stages_ms: [] };
+    expect(validateServerEvent(event)).toEqual({
+      ok: false,
+      error: "field 'stages_ms' must be object",
+    });
   });
 });
 
