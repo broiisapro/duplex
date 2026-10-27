@@ -63,7 +63,9 @@ class Harness:
         self.task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
+        """Start the session as a joined caller (one silent frame, K45)."""
         self.task = asyncio.create_task(self.session.run())
+        self.transport.inject_audio(silence_frames(1, start_ns=self.clock.now_ns())[0])
         for _ in range(200):
             await asyncio.sleep(0)
         await self.clock.settle()

@@ -30,6 +30,7 @@ table in :mod:`duplex_eval.budget`)::
     tts_first_audio = tts_first_audio - llm_first_token
     first_frame_out = first_frame_out - tts_first_audio
     v2v_server_ms   = first_frame_out - speech_end
+    server_pause_ms = bargein.pause - bargein.speech_start
 
 A stage whose marks are missing is omitted, never negative: an interrupted
 turn simply has a shorter waterfall.  When the end-of-turn detector did not
@@ -242,13 +243,14 @@ class TurnTrace:
         turn.agent_text_played = agent_text_played
         turn.ended = True
         end_ns = self._clock.now_ns()
-        stages, v2v_server_ms = self._stages(turn)
+        stages, v2v_server_ms, server_pause_ms = self._stages(turn)
         self._emit_spans(turn, end_ns)
         return TurnMetricsData(
             turn_id=turn_id,
             interrupted=interrupted,
             stages_ms=stages,
             v2v_server_ms=v2v_server_ms,
+            server_pause_ms=server_pause_ms,
         )
 
     # -- teardown -----------------------------------------------------------
@@ -282,7 +284,7 @@ class TurnTrace:
             self._turns[turn_id] = turn
         return turn
 
-    def _stages(self, turn: _Turn) -> tuple[dict[str, float], float | None]:
+    def _stages(self, turn: _Turn) -> tuple[dict[str, float], float | None, float | None]:
         marks = turn.marks
         stages: dict[str, float] = {}
 
@@ -307,7 +309,8 @@ class TurnTrace:
                 stages[stage] = value
 
         v2v = _diff_ms(marks, "speech_end", "first_frame_out")
-        return stages, v2v
+        pause = _diff_ms(marks, "bargein.speech_start", "bargein.pause")
+        return stages, v2v, pause
 
     # -- spans --------------------------------------------------------------
 

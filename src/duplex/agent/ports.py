@@ -123,16 +123,18 @@ class TurnMetricsData:
     """One turn's server-side latency waterfall, as the tracer computes it.
 
     The fields are exactly the ``turn.metrics`` event without its envelope
-    (``v``, ``type``, ``session_id``, ``seq``). ``stages_ms`` omits stages whose
-    marks are missing (an interrupted or audio-less turn), so the session only
-    sends the event when every stage of the frozen ``StagesMs`` model exists;
-    ``v2v_server_ms`` is the server-side sum, never a caller-clock measurement.
+    (``v``, ``type``, ``session_id``, ``seq``). ``stages_ms`` contains only the
+    stages whose marks exist (an interrupted or audio-less turn has fewer), so
+    the session always sends the event and lets the wire model omit the rest;
+    ``v2v_server_ms`` is the server-side sum, never a caller-clock measurement,
+    and ``server_pause_ms`` is the barge-in pause that touched this turn.
     """
 
     turn_id: int
     interrupted: bool
     stages_ms: dict[str, float]
     v2v_server_ms: float | None
+    server_pause_ms: float | None = None
 
 
 class Tracer(Protocol):
@@ -177,7 +179,7 @@ class Tracer(Protocol):
     def end_turn(
         self, turn_id: int, *, interrupted: bool, agent_text_played: str
     ) -> TurnMetricsData | None:
-        """Close the turn's root span and return its metrics when complete."""
+        """Close the turn's root span and return its metrics (partial if need be)."""
         ...
 
     def close(self, *, session_end_reason: str | None = None) -> None:
