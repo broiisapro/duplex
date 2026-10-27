@@ -138,9 +138,12 @@ export function buildHudLayout(all: readonly TurnMetricsEvent[]): HudLayout {
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const WIDTH = 720;
+// The total column carries the total, "interrupted" and the server pause
+// (e.g. "no audio · interrupted · pause 48 ms"), so it is wider than a bare
+// number needs.
+const WIDTH = 840;
 const LABEL_WIDTH = 44;
-const TOTAL_WIDTH = 132;
+const TOTAL_WIDTH = 220;
 const ROW_HEIGHT = 26;
 const HEADER_HEIGHT = 34;
 
