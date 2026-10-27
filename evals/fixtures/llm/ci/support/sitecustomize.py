@@ -20,6 +20,7 @@ import datetime as _datetime
 import itertools
 import os
 import uuid
+from zoneinfo import ZoneInfo
 
 if os.environ.get("DUPLEX_EVAL_DETERMINISTIC_IDS") == "1":
     _counter = itertools.count(1)
@@ -31,7 +32,7 @@ if os.environ.get("DUPLEX_EVAL_DETERMINISTIC_IDS") == "1":
     uuid.uuid4 = _uuid4  # type: ignore[assignment]
 
     #: The suite-pinned "today" at 09:00 America/Toronto, the clinic's timezone.
-    _FIXED_NOW = _datetime.datetime(2026, 11, 2, 9, 0)
+    _FIXED_NOW = _datetime.datetime(2026, 11, 2, 9, 0, tzinfo=ZoneInfo("America/Toronto"))
 
     class _FrozenDateTime(_datetime.datetime):
         @classmethod
