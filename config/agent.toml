@@ -2,16 +2,28 @@
 #
 # Single owner from wave 04 onward: the session workstream
 # (src/duplex/agent/settings_file.py). One validated file for the whole
-# pipeline; `DUPLEX_CONFIG` overrides this path.
+# pipeline; `DUPLEX_CONFIG` overrides this path, and `DUPLEX_AGENT_CONFIG`
+# (or `duplex serve --config <toml>`) overlays a second file whose keys win,
+# so a tuning run names only the parameter it is sweeping:
+#
+#     [session]
+#     bargein_decide_ms = 350
 #
 # Engine *selection* stays in the environment: DUPLEX_ASR (parakeet | whisper |
 # fake) and DUPLEX_LLM_PROVIDER (mlx | openai_compat | recorded | scripted).
 # This file only tunes the components. Unknown sections or keys are rejected
-# with the offending name, and every value is validated when the file loads.
+# with the offending name, every value is validated when the file loads, and
+# out-of-range values fail the start (never clamped silently).
 #
 # Values are the PRD defaults: changing them changes behaviour everywhere.
+# `duplex serve` prints the path and the SHA-256 of the effective values, and
+# GET /api/health reports the same summary.
 
 [vad]
+# Silero VAD hysteresis (FR-1.5). A speech run starts once the probability is
+# at or above speech_threshold for min_speech_ms; it ends once it stays below
+# exit_threshold for min_silence_ms. Both durations are milliseconds on the
+# captured audio; 0..1 thresholds with exit_threshold <= speech_threshold.
 speech_threshold = 0.5
 exit_threshold = 0.35
 min_speech_ms = 120
@@ -19,6 +31,14 @@ min_silence_ms = 200
 
 [endpointer]
 # Wait 200 ms of silence, then ask Smart Turn; hard cap 1,500 ms.
+# eot_silence_ms: silence before the first Smart Turn call (>= 0).
+# p_complete_threshold: P(complete) at or above which the turn commits (0..1).
+# max_silence_ms: hard cap on total silence before committing (>= eot_silence_ms).
+# max_detector_audio_s: the newest audio the detector sees (positive; the
+#   Smart Turn window is 8 s).
+# pre_roll_ms: audio kept before the speech start (>= 0).
+# silence_only_ms: silence-mode decision point (>= 0, mode "silence" only).
+# mode: "semantic" (Smart Turn) or "silence" (fixed timeout).
 eot_silence_ms = 200
 p_complete_threshold = 0.5
 max_silence_ms = 1500
@@ -28,22 +48,34 @@ silence_only_ms = 700
 mode = "semantic"
 
 [session]
-# Pause within 50 ms, decide a barge-in within 400 ms, cancel within 100 ms,
-# tear down within 2 s.
+# Turn-taking budgets, all milliseconds on the session clock unless noted.
+# bargein_decide_ms: caller speech needed before a pause becomes a confirmed
+#   barge-in (> 0; the PRD's 400 ms decides within the FR-1.11 budget).
+# backchannel_max_s: longest classified backchannel that never cancels the
+#   agent turn, in seconds (> 0; a drawled "mm hm" may last this long).
+# filler_threshold_ms: a tool slower than this gets a spoken filler (>= 0).
+# cancel_budget_ms: LLM/TTS producers stop within this after cancel (> 0).
+# pause_budget_ms: target for VAD start -> clear_playback (>= 0, recorded).
+# teardown_budget_ms: whole-session teardown budget (> 0).
+# today_iso: date the prompt pins; empty means CLINIC_TODAY, else today in
+#   America/Toronto (ISO 8601, e.g. "2026-10-20").
 bargein_decide_ms = 400
 backchannel_max_s = 1.2
 filler_threshold_ms = 300
 cancel_budget_ms = 100
 pause_budget_ms = 50
 teardown_budget_ms = 2000
-# Empty means "use CLINIC_TODAY, else today in America/Toronto".
 today_iso = ""
 
 [playback]
+# lookahead_ms: how far ahead of the clock the pacer may queue audio (> 0).
+# max_chunks: LLM-to-TTS chunks in flight (>= 1).
 lookahead_ms = 200
 max_chunks = 4
 
 [asr]
+# partial_cadence_ms: streaming partial cadence (> 0).
+# max_turn_seconds: audio buffered per caller turn (> 0).
 partial_cadence_ms = 300
 max_turn_seconds = 15.0
 
@@ -51,10 +83,19 @@ max_turn_seconds = 15.0
 # Registry name of the local model (config/models.lock.toml).
 model = "qwen3-4b"
 # Greedy decoding is the product decision; recordings replay only when the
-# sampler matches the values below.
+# sampler matches the values below. max_tokens >= 1, temperature 0..2,
+# top_p 0..1.
 max_tokens = 256
 temperature = 0.0
 top_p = 0.0
 
 [tts]
+# voice: a preset id from config/voices.allowlist (never reference audio).
+# clause_min_words: the first chunk needs at least this many words before a
+#   clause or sentence boundary (>= 1; PRD FR-1.8's four words).
+# first_chunk_max_words: the first chunk is cut after this many words at most
+#   (>= clause_min_words; PRD FR-1.8's twelve words). Later chunks end at
+#   sentence boundaries and have no word cap.
 voice = "af_heart"
+clause_min_words = 4
+first_chunk_max_words = 12

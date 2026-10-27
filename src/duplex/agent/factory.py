@@ -36,7 +36,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from duplex.agent.config import SessionConfig
 from duplex.agent.ports import Tracer
@@ -114,6 +114,7 @@ class EngineSet:
     tools: ToolBackend
     endpointer_config: EndpointerConfig
     session_config: SessionConfig
+    config: AgentFileConfig = field(default_factory=AgentFileConfig)
     _closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
 
     async def aclose(self) -> None:
@@ -126,6 +127,10 @@ class EngineSet:
         while self._closers:
             closer = self._closers.pop()
             await closer()
+
+    def config_summary(self) -> dict[str, Any]:
+        """The active agent configuration: paths, effective SHA-256 and values."""
+        return self.config.summary()
 
     def with_fake_scripts(self, scripts: FakeScripts) -> EngineSet:
         """A per-session copy of this fake-profile set with its own eval script.
@@ -222,6 +227,7 @@ async def load_engines(
         tools=tools,
         endpointer_config=file.endpointer,
         session_config=file.session,
+        config=file,
         _closers=closers,
     )
 
