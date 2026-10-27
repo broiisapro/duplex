@@ -1,9 +1,11 @@
 """``duplex serve``: run the agent API with the real or fake engine profile.
 
 The process loads the engines once, takes ``~/.cache/duplex/gpu.lock`` when the
-real (MLX) engines are used, starts the FastAPI app on the port scheme's agent
-port and holds the lock until the server exits. Ctrl-C is handled by uvicorn;
-the app's lifespan closes every session and releases the engines.
+real (MLX) engines are used, warms every lazy model up (Kokoro and the local
+LLM inside the factory, the speech recogniser here), starts the FastAPI app on
+the port scheme's agent port and holds the lock until the server exits. Ctrl-C
+is handled by uvicorn; the app's lifespan closes every session and releases the
+engines.
 
 ``--config <toml>`` (or ``DUPLEX_AGENT_CONFIG``) is an overlay on
 ``config/agent.toml`` for tuning runs: the resolved effective values and their
@@ -19,7 +21,36 @@ from typing import Any, Literal
 
 import typer
 
-__all__ = ["serve_command"]
+__all__ = ["ASR_WARM_UP_FRAMES", "serve_command"]
+
+
+#: One second of silence through the recogniser at startup, so its 2.5 GB
+#: model is in memory before the first caller speaks (Parakeet and Whisper load
+#: lazily on the first request otherwise).
+ASR_WARM_UP_FRAMES = 50
+
+
+async def _warm_up_asr(engines: Any) -> None:
+    """Load the speech recogniser's model with one second of silence."""
+    import numpy as np
+
+    from duplex.core.types import AudioFrame
+
+    silence = np.zeros(320, dtype=np.int16)
+    stream = engines.asr.open("warm-up")
+    try:
+        for index in range(ASR_WARM_UP_FRAMES):
+            await stream.push(
+                AudioFrame(
+                    pcm=silence,
+                    sample_rate=16000,
+                    t_mono_ns=index * 20_000_000,
+                    turn_id=None,
+                )
+            )
+        await stream.finalize()
+    finally:
+        await stream.aclose()
 
 
 def _profile(raw: str) -> Literal["real", "fake"]:
@@ -87,6 +118,9 @@ async def _serve(
             engines = await load_engines(
                 settings, profile, config=agent_config, clinic_url=clinic_url
             )
+            if profile == "real":
+                typer.echo("duplex serve: warming up the speech recogniser")
+                await _warm_up_asr(engines)
         except Exception as exc:
             typer.echo(
                 f"duplex serve: could not load the {profile} engines: {exc}\n"
