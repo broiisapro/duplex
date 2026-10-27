@@ -154,11 +154,28 @@ def load_suite_scenarios(suite: str | Path) -> list[Scenario]:
     return scenarios
 
 
+def default_export_dir(suite: str | Path) -> Path:
+    """Where a suite's caller audio is exported when ``--export`` is omitted.
+
+    ``ci`` keeps the committed location; every other suite gets its own
+    directory so a local full-suite export cannot overwrite the ci fixtures.
+    """
+    name = Path(str(suite)).stem
+    return DEFAULT_EXPORT if name == "ci" else REPO_ROOT / "evals" / "fixtures" / "audio" / name
+
+
 def suite_utterances(scenarios: list[Scenario]) -> list[tuple[str, int, str, str]]:
-    """Unique ``(scenario_id, turn_index, text, voice)`` caller utterances."""
+    """Unique ``(scenario_id, turn_index, text, voice)`` caller utterances.
+
+    Persona scenarios are skipped: their caller utterances come from the
+    persona LLM at call time, so there is nothing to pre-synthesize and the
+    persona caller synthesizes on the fly.
+    """
     seen: set[tuple[str, str]] = set()
     items: list[tuple[str, int, str, str]] = []
     for scenario in sorted(scenarios, key=lambda item: item.id):
+        if scenario.persona is not None:
+            continue
         for index, turn in enumerate(scenario.turns):
             text = turn.say.strip()
             if not text:
@@ -258,9 +275,16 @@ def synth_cache_command(
         ),
     ] = "ci",
     export: Annotated[
-        Path,
-        typer.Option("--export", help="Directory for the FLAC files and manifest.json."),
-    ] = DEFAULT_EXPORT,
+        Path | None,
+        typer.Option(
+            "--export",
+            help=(
+                "Directory for the FLAC files and manifest.json "
+                "(default: evals/fixtures/audio/<suite>, so a full export never "
+                "overwrites the committed ci export)."
+            ),
+        ),
+    ] = None,
     cache_dir: Annotated[
         Path,
         typer.Option("--cache-dir", help="Where rendered caller clips are cached."),
@@ -284,21 +308,25 @@ def synth_cache_command(
     if not suite_utterances(scenarios):
         typer.echo(f"synth-cache: suite {suite!r} has no caller utterances", err=True)
         raise typer.Exit(1)
+    export_dir = export or default_export_dir(suite)
 
+    import asyncio
+
+    from duplex.models.gpu_lock import GpuLock
     from duplex.tts.kokoro_mlx import KokoroTTS
     from duplex_eval.synth import CallerSynth
 
-    tts = KokoroTTS()
-    synth = CallerSynth(
-        tts,
-        cache_dir,
-        model_revision=model_revision,
-        export_dir=export,
-        use_export=False,
-    )
-    import asyncio
-
-    result = asyncio.run(export_suite(suite, export, synth, max_bytes=int(max_mib * MIB)))
+    # Kokoro is a real model: serialize with every other real-model process.
+    with GpuLock():
+        tts = KokoroTTS()
+        synth = CallerSynth(
+            tts,
+            cache_dir,
+            model_revision=model_revision,
+            export_dir=export_dir,
+            use_export=False,
+        )
+        result = asyncio.run(export_suite(suite, export_dir, synth, max_bytes=int(max_mib * MIB)))
     typer.echo(
         f"SYNTH-CACHE: {result.n_clips} clips, {result.total_mib:.2f} MiB -> {result.directory}"
     )

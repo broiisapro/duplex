@@ -16,7 +16,13 @@ from duplex.core.types import AudioFrame
 from duplex.testing.fakes import FakeTTS
 from duplex.testing.fixtures import silence_pcm, tone_pcm
 from duplex_eval.cli import app as duplex_eval_app
-from duplex_eval.cli.synth_cache import export_suite, load_suite_scenarios, suite_utterances
+from duplex_eval.cli.synth_cache import (
+    DEFAULT_EXPORT,
+    default_export_dir,
+    export_suite,
+    load_suite_scenarios,
+    suite_utterances,
+)
 from duplex_eval.synth import (
     AGENT_VOICE,
     FAKE_CALLER_MS_PER_WORD,
@@ -295,3 +301,23 @@ def test_clip_reports_last_speech_sample() -> None:
     assert clip.speech_duration_s == pytest.approx(10 / SAMPLE_RATE)
     assert clip.duration_s == pytest.approx(1000 / SAMPLE_RATE)
     assert clip.frame_offsets()[:2] == [0, 320]
+
+
+def test_full_suite_export_skips_personas() -> None:
+    scenarios = load_suite_scenarios("full")
+    assert len(scenarios) == 48
+    persona_ids = {scenario.id for scenario in scenarios if scenario.persona is not None}
+    assert persona_ids
+
+    items = suite_utterances(scenarios)
+    assert items
+    assert not persona_ids & {scenario_id for scenario_id, _index, _text, _voice in items}
+    assert len({scenario_id for scenario_id, _index, _text, _voice in items}) == 42
+
+
+def test_default_export_dir_keeps_ci_and_gives_each_suite_its_own() -> None:
+    assert default_export_dir("ci") == DEFAULT_EXPORT
+    full = default_export_dir("full")
+    assert full != DEFAULT_EXPORT
+    assert full.name == "full"
+    assert full.parent.name == "audio"

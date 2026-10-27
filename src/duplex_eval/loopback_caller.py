@@ -24,7 +24,7 @@ import asyncio
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from duplex.agent.config import SessionConfig
 from duplex.agent.ports import NullTracer, ToolPolicyPort, Tracer
@@ -140,6 +140,7 @@ class LoopbackCaller:
         session_config: SessionConfig | None = None,
         engine_profile: EngineProfile = "fake",
         settings: Settings | None = None,
+        real_engines: Any | None = None,
     ) -> None:
         self._clock = clock
         self._engines = engines
@@ -148,6 +149,9 @@ class LoopbackCaller:
         self._session_config = session_config
         self._profile = engine_profile
         self._settings = settings
+        #: A preloaded real-engine set shared across calls (the roundtrip
+        #: command and its test reuse the models instead of reloading them).
+        self._real_engines = real_engines
 
     @property
     def profile(self) -> EngineProfile:
@@ -245,7 +249,10 @@ class LoopbackCaller:
                 "(src/duplex/agent/factory.py), which is not on main yet"
             ) from exc
         settings = self._settings or Settings.from_env()
-        engines_set = await load_engines(settings, "real")
+        owns_engines = self._real_engines is None
+        engines_set = self._real_engines
+        if engines_set is None:
+            engines_set = await load_engines(settings, "real")
         session_id = session_id or f"loopback-{scenario.id}"
         transport, caller = loopback_pair(self._clock, session_id=session_id)
         session = build_session(
@@ -261,7 +268,8 @@ class LoopbackCaller:
                 session, caller, scenario, synth, turn_source, hearer, timeout_s
             )
         finally:
-            await engines_set.aclose()
+            if owns_engines:
+                await engines_set.aclose()
         return self._call(scenario, outcome, session, transport, caller, session_id)
 
     async def _drive(

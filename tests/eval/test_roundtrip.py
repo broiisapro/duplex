@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+from pathlib import Path
 
 import numpy as np
 import pytest
+import soundfile as sf
 from typer.testing import CliRunner
 
-from duplex.core.types import AudioFrame
+from duplex.core.types import ASREvent, AudioFrame
 from duplex_eval.cli import app as duplex_eval_app
-from duplex_eval.records import CallRecord, ReceivedFrame
+from duplex_eval.records import CallRecord, InjectedUtterance, ReceivedFrame
 from duplex_eval.roundtrip import (
     RoundtripReport,
     TurnAudio,
@@ -21,8 +24,11 @@ from duplex_eval.roundtrip import (
     expected_ms_from_words,
     report_line,
     run_roundtrip,
+    trace_turn_durations,
     word_error_rate,
 )
+from duplex_eval.runner import SessionRuntimeStats
+from duplex_eval.synth import FakeCallerSynth
 
 RATE = 24000
 
@@ -178,3 +184,172 @@ def test_run_roundtrip_rejects_zero_calls() -> None:
 def test_frame_dbfs_and_audioframe_helpers_are_consistent() -> None:
     frame = AudioFrame(pcm=_tone(20.0), sample_rate=RATE, t_mono_ns=0)
     assert frame.duration_ms == pytest.approx(20.0)
+
+
+class _StubStream:
+    async def push(self, _frame: AudioFrame) -> None:
+        return None
+
+    async def finalize(self) -> ASREvent:
+        return ASREvent(kind="final", text="Hello there.", t_mono_ns=0, turn_id=0)
+
+    async def aclose(self) -> None:
+        return None
+
+
+class _StubASR:
+    name = "stub"
+
+    def open(self, _session_id: str) -> _StubStream:
+        return _StubStream()
+
+
+def _livekit_record() -> CallRecord:
+    frames = [
+        ReceivedFrame(t_ns=index * 20_000_000, rms_dbfs=-20.0, n_samples=480, sample_rate=RATE)
+        for index in range(50)
+    ]
+    return CallRecord(
+        scenario_id="roundtrip_hours",
+        session_id="live-session",
+        caller_voice="am_adam",
+        utterances=[
+            InjectedUtterance(
+                index=0,
+                text="What are your opening hours?",
+                kind="turn",
+                first_sample_ns=0,
+                last_sample_ns=1_000_000,
+            )
+        ],
+        frames=frames,
+        events=[
+            {
+                "t_ns": 0,
+                "event": {
+                    "v": 1,
+                    "type": "agent.text",
+                    "session_id": "live-session",
+                    "seq": 1,
+                    "turn_id": 0,
+                    "chunk_index": 0,
+                    "text": "Hello there.",
+                    "played": True,
+                },
+            }
+        ],
+        ended_reason="agent_end_call",
+    )
+
+
+async def test_livekit_real_roundtrip_uses_server_stats_for_duration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    record = _livekit_record()
+
+    class FakeLiveKitCaller:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def run(
+            self,
+            _scenario: object,
+            _synth: object,
+            *,
+            agent_audio_path: Path,
+            timeout_s: float,
+            tail_silence_ms: float | None = None,
+        ) -> CallRecord:
+            del timeout_s, tail_silence_ms
+            sf.write(str(agent_audio_path), _tone(1000.0), RATE, subtype="PCM_16")
+            return record
+
+    async def fake_stats(
+        _agent_url: str, session_id: str, **_kwargs: object
+    ) -> tuple[SessionRuntimeStats, None]:
+        return SessionRuntimeStats(session_id=session_id, outbound_frames=50), None
+
+    monkeypatch.setattr("duplex_eval.caller.LiveKitCaller", FakeLiveKitCaller)
+    monkeypatch.setattr("duplex_eval.runner.fetch_session_stats", fake_stats)
+
+    report = await run_roundtrip(
+        transport="livekit",
+        engines="real",
+        n=1,
+        out_dir=tmp_path,
+        synth=FakeCallerSynth(),
+        asr=_StubASR(),  # type: ignore[arg-type]
+    )
+
+    assert report.passed, report.line() + str(report.failures)
+    assert report.wer == pytest.approx(0.0)
+    assert report.duration_error == pytest.approx(0.0)
+    assert any("server outbound frames" in note for note in report.notes)
+
+
+async def test_livekit_real_roundtrip_reports_missing_stats(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    record = _livekit_record()
+
+    class FakeLiveKitCaller:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def run(
+            self,
+            _scenario: object,
+            _synth: object,
+            *,
+            agent_audio_path: Path,
+            timeout_s: float,
+            tail_silence_ms: float | None = None,
+        ) -> CallRecord:
+            del timeout_s, tail_silence_ms
+            sf.write(str(agent_audio_path), _tone(1000.0), RATE, subtype="PCM_16")
+            return record
+
+    async def no_stats(_agent_url: str, _session_id: str, **_kwargs: object) -> tuple[None, str]:
+        return None, "session stats unavailable: HTTP 404 (server exposes none)"
+
+    monkeypatch.setattr("duplex_eval.caller.LiveKitCaller", FakeLiveKitCaller)
+    monkeypatch.setattr("duplex_eval.runner.fetch_session_stats", no_stats)
+
+    report = await run_roundtrip(
+        transport="livekit",
+        engines="real",
+        n=1,
+        out_dir=tmp_path,
+        synth=FakeCallerSynth(),
+        asr=_StubASR(),  # type: ignore[arg-type]
+    )
+
+    assert report.duration_error is None
+    assert any("duration not measured" in note for note in report.notes)
+
+
+def test_trace_turn_durations_reads_the_local_server_trace(tmp_path: Path) -> None:
+    session = "abc123"
+    directory = tmp_path / session
+    directory.mkdir()
+    (directory / "trace.v1.json").write_text(
+        json.dumps(
+            {
+                "turns": [
+                    {
+                        "turn_id": 0,
+                        "t": {"first_frame_out": 1_000_000_000, "playback_done": 3_000_000_000},
+                    },
+                    {"turn_id": 1, "t": {"first_frame_out": None, "playback_done": 4_000_000_000}},
+                    {
+                        "turn_id": 2,
+                        "t": {"first_frame_out": 4_000_000_000, "playback_done": 4_500_000_000},
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert trace_turn_durations(session, runs_dir=tmp_path) == {0: 2000.0, 2: 500.0}
+    assert trace_turn_durations("missing", runs_dir=tmp_path) == {}
