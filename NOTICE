@@ -45,3 +45,10 @@ Third-party models used (downloaded at runtime, not vendored):
   pinned dependency wheel, not downloaded at runtime)
   https://github.com/explosion/spacy-models
   Licence: MIT
+
+--------------------------------------------------------------------------------
+
+Third-party data used (downloaded at runtime, not vendored):
+
+- LibriSpeech test-clean (speech recognition benchmark data) — https://www.openslr.org/12 — Licence: CC-BY-4.0 (Vassil Panayotov et al., ICASSP 2015)
+

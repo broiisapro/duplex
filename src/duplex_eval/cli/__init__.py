@@ -15,6 +15,7 @@ from duplex_eval.cli import (
     asr_bench,
     check,
     compare,
+    datasets,
     report,
     roundtrip,
     run,
@@ -32,6 +33,7 @@ app.command("run")(run.run_command)
 app.command("check")(check.check_command)
 app.command("report")(report.report_command)
 app.command("asr-bench")(asr_bench.asr_bench_command)
+app.add_typer(datasets.datasets_app, name="datasets")
 app.add_typer(scenarios.scenarios_app, name="scenarios")
 app.command("roundtrip")(roundtrip.roundtrip_command)
 app.command("compare")(compare.compare_command)
