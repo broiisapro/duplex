@@ -47,6 +47,9 @@ FIXTURES = REPO_ROOT / "fixtures" / "audio"
 TURN_BUDGET_S = 15.0
 #: ASR audio floor for the agent's speech (the disclosure is loud Kokoro audio).
 LOUD_RMS_DBFS = -45.0
+#: ``fixtures/audio/hours.wav``'s speech bounds (``labels.json``), in ms.
+HOURS_SPEECH_START_MS = 920
+HOURS_SPEECH_END_MS = 2_320
 #: LiveKit does not buffer media for a not-yet-subscribed track, so the caller
 #: stays silent for a moment after publishing its microphone: the agent has
 #: subscribed by the time the fixture's speech starts.
@@ -258,19 +261,17 @@ def _listening(caller: Caller) -> bool:
 def hours_with_repeat(pcm: np.ndarray, sample_rate: int) -> np.ndarray:
     """The hours fixture with its speech restated once.
 
-    ``fixtures/audio/hours.wav`` is 1.4 s of speech between 0.5 s of silence on
-    each side; a real turn is 1.7 s of audio ending ~0.3 s after the speech, and
+    ``fixtures/audio/hours.wav`` is 1.4 s of speech between silence on either
+    side; a real turn is 1.7 s of audio ending ~0.3 s after the speech, and
     Parakeet's batch decoder can return an empty transcript for exactly that
     trailing-silence length (the same clip padded with 0.3 s of silence decodes
     correctly). Restating the question keeps the fixture's audio and makes the
     turn long enough for a stable transcript.
     """
     per_ms = sample_rate // 1000
-    return np.ascontiguousarray(
-        np.concatenate(
-            [pcm[: 2_320 * per_ms], pcm[920 * per_ms : 2_320 * per_ms], pcm[2_320 * per_ms :]]
-        )
-    )
+    start = HOURS_SPEECH_START_MS * per_ms
+    end = HOURS_SPEECH_END_MS * per_ms
+    return np.ascontiguousarray(np.concatenate([pcm[:end], pcm[start:end], pcm[end:]]))
 
 
 async def wait_for(predicate: Callable[[], bool], *, timeout_s: float) -> bool:
