@@ -64,6 +64,15 @@ def run_command(
         str | None,
         typer.Option(help="Clinic base URL (default: the port scheme's clinic port)."),
     ] = None,
+    llm_fixtures_dir: Annotated[
+        Path | None,
+        typer.Option(
+            help=(
+                "Recorded-LLM fixture file or directory for fake-engine sessions "
+                "(default: evals/fixtures/llm/<suite> when --llm recorded)."
+            )
+        ),
+    ] = None,
 ) -> None:
     """Run an evaluation suite with simulated callers."""
     from duplex_eval.runner import RunError, RunOptions, parse_levels, run_suite, validate_options
@@ -82,6 +91,7 @@ def run_command(
             caller_hears=caller_hears,  # type: ignore[arg-type]
             agent_url=agent_url,
             clinic_url=clinic_url,
+            llm_fixtures_dir=llm_fixtures_dir,
         )
         validate_options(options)
     except RunError as exc:
