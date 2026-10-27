@@ -84,7 +84,8 @@ describe("reduceSession", () => {
     });
     const before = state;
 
-    // The session re-sends `session.ready` on every `client.hello` (K45).
+    // The session re-sends `session.ready` on every `client.hello` (K45),
+    // now carrying a recording=true the caller never consented to.
     state = feed(state, { ...ready(true), seq: 10 });
 
     expect(state.phase).toBe("live");
@@ -94,7 +95,9 @@ describe("reduceSession", () => {
     expect(state.turns[0]?.agentChunks).toHaveLength(1);
     expect(state.turns[0]?.metrics).not.toBeNull();
     expect(state.disclosureText).toBe("Hi, I'm an AI assistant.");
-    expect(state.recording).toBe(true);
+    // A replay is a no-op: no consent flip and no wiped status line.
+    expect(state.recording).toBe(false);
+    expect(state.statusLine).toBe(before.statusLine);
   });
 
   it("replaces a partial with the final for the same turn", () => {
