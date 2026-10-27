@@ -161,7 +161,17 @@ jobs:
       - name: Derive this job's port base
         run: echo "DUPLEX_PORT_BASE=$(sh infra/ci-port-base.sh)" >> "$GITHUB_ENV"
       - name: Per-runner cache paths
-        run: echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/duplex-ci/ms-playwright-${RUNNER_NAME}" >> "$GITHUB_ENV"
+        # The browser specs talk to a fake-engine agent, whose Silero VAD and
+        # Smart Turn are the real ONNX models of the ci profile, and to the
+        # real clinic backend.
+        run: |
+          echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/duplex-ci/ms-playwright-${RUNNER_NAME}" >> "$GITHUB_ENV"
+          echo "UV_CACHE_DIR=$HOME/.cache/duplex-ci/uv-${RUNNER_NAME}" >> "$GITHUB_ENV"
+          echo "DUPLEX_MODELS_DIR=$HOME/.cache/duplex-ci/models" >> "$GITHUB_ENV"
+      - name: Python toolchain (uv)
+        run: uv sync --all-packages --frozen
+      - name: CI model profile (Silero + Smart Turn, ~11 MB)
+        run: uv run duplex models pull --profile ci
       - name: Node toolchain (fnm) and pnpm (corepack)
         run: |
           eval "$(fnm env --shell bash)"
@@ -180,9 +190,51 @@ jobs:
         run: pnpm -C web build
       - name: Install Playwright Chromium (per-runner cache)
         run: pnpm -C web exec playwright install chromium
-      - name: Browser e2e
-        run: pnpm -C web e2e
+      # A cancelled job may have left its stack behind; this runner's base is
+      # fixed, so this can only ever remove this runner's own stack.
+      - name: Remove a stale stack from a cancelled earlier run
+        continue-on-error: true
+        run: make infra-down
+      - name: Start infrastructure (LiveKit + Jaeger)
+        run: make infra-up
+      - name: Browser e2e against the fake-engine agent
+        # `pnpm e2e` is the two fake-agent specs (session.spec.ts and
+        # trace.spec.ts); the mock-room specs run in `pnpm e2e:mock` and need
+        # no backend. The clinic and agent live for exactly this step.
+        run: |
+          set -euo pipefail
+          eval "$(sh infra/ports.sh)"
+          CLINIC_ADMIN=1 uv run clinic serve --seed 1234 \
+            > "$RUNNER_TEMP/duplex-clinic.log" 2>&1 &
+          clinic=$!
+          uv run duplex serve --engines fake \
+            > "$RUNNER_TEMP/duplex-agent.log" 2>&1 &
+          agent=$!
+          cleanup() {
+            kill "$clinic" "$agent" 2>/dev/null || true
+            wait "$clinic" "$agent" 2>/dev/null || true
+          }
+          trap cleanup EXIT INT TERM
+          healthy=0
+          for _ in $(seq 1 90); do
+            if curl -sf "http://127.0.0.1:${AGENT_PORT}/api/health" | grep -q '"ok":true'; then
+              healthy=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$healthy" -ne 1 ]; then
+            echo "web: the fake-engine agent did not become healthy" >&2
+            cat "$RUNNER_TEMP/duplex-agent.log" >&2
+            cat "$RUNNER_TEMP/duplex-clinic.log" >&2
+            exit 1
+          fi
+          curl -sf "http://127.0.0.1:${CLINIC_PORT}/services" > /dev/null
+          pnpm -C web e2e
       - name: Static trace explorer (pages build)
         # No agent and no API: the build bundles fixtures/traces/ and the spec
         # serves dist-pages/ itself.
         run: pnpm -C web e2e:pages
+      - name: Stop infrastructure
+        if: always()
+        run: make infra-down

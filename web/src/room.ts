@@ -28,7 +28,7 @@ import {
   type RemoteTrackPublication,
 } from "livekit-client";
 
-import { requestSession, type SessionResponse } from "./api";
+import { requestSession, type EvalScript, type SessionResponse } from "./api";
 import type { ServerEvent } from "./gen/events";
 import { parseServerEventPayload, withClientMeta, type ClientEventBody } from "./validate";
 
@@ -48,6 +48,8 @@ export interface ConnectOptions {
   /** Fired when the transport drops (not on a caller-initiated hang-up). */
   onDisconnected?: (reason: string) => void;
   voice?: string;
+  /** Test-only scripted session; api.ts forwards it only to a fake-engine server. */
+  evalScript?: EvalScript;
   fetchFn?: typeof fetch;
   /** Injected by tests; defaults to `new Room()`. */
   createRoom?: () => RoomLike;
@@ -71,6 +73,7 @@ function describeDisconnect(reason: unknown): string {
 export async function connect(options: ConnectOptions): Promise<RoomConnection> {
   const session = await requestSession(options.agentBase, {
     voice: options.voice,
+    evalScript: options.evalScript,
     fetchFn: options.fetchFn,
   });
 

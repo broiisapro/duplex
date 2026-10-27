@@ -1,6 +1,6 @@
 import "./style.css";
 
-import { resolveAgentBaseUrl, SessionCapacityError, SessionRequestError } from "./api";
+import { resolveAgentBaseUrl, resolveEvalScript, SessionCapacityError, SessionRequestError } from "./api";
 import { createMockRoom, type MockRoom } from "./dev/mockRoom";
 import { connect, type RoomConnection } from "./room";
 import {
@@ -23,6 +23,9 @@ export const APP_NAME = "Duplex";
 
 const search = new URLSearchParams(window.location.search);
 const MOCK_MODE = search.get("mock") === "1";
+// Test-only: `?eval=<name>` asks a fake-engine agent for a scripted session.
+// api.ts only forwards it when `/api/health` reports fake engines.
+const EVAL_SCRIPT = MOCK_MODE ? null : resolveEvalScript(search);
 
 let state: SessionState = initialSessionState();
 let mockRoom: MockRoom | null = null;
@@ -71,6 +74,7 @@ async function startSession(): Promise<void> {
       agentBase: resolveAgentBaseUrl(window.location, search),
       audioElement: byId<HTMLAudioElement>("agent-audio"),
       onEvent: (event) => apply({ type: "session-event", event }),
+      evalScript: EVAL_SCRIPT ?? undefined,
       onDisconnected: (reason) => {
         if (connection === joining) connection = null;
         apply({ type: "disconnected", reason });

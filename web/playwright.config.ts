@@ -11,11 +11,18 @@ const ci = !!process.env.CI;
 const webPort = resolveWebPort(process.env.DUPLEX_PORT_BASE);
 const baseURL = `http://127.0.0.1:${webPort}`;
 
-// The `real` project (wave-05) feeds the browser a fake microphone playing
-// this fixture; it is not part of the default `pnpm e2e` run.
+// A fake microphone is a WAV file: Chromium plays it as the capture device,
+// so the agent hears `hours.wav` without a person in the room.
 const fakeAudioCapture = fileURLToPath(
   new URL("../fixtures/audio/hours.wav", import.meta.url),
 );
+
+const fakeDeviceArgs = [
+  "--use-fake-ui-for-media-stream",
+  "--use-fake-device-for-media-stream",
+  `--use-file-for-fake-audio-capture=${fakeAudioCapture}`,
+  "--autoplay-policy=no-user-gesture-required",
+];
 
 // `e2e:pages` serves the static trace-explorer build from inside its own spec,
 // so the app's preview server (and its build) is not needed for that run.
@@ -36,32 +43,38 @@ export default defineConfig({
   },
   projects: [
     {
+      // `pnpm e2e`: the two fake-engine specs (an agent server must be
+      // running on this port base — CI's web job starts it). `real/` has its
+      // own project and needs a real-engine `make dev`.
       name: "chromium",
-      testIgnore: [/real\//, /pages\.spec\.ts$/],
+      testMatch: /(^|\/)(session|trace)\.spec\.ts$/,
+      testIgnore: /(^|\/)real\//,
+      use: {
+        ...devices["Desktop Chrome"],
+        launchOptions: { args: fakeDeviceArgs },
+      },
+    },
+    {
+      // `pnpm e2e:mock`: the deterministic in-page mock room, no backend.
+      name: "mock",
+      testMatch: /(^|\/)mock\/.*\.spec\.ts$/,
       use: { ...devices["Desktop Chrome"] },
     },
     {
-      // Fake-mic variant for the wave-05 real-agent spec; run explicitly
-      // with `pnpm e2e:real`.
+      // `pnpm e2e:real`: the same fake mic against a running `make dev`
+      // (real engines). Never part of CI.
       name: "real",
       testDir: "./e2e/real",
       use: {
         ...devices["Desktop Chrome"],
-        launchOptions: {
-          args: [
-            "--use-fake-ui-for-media-stream",
-            "--use-fake-device-for-media-stream",
-            `--use-file-for-fake-audio-capture=${fakeAudioCapture}`,
-            "--autoplay-policy=no-user-gesture-required",
-          ],
-        },
+        launchOptions: { args: fakeDeviceArgs },
       },
     },
     {
-      // The static trace-explorer build, served by the spec from
-      // `dist-pages/` on an ephemeral port (`pnpm e2e:pages`).
+      // `pnpm e2e:pages`: the static trace-explorer build, served by the
+      // spec itself from `dist-pages/` on an ephemeral port.
       name: "pages",
-      testMatch: /pages\.spec\.ts$/,
+      testMatch: /(^|\/)pages\.spec\.ts$/,
       use: { ...devices["Desktop Chrome"] },
     },
   ],
@@ -71,7 +84,10 @@ export default defineConfig({
         // Serve the built app; the port comes from vite.config.ts (same scheme).
         command: "pnpm build && pnpm preview",
         url: baseURL,
-        reuseExistingServer: false,
+        // `make dev` already serves this URL; a local `e2e:real` run must
+        // reuse it instead of fighting it for the port. CI always starts its
+        // own server.
+        reuseExistingServer: !ci,
         timeout: 120_000,
       },
 });

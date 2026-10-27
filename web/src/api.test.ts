@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   isSessionResponse,
+  reportsFakeEngines,
   requestSession,
   resolveAgentBaseUrl,
+  resolveEvalScript,
   SessionCapacityError,
   SessionRequestError,
 } from "./api";
@@ -125,5 +127,156 @@ describe("requestSession", () => {
       async () => new Response("<html>nope</html>", { status: 200 }),
     ) as unknown as typeof fetch;
     await expect(requestSession("http://a", { fetchFn: htmlFn })).rejects.toThrow(/not JSON/);
+  });
+});
+
+const HOURS_SCRIPT = {
+  scenario_id: "faq_hours",
+  asr_turns: ["What are your hours on Saturday?"],
+};
+
+function healthResponse(models: Record<string, string>): Response {
+  return jsonResponse({ ok: true, models, sessions: { active: 0 } });
+}
+
+const REAL_MODELS = {
+  "silero-vad": "loaded",
+  "smart-turn": "loaded",
+  parakeet: "loaded",
+  kokoro: "loaded",
+  "qwen3-4b": "loaded",
+};
+
+const FAKE_MODELS = {
+  "silero-vad": "loaded",
+  "smart-turn": "loaded",
+  fake: "loaded",
+  scripted: "loaded",
+};
+
+type FetchCall = [string, RequestInit | undefined];
+
+/** A fetch double serving GET /api/health and one or more POST /api/session bodies. */
+function stackFetch(
+  health: Response | (() => Response),
+  sessions: Array<() => Response>,
+): { fetchFn: typeof fetch; calls: FetchCall[] } {
+  const calls: FetchCall[] = [];
+  const fetchFn = (async (url: string, init?: RequestInit) => {
+    calls.push([url, init]);
+    if (url.endsWith("/api/health")) {
+      return typeof health === "function" ? health() : health.clone();
+    }
+    const next = sessions.shift();
+    if (next === undefined) throw new Error(`unexpected extra request to ${url}`);
+    return next();
+  }) as unknown as typeof fetch;
+  return { fetchFn, calls };
+}
+
+function sessionBodies(calls: FetchCall[]): Record<string, unknown>[] {
+  return calls
+    .filter(([url]) => url.endsWith("/api/session"))
+    .map(([, init]) => JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+}
+
+describe("resolveEvalScript", () => {
+  it("returns the named script and ignores an absent, empty or unknown flag", () => {
+    expect(resolveEvalScript(new URLSearchParams("eval=hours"))).toEqual(HOURS_SCRIPT);
+    expect(resolveEvalScript(new URLSearchParams(""))).toBeNull();
+    expect(resolveEvalScript(new URLSearchParams("eval="))).toBeNull();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(resolveEvalScript(new URLSearchParams("eval=nope"))).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+});
+
+describe("reportsFakeEngines", () => {
+  it("accepts only a model table that names the fake engine", () => {
+    expect(reportsFakeEngines({ ok: true, models: FAKE_MODELS })).toBe(true);
+    expect(reportsFakeEngines({ ok: true, models: REAL_MODELS })).toBe(false);
+    expect(reportsFakeEngines({ ok: true })).toBe(false);
+    expect(reportsFakeEngines(null)).toBe(false);
+  });
+});
+
+describe("requestSession eval scripts", () => {
+  it("forwards the script to a fake-engine server", async () => {
+    const { fetchFn, calls } = stackFetch(healthResponse(FAKE_MODELS), [
+      () => jsonResponse(SESSION),
+    ]);
+    await requestSession("http://127.0.0.1:8080", { evalScript: HOURS_SCRIPT, fetchFn });
+    expect(calls[0]?.[0]).toBe("http://127.0.0.1:8080/api/health");
+    expect(sessionBodies(calls)).toEqual([
+      {
+        eval: {
+          scenario_id: "faq_hours",
+          asr_turns: ["What are your hours on Saturday?"],
+          llm_fixtures_dir: null,
+        },
+      },
+    ]);
+  });
+
+  it("never forwards the script to a server that reports real engines", async () => {
+    const { fetchFn, calls } = stackFetch(healthResponse(REAL_MODELS), [
+      () => jsonResponse(SESSION),
+    ]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await requestSession("http://127.0.0.1:8080", { evalScript: HOURS_SCRIPT, fetchFn });
+    expect(sessionBodies(calls)).toEqual([{}]);
+    expect(warn).toHaveBeenCalledWith(
+      "[duplex] eval script ignored: the agent does not report fake engines",
+    );
+    warn.mockRestore();
+  });
+
+  it("does not probe health when no script was asked for", async () => {
+    const fetchFn = vi.fn(async () => jsonResponse(SESSION)) as unknown as typeof fetch;
+    await requestSession("http://a", { voice: "af_heart", fetchFn });
+    const calls = (fetchFn as unknown as ReturnType<typeof vi.fn>).mock
+      .calls as unknown as FetchCall[];
+    expect(calls.map(([url]) => url)).toEqual(["http://a/api/session"]);
+    expect(sessionBodies(calls)).toEqual([{ voice: "af_heart" }]);
+  });
+
+  it("treats an unreachable health endpoint as a real server", async () => {
+    const { fetchFn, calls } = stackFetch(
+      () => {
+        throw new Error("connection refused");
+      },
+      [() => jsonResponse(SESSION)],
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await requestSession("http://a", { evalScript: HOURS_SCRIPT, fetchFn });
+    expect(sessionBodies(calls)).toEqual([{}]);
+    warn.mockRestore();
+  });
+
+  it("retries without the script when the server rejects it", async () => {
+    const { fetchFn, calls } = stackFetch(healthResponse(FAKE_MODELS), [
+      () => jsonResponse({ error: "eval_scripts_require_fake_engines" }, 400),
+      () => jsonResponse(SESSION),
+    ]);
+    const session = await requestSession("http://a", {
+      evalScript: HOURS_SCRIPT,
+      voice: "af_heart",
+      fetchFn,
+    });
+    expect(session).toEqual(SESSION);
+    const bodies = sessionBodies(calls);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toHaveProperty("eval");
+    expect(bodies[1]).toEqual({ voice: "af_heart" });
+  });
+
+  it("keeps other 400s as failures", async () => {
+    const { fetchFn } = stackFetch(healthResponse(FAKE_MODELS), [
+      () => jsonResponse({ error: "unknown_voice", allowed: [] }, 400),
+    ]);
+    await expect(
+      requestSession("http://a", { evalScript: HOURS_SCRIPT, fetchFn }),
+    ).rejects.toMatchObject({ status: 400 });
   });
 });
