@@ -877,11 +877,10 @@ async def _one_call(
 def _with_level(record: CallRecord, level: int) -> CallRecord:
     """Attach the concurrency level the call ran at (wave-05 interface section 4).
 
-    ``CallRecord.level`` is agent j's wave-05 addition; ``setattr`` keeps this
-    compatible with the pre-field model on ``main`` while the runner-side
-    ``level_by_session`` table stays authoritative for the summary.
+    ``CallRecord.level`` carries the concurrency level of the call; the
+    runner-side ``level_by_session`` table stays authoritative for the summary.
     """
-    record.level = level  # type: ignore[attr-defined]
+    record.level = level
     return record
 
 
