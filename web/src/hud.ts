@@ -64,12 +64,16 @@ export interface HudLayout {
   count: number;
 }
 
-export function computeStageBars(stages: Partial<Record<StageKey, number>>): StageBar[] {
+export function computeStageBars(
+  stages: Partial<Record<StageKey, number | null>>,
+): StageBar[] {
   let cursor = 0;
   const bars: StageBar[] = [];
   for (const key of STAGE_ORDER) {
     const raw = stages[key];
-    const missing = raw === undefined;
+    // A partial waterfall omits unmeasured stages; an explicit null is the
+    // same thing on the wire, so both render as a gap.
+    const missing = raw === undefined || raw === null;
     const valueMs = missing || raw === 0 ? 0 : raw;
     bars.push({ key, label: STAGE_LABELS[key], startMs: cursor, valueMs, missing });
     cursor += valueMs;
@@ -78,10 +82,11 @@ export function computeStageBars(stages: Partial<Record<StageKey, number>>): Sta
 }
 
 export function computeTurnBars(metrics: TurnMetricsEvent): TurnBars {
-  const stages = (metrics.stages_ms ?? {}) as Partial<Record<StageKey, number>>;
+  const stages = (metrics.stages_ms ?? {}) as Partial<Record<StageKey, number | null>>;
   return {
     turnId: metrics.turn_id,
-    totalMs: metrics.v2v_server_ms,
+    // Also absent on a partial waterfall (no first audio frame to total up).
+    totalMs: metrics.v2v_server_ms ?? 0,
     interrupted: metrics.interrupted,
     bars: computeStageBars(stages),
   };
@@ -99,7 +104,10 @@ export function percentile(sorted: readonly number[], fraction: number): number 
 }
 
 export function buildHudLayout(all: readonly TurnMetricsEvent[]): HudLayout {
-  const totals = all.map((metrics) => metrics.v2v_server_ms).sort((a, b) => a - b);
+  const totals = all.flatMap((metrics) =>
+    typeof metrics.v2v_server_ms === "number" ? [metrics.v2v_server_ms] : [],
+  );
+  totals.sort((a, b) => a - b);
   const turns = all.slice(-HUD_TURN_LIMIT).map(computeTurnBars);
   return {
     turns,

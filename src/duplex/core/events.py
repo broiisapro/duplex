@@ -99,32 +99,52 @@ class ToolResultEvent(EventBase):
     summary: str
 
 
+def _is_none(value: object) -> bool:
+    """``exclude_if`` predicate: omit unknown optional metrics from the wire."""
+    return value is None
+
+
 class StagesMs(BaseModel):
     """Per-stage server durations in milliseconds for one agent turn.
 
     The keys are the PRD section 9 stage names; ``v2v_server_ms`` on
     :class:`TurnMetricsEvent` is the server-side sum, not the caller-measured
     voice-to-voice latency (which only the caller's clock may compute).
+
+    Every stage is optional: a turn that never reached a stage (interrupted
+    before the first audio frame, disclosure with no caller speech, detector
+    skipped in silence mode) leaves that key out instead of reporting a zero it
+    did not measure.  The model accepts an explicit ``null`` for the same
+    reason but never writes one: serialization omits unknown stages.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    endpoint: float
-    asr_final: float
-    eot_decision: float
-    llm_ttft: float
-    tts_first_audio: float
-    first_frame_out: float
+    endpoint: float | None = Field(default=None, exclude_if=_is_none)
+    asr_final: float | None = Field(default=None, exclude_if=_is_none)
+    eot_decision: float | None = Field(default=None, exclude_if=_is_none)
+    llm_ttft: float | None = Field(default=None, exclude_if=_is_none)
+    tts_first_audio: float | None = Field(default=None, exclude_if=_is_none)
+    first_frame_out: float | None = Field(default=None, exclude_if=_is_none)
 
 
 class TurnMetricsEvent(EventBase):
-    """Per-turn latency waterfall, sent when the agent turn completes."""
+    """Per-turn latency waterfall, sent for every turn, complete or not.
+
+    ``stages_ms`` keeps the stages that were measured; ``v2v_server_ms`` is
+    omitted when the turn never produced a first audio frame (so the server
+    span cannot be computed), and ``server_pause_ms`` is the VAD SpeechStart →
+    ``clear_playback()`` latency of the barge-in that paused or ended this turn
+    (the latest one), omitted when no barge-in touched the turn.  Both are
+    measured on the server clock only.
+    """
 
     type: Literal["turn.metrics"] = "turn.metrics"
     turn_id: int = Field(ge=0)
     interrupted: bool
     stages_ms: StagesMs
-    v2v_server_ms: float
+    server_pause_ms: float | None = Field(default=None, exclude_if=_is_none)
+    v2v_server_ms: float | None = Field(default=None, exclude_if=_is_none)
 
 
 class GuardrailEvent(EventBase):

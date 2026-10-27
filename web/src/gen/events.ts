@@ -99,17 +99,25 @@ export interface ToolResultEvent {
   v?: 1;
 }
 /**
- * Per-turn latency waterfall, sent when the agent turn completes.
+ * Per-turn latency waterfall, sent for every turn, complete or not.
+ *
+ * ``stages_ms`` keeps the stages that were measured; ``v2v_server_ms`` is
+ * omitted when the turn never produced a first audio frame (so the server
+ * span cannot be computed), and ``server_pause_ms`` is the VAD SpeechStart →
+ * ``clear_playback()`` latency of the barge-in that paused or ended this turn
+ * (the latest one), omitted when no barge-in touched the turn.  Both are
+ * measured on the server clock only.
  */
 export interface TurnMetricsEvent {
   interrupted: boolean;
   seq: number;
+  server_pause_ms?: number | null;
   session_id: string;
   stages_ms: StagesMs;
   turn_id: number;
   type?: "turn.metrics";
   v?: 1;
-  v2v_server_ms: number;
+  v2v_server_ms?: number | null;
 }
 /**
  * Per-stage server durations in milliseconds for one agent turn.
@@ -117,14 +125,20 @@ export interface TurnMetricsEvent {
  * The keys are the PRD section 9 stage names; ``v2v_server_ms`` on
  * :class:`TurnMetricsEvent` is the server-side sum, not the caller-measured
  * voice-to-voice latency (which only the caller's clock may compute).
+ *
+ * Every stage is optional: a turn that never reached a stage (interrupted
+ * before the first audio frame, disclosure with no caller speech, detector
+ * skipped in silence mode) leaves that key out instead of reporting a zero it
+ * did not measure.  The model accepts an explicit ``null`` for the same
+ * reason but never writes one: serialization omits unknown stages.
  */
 export interface StagesMs {
-  asr_final: number;
-  endpoint: number;
-  eot_decision: number;
-  first_frame_out: number;
-  llm_ttft: number;
-  tts_first_audio: number;
+  asr_final?: number | null;
+  endpoint?: number | null;
+  eot_decision?: number | null;
+  first_frame_out?: number | null;
+  llm_ttft?: number | null;
+  tts_first_audio?: number | null;
 }
 /**
  * A guardrail fired. Known kinds: ``blocked`` (a policy-blocked tool call),
