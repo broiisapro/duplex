@@ -13,25 +13,34 @@ section          target
 ``[playback]``   the lookahead and chunk bound folded into ``SessionConfig``
 ``[asr]``        partial cadence and turn cap for the ASR engines
 ``[llm]``        the local model id and sampling for ``MLXLocalProvider``
-``[tts]``        the preset voice folded into ``SessionConfig``
+``[tts]``        the preset voice and the first-chunk word rules, folded
+                 into ``SessionConfig``
 ===============  ==========================================================
 
 Engine *selection* stays in the environment (``DUPLEX_ASR``,
 ``DUPLEX_LLM_PROVIDER``); the file only tunes components. ``DUPLEX_CONFIG``
-overrides the path. Unknown sections or keys fail with the offending name in
-the message, and every value is validated by the target dataclass (or by the
-explicit checks below for the frozen ``SessionConfig``, which has no
+overrides the path, and ``duplex serve --config`` or ``DUPLEX_AGENT_CONFIG``
+overlays a second file whose keys win over this one (a tuning run names only
+the parameter it is sweeping). Unknown sections or keys fail with the offending
+name in the message, and every value is validated by the target dataclass (or
+by the explicit checks below for the frozen ``SessionConfig``, which has no
 ``__post_init__``).
+
+:meth:`AgentFileConfig.fingerprint` is the SHA-256 of the effective values
+(base plus overlay), which is what the server reports in ``/api/health`` and
+what identifies a tuning point in a run record.
 
 From wave 04 the session workstream owns this file (recorded in its header).
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any, Final
@@ -103,13 +112,24 @@ class LLMSettings:
 
 @dataclass(frozen=True, slots=True)
 class TTSSettings:
-    """The preset Kokoro voice (never reference audio, FR-1.27)."""
+    """The preset Kokoro voice and the first-chunk rules (FR-1.8, FR-1.27)."""
 
     voice: str = DEFAULT_VOICE
+    clause_min_words: int = 4
+    first_chunk_max_words: int = 12
 
     def __post_init__(self) -> None:
         if not self.voice.strip():
             msg = "voice must not be empty"
+            raise ValueError(msg)
+        if self.clause_min_words < 1:
+            msg = f"clause_min_words must be at least 1 (got {self.clause_min_words})"
+            raise ValueError(msg)
+        if self.first_chunk_max_words < self.clause_min_words:
+            msg = (
+                "first_chunk_max_words must be >= clause_min_words "
+                f"(got {self.first_chunk_max_words} < {self.clause_min_words})"
+            )
             raise ValueError(msg)
 
 
@@ -141,6 +161,58 @@ class AgentFileConfig:
     tts: TTSSettings = field(default_factory=TTSSettings)
     playback: PlaybackSettings = field(default_factory=PlaybackSettings)
     path: Path = DEFAULT_CONFIG_PATH
+    overlay: Path | None = None
+
+    def values(self) -> dict[str, Any]:
+        """The effective tunables, grouped by section, as JSON-able data.
+
+        ``session.session_id`` is per-call identity, not configuration, so it is
+        deliberately absent: two runs of the same file must fingerprint equal.
+        """
+        session = self.session
+        return {
+            "vad": asdict(self.vad),
+            "endpointer": asdict(self.endpointer),
+            "session": {
+                "bargein_decide_ms": session.bargein_decide_ms,
+                "backchannel_max_s": session.backchannel_max_s,
+                "filler_threshold_ms": session.filler_threshold_ms,
+                "clause_min_words": session.clause_min_words,
+                "first_chunk_max_words": session.first_chunk_max_words,
+                "cancel_budget_ms": session.cancel_budget_ms,
+                "pause_budget_ms": session.pause_budget_ms,
+                "teardown_budget_ms": session.teardown_budget_ms,
+                "playback_lookahead_ms": session.playback_lookahead_ms,
+                "chunk_queue_max": session.chunk_queue_max,
+                "voice": session.voice,
+                "today_iso": session.today_iso,
+            },
+            "playback": asdict(self.playback),
+            "asr": asdict(self.asr),
+            "llm": asdict(self.llm),
+            "tts": asdict(self.tts),
+        }
+
+    def fingerprint(self) -> str:
+        """SHA-256 of the effective tunables: one id per tuning point.
+
+        A tuning run changes one value at a time and compares eval runs, so the
+        id must describe every effective value (base file plus overlay) and must
+        not depend on file formatting, key order or the per-call session id.
+        """
+        payload = json.dumps(
+            self.values(), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def summary(self) -> dict[str, Any]:
+        """The active configuration for ``GET /api/health`` and the logs."""
+        return {
+            "path": str(self.path),
+            "overlay": str(self.overlay) if self.overlay is not None else None,
+            "sha256": self.fingerprint(),
+            "values": self.values(),
+        }
 
 
 _SECTION_KEYS: Final[Mapping[str, frozenset[str]]] = {
@@ -170,35 +242,46 @@ _SECTION_KEYS: Final[Mapping[str, frozenset[str]]] = {
     "playback": frozenset({"lookahead_ms", "max_chunks"}),
     "asr": frozenset({"partial_cadence_ms", "max_turn_seconds"}),
     "llm": frozenset({"model", "max_tokens", "temperature", "top_p"}),
-    "tts": frozenset({"voice"}),
+    "tts": frozenset({"voice", "clause_min_words", "first_chunk_max_words"}),
 }
 
 
 def load_agent_config(
-    path: Path | None = None, *, env: Mapping[str, str] | None = None
+    path: Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    overlay: Path | None = None,
 ) -> AgentFileConfig:
     """Load and validate ``config/agent.toml`` (or ``DUPLEX_CONFIG``).
 
     ``path`` wins over ``DUPLEX_CONFIG``, which wins over the repository's
-    committed file. A missing file is an error: the defaults live in the file,
-    not in an implicit fallback, so a deployment can never silently run with a
-    different configuration than the one it was given.
+    committed file. A missing base file is an error: the defaults live in the
+    file, not in an implicit fallback, so a deployment can never silently run
+    with a different configuration than the one it was given.
+
+    ``overlay`` (``duplex serve --config`` or ``DUPLEX_AGENT_CONFIG``) is a
+    second TOML whose keys are merged over the base file, section by section:
+    a tuning run can name one parameter and inherit everything else. Unknown
+    keys or sections in either file are rejected with that file's path.
     """
     values = os.environ if env is None else env
     resolved = path
     if resolved is None:
         raw = (values.get("DUPLEX_CONFIG") or "").strip()
         resolved = Path(raw) if raw else DEFAULT_CONFIG_PATH
-    try:
-        text = resolved.read_text(encoding="utf-8")
-    except FileNotFoundError as exc:
-        msg = f"agent config file not found: {resolved}"
-        raise ConfigFileError(msg) from exc
-    try:
-        document = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
-        msg = f"{resolved}: invalid TOML: {exc}"
-        raise ConfigFileError(msg) from exc
+    overlay_path = overlay
+    if overlay_path is None:
+        raw_overlay = (values.get("DUPLEX_AGENT_CONFIG") or "").strip()
+        overlay_path = Path(raw_overlay) if raw_overlay else None
+
+    document = _read_document(resolved)
+    if overlay_path is not None:
+        document = _merge_documents(
+            document,
+            _read_document(overlay_path),
+            base_path=resolved,
+            overlay_path=overlay_path,
+        )
 
     unknown_sections = set(document) - set(_SECTION_KEYS)
     if unknown_sections:
@@ -281,7 +364,55 @@ def load_agent_config(
         tts=tts,
         playback=playback,
         path=resolved,
+        overlay=overlay_path,
     )
+
+
+def _read_document(path: Path) -> dict[str, Any]:
+    """Read one TOML configuration file; a missing or invalid file is an error."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        msg = f"agent config file not found: {path}"
+        raise ConfigFileError(msg) from exc
+    try:
+        document = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        msg = f"{path}: invalid TOML: {exc}"
+        raise ConfigFileError(msg) from exc
+    return document
+
+
+def _merge_documents(
+    base: Mapping[str, Any],
+    overlay: Mapping[str, Any],
+    *,
+    base_path: Path,
+    overlay_path: Path,
+) -> dict[str, Any]:
+    """Merge ``overlay`` over ``base`` section by section (overlay keys win)."""
+    unknown_sections = set(overlay) - set(_SECTION_KEYS)
+    if unknown_sections:
+        names = ", ".join(sorted(unknown_sections))
+        msg = f"{overlay_path}: unknown section(s): {names}"
+        raise ConfigFileError(msg)
+    merged: dict[str, Any] = {}
+    for name, section in base.items():
+        if name in _SECTION_KEYS and not isinstance(section, dict):
+            msg = f"{base_path}: [{name}] must be a table"
+            raise ConfigFileError(msg)
+        merged[name] = dict(section) if isinstance(section, dict) else section
+    for name, section in overlay.items():
+        if not isinstance(section, dict):
+            msg = f"{overlay_path}: [{name}] must be a table"
+            raise ConfigFileError(msg)
+        unknown = set(section) - _SECTION_KEYS[name]
+        if unknown:
+            names = ", ".join(sorted(unknown))
+            msg = f"{overlay_path}: unknown key(s) in [{name}]: {names}"
+            raise ConfigFileError(msg)
+        merged.setdefault(name, {}).update(section)
+    return merged
 
 
 def _section(document: Mapping[str, Any], name: str, path: Path) -> Mapping[str, Any]:
@@ -367,7 +498,12 @@ def _build_llm(values: Mapping[str, Any], path: Path) -> LLMSettings:
 
 
 def _build_tts(values: Mapping[str, Any], path: Path) -> TTSSettings:
-    typed = _typed_section("tts", values, {"voice": str}, path)
+    typed = _typed_section(
+        "tts",
+        values,
+        {"voice": str, "clause_min_words": int, "first_chunk_max_words": int},
+        path,
+    )
     try:
         return TTSSettings(**typed)
     except ValueError as exc:
@@ -392,6 +528,8 @@ def _build_session(
         bargein_decide_ms=values.get("bargein_decide_ms", _DEFAULT_SESSION.bargein_decide_ms),
         backchannel_max_s=values.get("backchannel_max_s", _DEFAULT_SESSION.backchannel_max_s),
         filler_threshold_ms=values.get("filler_threshold_ms", _DEFAULT_SESSION.filler_threshold_ms),
+        clause_min_words=tts.clause_min_words,
+        first_chunk_max_words=tts.first_chunk_max_words,
         cancel_budget_ms=values.get("cancel_budget_ms", _DEFAULT_SESSION.cancel_budget_ms),
         pause_budget_ms=values.get("pause_budget_ms", _DEFAULT_SESSION.pause_budget_ms),
         teardown_budget_ms=values.get("teardown_budget_ms", _DEFAULT_SESSION.teardown_budget_ms),

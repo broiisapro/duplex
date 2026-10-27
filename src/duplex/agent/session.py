@@ -223,7 +223,10 @@ class AgentSession:
             max_chunks=config.chunk_queue_max,
             on_first_frame=self._on_first_frame_out,
         )
-        self._chunker = SentenceChunker()
+        self._chunker = SentenceChunker(
+            clause_min_words=config.clause_min_words,
+            first_chunk_max_words=config.first_chunk_max_words,
+        )
         self._chunk_slots = asyncio.Semaphore(config.chunk_queue_max)
         self._backchannels = BackchannelClassifier()
         self.metrics = EventQueueMetrics()

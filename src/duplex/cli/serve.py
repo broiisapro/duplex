@@ -4,12 +4,17 @@ The process loads the engines once, takes ``~/.cache/duplex/gpu.lock`` when the
 real (MLX) engines are used, starts the FastAPI app on the port scheme's agent
 port and holds the lock until the server exits. Ctrl-C is handled by uvicorn;
 the app's lifespan closes every session and releases the engines.
+
+``--config <toml>`` (or ``DUPLEX_AGENT_CONFIG``) is an overlay on
+``config/agent.toml`` for tuning runs: the resolved effective values and their
+SHA-256 are printed at startup and reported by ``GET /api/health``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any, Literal
 
 import typer
@@ -41,9 +46,11 @@ async def _serve(
     host: str,
     port: int,
     clinic_url: str | None = None,
+    config_path: Path | None = None,
 ) -> int:
-    """Load the engines, take the GPU lock if needed and run the API."""
+    """Load the config and engines, take the GPU lock if needed and run the API."""
     from duplex.agent.ports import Tracer
+    from duplex.agent.settings_file import ConfigFileError, load_agent_config
     from duplex.core.clock import MonotonicClock
     from duplex.models.gpu_lock import GpuLock
     from duplex.server.app import run
@@ -53,6 +60,19 @@ async def _serve(
     from duplex.telemetry.loop_lag import LoopLagMonitor
     from duplex.telemetry.otel import setup_tracing
     from duplex.telemetry.turn_trace import TurnTrace
+
+    try:
+        agent_config = load_agent_config(overlay=config_path)
+    except ConfigFileError as exc:
+        typer.echo(f"duplex serve: invalid agent config: {exc}", err=True)
+        return 1
+    summary = agent_config.summary()
+    overlay = summary["overlay"]
+    typer.echo(
+        f"duplex serve: config {summary['path']}"
+        + (f" + overlay {overlay}" if overlay else "")
+        + f" sha256 {summary['sha256']}"
+    )
 
     clock = MonotonicClock()
     tracing = setup_tracing(settings)
@@ -64,7 +84,9 @@ async def _serve(
         await lock.acquire_async()
     try:
         try:
-            engines = await load_engines(settings, profile, clinic_url=clinic_url)
+            engines = await load_engines(
+                settings, profile, config=agent_config, clinic_url=clinic_url
+            )
         except Exception as exc:
             typer.echo(
                 f"duplex serve: could not load the {profile} engines: {exc}\n"
@@ -113,6 +135,11 @@ def serve_command(
         "--clinic-url",
         help="Clinic base URL for the tools; defaults to the port scheme's clinic.",
     ),
+    config: str | None = typer.Option(
+        None,
+        "--config",
+        help="TOML overlay on config/agent.toml for a tuning run; DUPLEX_AGENT_CONFIG is the same.",
+    ),
 ) -> None:
     """Serve the agent API (LiveKit transport, external callers)."""
     from duplex.core.config import load_settings
@@ -122,7 +149,16 @@ def serve_command(
     settings = load_settings()
     resolved = _resolve_port(settings, port)
     try:
-        code = asyncio.run(_serve(settings, profile, host, resolved, clinic_url))
+        code = asyncio.run(
+            _serve(
+                settings,
+                profile,
+                host,
+                resolved,
+                clinic_url,
+                Path(config) if config else None,
+            )
+        )
     except KeyboardInterrupt:  # pragma: no cover - the terminal path
         code = 0
     raise typer.Exit(code)

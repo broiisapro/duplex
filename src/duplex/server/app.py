@@ -10,8 +10,10 @@ caller-facing contract is the one in PRD §9 and the web client's ``api.ts``:
   with ``--engines fake``) starts a scripted call for the eval harness — see
   :mod:`duplex.server.scripts`; real engines answer
   ``400 {"error": "eval_scripts_require_fake_engines"}``;
-* ``GET /api/health`` → ``{ok, models, sessions, runtime}`` where ``runtime``
-  carries the process RSS, the loop-lag p99 and the active session count;
+* ``GET /api/health`` → ``{ok, models, sessions, runtime, config}`` where
+  ``runtime`` carries the process RSS, the loop-lag p99 and the active session
+  count, and ``config`` the active agent configuration (path, overlay, the
+  effective values and their SHA-256; ``null`` for an engine set without one);
 * ``GET /api/sessions/{id}/stats`` → that session's outbound/late/dropped/
   cleared frame counts, per-role model queue waits, loop lag and RSS, available
   while it runs and for ten minutes after it ends (``404`` otherwise).
@@ -29,7 +31,7 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path as FilePath
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from fastapi import Body, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -111,12 +113,13 @@ class RuntimeHealthBody(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    """Readiness of the process: models loaded, live sessions and runtime stats."""
+    """Readiness: models loaded, live sessions, runtime stats and the config."""
 
     ok: bool
     models: dict[str, ModelState]
     sessions: dict[str, int]
     runtime: RuntimeHealthBody
+    config: dict[str, Any] | None = None
 
 
 class SessionStatsBody(BaseModel):
@@ -271,14 +274,16 @@ def create_app(
 
     @app.get("/api/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
-        """Report model readiness, live session counts and process runtime stats."""
+        """Report model readiness, live session counts, runtime and the config."""
         models = status_for(manager.engines, settings)
         sessions = manager.stats()
+        summary = getattr(manager.engines, "config_summary", None)
         return HealthResponse(
             ok=all(state == "loaded" for state in models.values()),
             models=models,
             sessions=sessions.as_dict(),
             runtime=RuntimeHealthBody(**manager.runtime.health(sessions_active=sessions.active)),
+            config=summary() if callable(summary) else None,
         )
 
     @app.get(

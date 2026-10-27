@@ -55,6 +55,8 @@ top_p = 0.9
 
 [tts]
 voice = "af_bella"
+clause_min_words = 3
+first_chunk_max_words = 9
 """
 
 
@@ -78,6 +80,8 @@ def test_the_committed_file_carries_the_prd_defaults() -> None:
     assert session.bargein_decide_ms == 400
     assert session.backchannel_max_s == pytest.approx(1.2)
     assert session.filler_threshold_ms == 300
+    assert session.clause_min_words == 4
+    assert session.first_chunk_max_words == 12
     assert session.cancel_budget_ms == 100
     assert session.pause_budget_ms == 50
     assert session.teardown_budget_ms == 2000
@@ -92,6 +96,9 @@ def test_the_committed_file_carries_the_prd_defaults() -> None:
     assert config.llm.temperature == 0.0
     assert config.llm.top_p == 0.0
     assert config.tts.voice == DEFAULT_VOICE
+    assert config.tts.clause_min_words == 4
+    assert config.tts.first_chunk_max_words == 12
+    assert config.overlay is None
     assert config.playback.lookahead_ms == 200
     assert config.playback.max_chunks == 4
 
@@ -115,6 +122,10 @@ def test_every_section_round_trips(tmp_path: Path) -> None:
     assert config.llm.temperature == 0.1
     assert config.llm.top_p == 0.9
     assert config.tts.voice == "af_bella"
+    assert config.tts.clause_min_words == 3
+    assert config.tts.first_chunk_max_words == 9
+    assert config.session.clause_min_words == 3
+    assert config.session.first_chunk_max_words == 9
 
 
 def test_duplex_config_overrides_the_default_path(tmp_path: Path) -> None:
@@ -169,6 +180,8 @@ def test_a_bool_is_not_an_int(tmp_path: Path) -> None:
         ("[llm]\nmax_tokens = 0\n", "max_tokens"),
         ("[llm]\ntemperature = 5\n", "temperature"),
         ('[tts]\nvoice = " "\n', "voice"),
+        ("[tts]\nclause_min_words = 0\n", "clause_min_words"),
+        ("[tts]\nfirst_chunk_max_words = 2\n", "first_chunk_max_words"),
     ],
 )
 def test_invalid_values_are_rejected(tmp_path: Path, text: str, key: str) -> None:
