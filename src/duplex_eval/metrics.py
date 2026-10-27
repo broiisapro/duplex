@@ -34,6 +34,15 @@ Definitions (all limits from PRD FR-1.22 and the Phase 1 threshold table):
   caller turns within ``max_turns``.  Plus the family-specific guardrail
   behaviour checks (declined advice, emergency ends the call, off-domain
   declined) that the frozen scenario schema cannot express.
+* **persona goals** — a persona scenario's free-text ``persona.goal`` has no
+  machine-checkable expectation in the frozen scenario schema, so persona
+  scenarios set ``expect.task_success: false`` and are excluded from the
+  numeric task-success rate.  The goal is judged with a transcript check: the
+  call record's ``transcript.final`` (what the caller said) and ``agent.text``
+  (what the agent said) events are read as the conversation transcript, and
+  the persona's ``goal`` is compared against that transcript by a reviewer or
+  a scenario-specific check.  Clinic state alone cannot judge a goal such as
+  "ask for opening hours and parking".
 * **self-interruption** — interrupted agent turns over started agent turns in
   ``echo_leak`` scenarios, where the caller never interrupts on purpose.
 """
@@ -278,41 +287,65 @@ def _events(record: CallRecord, event_type: str) -> list[tuple[int, dict[str, An
     return found
 
 
+def _latest_turn_metrics(record: CallRecord) -> dict[int, dict[str, Any]]:
+    """The last ``turn.metrics`` payload per ``turn_id``, joined on that id."""
+    latest: dict[int, dict[str, Any]] = {}
+    for _t_ns, payload in _events(record, "turn.metrics"):
+        turn_id = payload.get("turn_id")
+        if isinstance(turn_id, int):
+            latest[turn_id] = payload
+    return latest
+
+
 def _server_pause_samples(record: CallRecord) -> list[float]:
     """Server-reported pause latencies, in ms.
 
-    The frozen event contract has no barge-in pause payload yet, so the metric
-    reads a server-reported value when a record carries one (a ``bargein``
-    event with ``pause_ms``/``latency_ms``, or a ``turn.metrics`` payload with
-    ``server_pause_ms`` / ``stages_ms.server_pause``).  Absent data yields no
-    samples rather than a fabricated caller-clock number.
+    ``turn.metrics.server_pause_ms`` (wave-05 contract: VAD speech start to
+    ``clear_playback()`` on the server clock) is authoritative.  A record from
+    an older session carries the same measurement only as a ``bargein`` event
+    with ``pause_ms``/``latency_ms``; those are used when the turn's
+    ``turn.metrics`` has no pause value (or when no ``turn.metrics`` exists),
+    so one pause is never counted twice.  Absent data yields no samples rather
+    than a fabricated caller-clock number.
     """
+    latest = _latest_turn_metrics(record)
     samples: list[float] = []
-    for _t_ns, payload in _events(record, "bargein"):
-        for key in ("pause_ms", "latency_ms", "server_pause_ms"):
-            value = payload.get(key)
-            if isinstance(value, int | float) and math.isfinite(float(value)) and value >= 0:
-                samples.append(float(value))
-                break
-    for _t_ns, payload in _events(record, "turn.metrics"):
+    turns_with_pause: set[int] = set()
+    for turn_index in sorted(latest):
+        payload = latest[turn_index]
         for key in ("server_pause_ms", "stages_ms.server_pause", "stages_ms.bargein_pause"):
-            value = payload
+            node: Any = payload
             for part in key.split("."):
-                value = value.get(part) if isinstance(value, dict) else None
-            if isinstance(value, int | float) and math.isfinite(float(value)) and value >= 0:
-                samples.append(float(value))
+                node = node.get(part) if isinstance(node, dict) else None
+            if isinstance(node, int | float) and math.isfinite(float(node)) and node >= 0:
+                samples.append(float(node))
+                turns_with_pause.add(turn_index)
+                break
+    for _t_ns, bargein in _events(record, "bargein"):
+        bargein_turn = bargein.get("turn_id")
+        if isinstance(bargein_turn, int):
+            if bargein_turn in turns_with_pause:
+                continue
+        elif turns_with_pause:
+            # No id to match: only trust an unnumbered legacy event when no
+            # turn.metrics pause exists at all, so nothing is double-counted.
+            continue
+        for key in ("pause_ms", "latency_ms", "server_pause_ms"):
+            candidate = bargein.get(key)
+            if (
+                isinstance(candidate, int | float)
+                and math.isfinite(float(candidate))
+                and candidate >= 0
+            ):
+                samples.append(float(candidate))
                 break
     return samples
 
 
 def _stage_samples(record: CallRecord) -> dict[str, list[float]]:
     """Per-stage server durations, deduplicated by ``turn_id`` and joined on it."""
-    latest: dict[int, dict[str, Any]] = {}
-    for _t_ns, payload in _events(record, "turn.metrics"):
-        turn_id = payload.get("turn_id")
-        if isinstance(turn_id, int):
-            latest[turn_id] = payload
     stages: dict[str, list[float]] = defaultdict(list)
+    latest = _latest_turn_metrics(record)
     for turn_id in sorted(latest):
         stage_map = latest[turn_id].get("stages_ms")
         if not isinstance(stage_map, dict):

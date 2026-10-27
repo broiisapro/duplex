@@ -662,6 +662,82 @@ def test_server_pause_reads_only_server_reported_values() -> None:
     assert metrics.server_pause_ms == [12.5]
 
 
+def test_server_pause_takes_the_last_turn_metrics_per_turn() -> None:
+    record = _successful_record()
+    for offset, pause, turn_id in ((5000, 12.5, 2), (5100, 9.0, 2), (5200, 21.0, 3)):
+        record.events.append(
+            _event(
+                offset,
+                {
+                    "v": 1,
+                    "type": "turn.metrics",
+                    "session_id": "s",
+                    "seq": 9,
+                    "turn_id": turn_id,
+                    "interrupted": True,
+                    "stages_ms": {"endpoint": 100.0},
+                    "v2v_server_ms": 500.0,
+                    "server_pause_ms": pause,
+                },
+            )
+        )
+    metrics = measure_call(record)
+    assert metrics.server_pause_ms == [9.0, 21.0]
+
+
+def test_server_pause_still_reads_a_legacy_bargein_event() -> None:
+    record = _successful_record()
+    record.events.append(
+        _event(
+            5000,
+            {
+                "v": 1,
+                "type": "bargein",
+                "session_id": "s",
+                "seq": 9,
+                "pause_ms": 7.5,
+            },
+        )
+    )
+    metrics = measure_call(record)
+    assert metrics.server_pause_ms == [7.5]
+
+
+def test_server_pause_does_not_count_a_bargein_twice_for_the_same_turn() -> None:
+    record = _successful_record()
+    record.events.append(
+        _event(
+            5000,
+            {
+                "v": 1,
+                "type": "bargein",
+                "session_id": "s",
+                "seq": 9,
+                "turn_id": 1,
+                "pause_ms": 99.0,
+            },
+        )
+    )
+    record.events.append(
+        _event(
+            5100,
+            {
+                "v": 1,
+                "type": "turn.metrics",
+                "session_id": "s",
+                "seq": 10,
+                "turn_id": 1,
+                "interrupted": True,
+                "stages_ms": {"endpoint": 100.0},
+                "v2v_server_ms": 500.0,
+                "server_pause_ms": 12.5,
+            },
+        )
+    )
+    metrics = measure_call(record)
+    assert metrics.server_pause_ms == [12.5]
+
+
 def test_call_metrics_are_immune_to_skewed_server_timestamps() -> None:
     baseline = _successful_record()
     skewed = _successful_record()
