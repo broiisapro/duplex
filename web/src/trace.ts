@@ -94,6 +94,9 @@ async function showPicker(
     try {
       viewer = await showTrace(status, root, bundledTraceUrl(file), viewer);
     } catch (error) {
+      // Never leave the previous session's chart under an error message.
+      viewer?.destroy();
+      viewer = null;
       status.className = "status-line status-end";
       status.textContent = describeError(error, "Could not render the trace");
     }
