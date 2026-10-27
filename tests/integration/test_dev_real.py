@@ -41,8 +41,6 @@ from duplex.core.events import (
     server_event_from_json,
 )
 
-pytestmark = [pytest.mark.mlx, pytest.mark.livekit]
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = REPO_ROOT / "fixtures" / "audio"
 #: The call must produce its evidence within this window after the caller speaks.
@@ -284,6 +282,8 @@ async def wait_for(predicate: Callable[[], bool], *, timeout_s: float) -> bool:
     return False
 
 
+@pytest.mark.mlx
+@pytest.mark.livekit
 async def test_a_real_call_produces_audio_and_a_transcript(require_livekit: None) -> None:
     server = RealAgentServer()
     await server.start()
@@ -347,3 +347,32 @@ async def test_a_real_call_produces_audio_and_a_transcript(require_livekit: None
     finally:
         await caller.close()
         await server.close()
+
+
+# -- the readiness gate (no models needed) -----------------------------------
+
+
+def test_health_ready_requires_ok_and_every_model_loaded() -> None:
+    from duplex.cli.dev import _health_ready
+
+    def response(body: object) -> httpx.Response:
+        return httpx.Response(200, json=body)
+
+    assert _health_ready(response({"ok": True, "models": {"a": "loaded", "b": "loaded"}}))
+    assert not _health_ready(response({"ok": False, "models": {"a": "loaded"}}))
+    assert not _health_ready(response({"ok": True, "models": {"a": "loaded", "b": "missing"}}))
+    assert not _health_ready(response({"ok": True, "models": {}}))
+    assert not _health_ready(httpx.Response(200, text="not json"))
+    assert not _health_ready(httpx.Response(200, json=[]))
+
+
+class _Supervisor:
+    def failed(self) -> list[object]:
+        return []
+
+
+def test_wait_for_health_times_out_without_a_server() -> None:
+    from duplex.cli.dev import _wait_for_health
+
+    result = _wait_for_health(_Supervisor(), "http://127.0.0.1:1/api/health", timeout_s=0.3)  # type: ignore[arg-type]
+    assert result is None
