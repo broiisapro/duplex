@@ -62,15 +62,20 @@ __all__ = [
     "DEFAULT_AGENT_URL",
     "DEFAULT_CLINIC_TODAY",
     "DEFAULT_CLINIC_URL",
+    "CallRun",
     "ClinicProcess",
+    "GpuLockHeld",
     "LevelStats",
     "RunError",
     "RunOptions",
     "RunResult",
+    "SessionRuntimeStats",
     "SuitePlan",
     "build_synth",
     "compute_level_stats",
     "ensure_clinic",
+    "fetch_session_stats",
+    "gpu_lock_holder",
     "load_suite_plan",
     "parse_levels",
     "run_suite",
@@ -143,6 +148,71 @@ class RunOptions:
     reset_clinic: bool = True
     start_clinic: bool = True
     llm_fixtures_dir: Path | None = None
+    require_gpu_free: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SessionRuntimeStats:
+    """One session's server-side runtime counters (wave-05 interfaces section 2).
+
+    Fetched from ``GET /api/sessions/{id}/stats`` after the call. ``outbound``
+    counts frames handed to the transport; ``late`` those handed over more than
+    20 ms after their play slot; ``dropped`` frames lost other than by an
+    intentional ``clear_playback`` (those are ``cleared``).
+    """
+
+    session_id: str
+    ended: bool = False
+    outbound_frames: int = 0
+    late_frames: int = 0
+    late_frame_rate: float = 0.0
+    dropped_frames: int = 0
+    cleared_frames: int = 0
+    host_queue_wait_p95_ms: dict[str, float] = field(default_factory=dict)
+    loop_lag_p99_ms: float = 0.0
+    rss_mb: float = 0.0
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> SessionRuntimeStats:
+        """Validate one stats response; raises ``ValueError`` on a bad shape."""
+        raw_wait = payload.get("host_queue_wait_p95_ms") or {}
+        if not isinstance(raw_wait, Mapping):
+            msg = "host_queue_wait_p95_ms must be an object"
+            raise ValueError(msg)
+        return cls(
+            session_id=str(payload["session_id"]),
+            ended=bool(payload.get("ended", False)),
+            outbound_frames=int(payload.get("outbound_frames", 0)),
+            late_frames=int(payload.get("late_frames", 0)),
+            late_frame_rate=float(payload.get("late_frame_rate", 0.0)),
+            dropped_frames=int(payload.get("dropped_frames", 0)),
+            cleared_frames=int(payload.get("cleared_frames", 0)),
+            host_queue_wait_p95_ms={
+                str(role): float(value)
+                for role, value in raw_wait.items()
+                if isinstance(value, (int, float))
+            },
+            loop_lag_p99_ms=float(payload.get("loop_lag_p99_ms", 0.0)),
+            rss_mb=float(payload.get("rss_mb", 0.0)),
+        )
+
+    @property
+    def dropped_frame_rate(self) -> float | None:
+        total = self.outbound_frames + self.dropped_frames
+        return self.dropped_frames / total if total else None
+
+    @property
+    def host_wait_p95_ms(self) -> float | None:
+        return max(self.host_queue_wait_p95_ms.values(), default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class CallRun:
+    """One call's record plus its (optional) server runtime stats."""
+
+    record: CallRecord
+    stats: SessionRuntimeStats | None = None
+    stats_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +227,7 @@ class LevelStats:
     late_frame_rate: float | None = None
     host_wait_p95_ms: float | None = None
     peak_rss_mb: float | None = None
+    loop_lag_p99_ms: float | None = None
     notes: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -169,6 +240,7 @@ class LevelStats:
             "late_frame_rate": self.late_frame_rate,
             "host_wait_p95_ms": self.host_wait_p95_ms,
             "peak_rss_mb": self.peak_rss_mb,
+            "loop_lag_p99_ms": self.loop_lag_p99_ms,
             "notes": self.notes,
         }
 
@@ -185,6 +257,8 @@ class RunResult:
     levels: dict[int, LevelStats]
     warnings: list[str] = field(default_factory=list)
     output_dir: Path = Path("evals/results/latest")
+    load_avg_start: list[float] = field(default_factory=list)
+    load_avg_end: list[float] = field(default_factory=list)
 
     @property
     def passed(self) -> int:
@@ -207,8 +281,24 @@ class RunResult:
                 reason = result.failure_reason or "failed"
                 lines.append(f"  FAIL {result.scenario_id}: {reason}")
         lines.extend(f"  warning: {warning}" for warning in self.warnings)
+        if self.load_avg_start or self.load_avg_end:
+            start = _format_load(self.load_avg_start)
+            end = _format_load(self.load_avg_end)
+            lines.append(f"  load_avg: {start} -> {end}")
+        high = [value for value in (self.load_avg_start[:1] + self.load_avg_end[:1]) if value > 2.0]
+        if high:
+            lines.append(
+                f"  WARNING: load1 reached {max(high):.2f} (> 2); this is not an "
+                "official idle-machine measurement"
+            )
         lines.append(f"  results: {self.output_dir}")
         return lines
+
+
+def _format_load(values: Sequence[float]) -> str:
+    if not values:
+        return "not recorded"
+    return " ".join(f"{value:.2f}" for value in values)
 
 
 # --- suite loading ----------------------------------------------------------
@@ -538,6 +628,69 @@ async def _health(client: httpx.AsyncClient, agent_url: str) -> dict[str, Any] |
     return payload if isinstance(payload, dict) else None
 
 
+async def fetch_session_stats(
+    agent_url: str,
+    session_id: str,
+    *,
+    client: httpx.AsyncClient | None = None,
+    timeout_s: float = 5.0,
+) -> tuple[SessionRuntimeStats | None, str | None]:
+    """Read one session's server runtime counters (10 minutes after it ends).
+
+    Returns ``(stats, error)``; a 404 means the server does not expose the
+    endpoint (or the session is older than the retention window), which is a
+    reported gap rather than a failed call.
+    """
+    url = f"{agent_url.rstrip('/')}/api/sessions/{session_id}/stats"
+    owned = client is None
+    http = client or httpx.AsyncClient(timeout=timeout_s)
+    try:
+        response = await http.get(url)
+    except httpx.HTTPError as exc:
+        return None, f"session stats unavailable: {exc}"
+    finally:
+        if owned:
+            await http.aclose()
+    if response.status_code == 404:
+        return None, "session stats unavailable: HTTP 404 (server exposes none)"
+    if response.status_code != 200:
+        return None, f"session stats unavailable: HTTP {response.status_code}"
+    try:
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("stats body is not an object")
+        return SessionRuntimeStats.from_payload(payload), None
+    except (KeyError, TypeError, ValueError) as exc:
+        return None, f"session stats malformed: {exc}"
+
+
+def gpu_lock_holder(path: Path | None = None) -> int | None:
+    """The pid holding ``~/.cache/duplex/gpu.lock``, or ``None`` when it is free.
+
+    Probes with a non-blocking exclusive flock and releases it immediately; no
+    process is signalled and no lock file is removed. A held-but-unreadable
+    lock reports ``-1`` so callers can still refuse to start.
+    """
+    from duplex.models.gpu_lock import GpuLock, GpuLockTimeout
+
+    lock = GpuLock(path)
+    try:
+        lock.acquire(timeout=0.01)
+    except GpuLockTimeout:
+        try:
+            first = lock.path.read_text(encoding="utf-8").splitlines()[0].strip()
+            return int(first)
+        except (OSError, ValueError, IndexError):
+            return -1
+    finally:
+        lock.release()
+    return None
+
+
+class GpuLockHeld(RunError):
+    """A real-engine run was asked to start while another process holds the GPU."""
+
+
 def _git_sha() -> str:
     try:
         proc = subprocess.run(
@@ -595,46 +748,87 @@ def compute_level_stats(
     records: Sequence[CallRecord],
     scenarios: Mapping[str, Scenario],
     *,
-    late_frame_rate: float | None = None,
+    session_stats: Sequence[SessionRuntimeStats] = (),
+    stats_errors: Sequence[str] = (),
     health: Mapping[str, Any] | None = None,
 ) -> LevelStats:
-    """Aggregate one concurrency level's caller-clock latency and frame accounting."""
+    """Aggregate one concurrency level's latency and frame accounting.
+
+    Server counters (when the API exposes them) are authoritative for late and
+    dropped frames, host queue wait and RSS. The caller-side gap estimate stays
+    as the fallback for a server without the stats endpoint and is labelled as
+    such in the notes, never silently mixed with server numbers.
+    """
     from duplex_eval.metrics import percentiles
 
     v2v: list[float] = []
-    drops: list[float] = []
+    caller_drops: list[float] = []
     for record in records:
         call = measure_call(record, scenarios.get(record.scenario_id))
         v2v.extend(call.v2v_ms)
         rate = _dropped_frame_rate(record)
         if rate is not None:
-            drops.append(rate)
+            caller_drops.append(rate)
+
     notes: list[str] = []
-    if late_frame_rate is None:
-        notes.append("late_frame_rate not reported: no server playback stats in /api/health")
+    outbound = sum(stat.outbound_frames for stat in session_stats)
+    late = sum(stat.late_frames for stat in session_stats)
+    dropped = sum(stat.dropped_frames for stat in session_stats)
+    late_rate: float | None = None
+    dropped_rate: float | None = None
     host_wait: float | None = None
     rss: float | None = None
+    loop_lag: float | None = None
+    if session_stats:
+        late_rate = late / outbound if outbound else None
+        total_outbound = outbound + dropped
+        dropped_rate = dropped / total_outbound if total_outbound else None
+        waits = [
+            stat.host_wait_p95_ms for stat in session_stats if stat.host_wait_p95_ms is not None
+        ]
+        host_wait = max(waits) if waits else None
+        rss = max((stat.rss_mb for stat in session_stats), default=None)
+        lag = [stat.loop_lag_p99_ms for stat in session_stats if stat.loop_lag_p99_ms]
+        loop_lag = max(lag) if lag else None
+        if not outbound:
+            notes.append("server reported no outbound frames for this level")
+    else:
+        dropped_rate = (sum(caller_drops) / len(caller_drops)) if caller_drops else None
+        if dropped_rate is not None:
+            notes.append(
+                "dropped_frame_rate is a caller-side lower bound: "
+                "the server exposed no session stats"
+            )
+        detail = "; ".join(dict.fromkeys(stats_errors)) or "no session stats returned"
+        notes.append(f"session stats not reported: {detail}")
+
     if health:
         runtime = health.get("runtime") or health.get("sessions", {}).get("runtime")
         if isinstance(runtime, dict):
             raw_wait = runtime.get("host_wait_p95_ms")
             raw_rss = runtime.get("peak_rss_mb") or runtime.get("rss_mb")
-            host_wait = float(raw_wait) if isinstance(raw_wait, (int, float)) else None
-            rss = float(raw_rss) if isinstance(raw_rss, (int, float)) else None
+            raw_lag = runtime.get("loop_lag_p99_ms")
+            if host_wait is None and isinstance(raw_wait, (int, float)):
+                host_wait = float(raw_wait)
+            if isinstance(raw_rss, (int, float)):
+                rss = max(rss or 0.0, float(raw_rss))
+            if loop_lag is None and isinstance(raw_lag, (int, float)):
+                loop_lag = float(raw_lag)
     if host_wait is None:
-        notes.append("host_wait_p95_ms not reported: the agent API exposes no model-host stats")
+        notes.append("host_wait_p95_ms not reported")
     if rss is None:
-        notes.append("peak_rss_mb not reported: the agent API exposes no process RSS")
+        notes.append("peak_rss_mb not reported")
     pct = percentiles(v2v) if v2v else None
     return LevelStats(
         level=level,
         calls=len(records),
         v2v_p50_ms=pct.p50 if pct else None,
         v2v_p95_ms=pct.p95 if pct else None,
-        dropped_frame_rate=(sum(drops) / len(drops)) if drops else None,
-        late_frame_rate=late_frame_rate,
+        dropped_frame_rate=dropped_rate,
+        late_frame_rate=late_rate,
         host_wait_p95_ms=host_wait,
         peak_rss_mb=rss,
+        loop_lag_p99_ms=loop_lag,
         notes=notes,
     )
 
@@ -704,7 +898,17 @@ async def run_suite(
     records: list[CallRecord] = []
     level_by_session: dict[str, int] = {}
     stats: dict[int, LevelStats] = {}
+    session_stats_by_id: dict[str, SessionRuntimeStats] = {}
     health_payload: dict[str, Any] | None = None
+
+    if options.require_gpu_free:
+        holder = gpu_lock_holder()
+        if holder is not None:
+            who = f"pid {holder}" if holder > 0 else "an unknown process"
+            raise GpuLockHeld(
+                f"~/.cache/duplex/gpu.lock is held by {who}; "
+                "stop the other model process before a real-engine run"
+            )
 
     clinic_handle: ClinicProcess | None = None
     if options.reset_clinic and options.start_clinic:
@@ -725,6 +929,8 @@ async def run_suite(
             load_start = _load_avg()
             for level in options.sessions:
                 level_records: list[CallRecord] = []
+                level_stats: list[SessionRuntimeStats] = []
+                level_stats_errors: list[str] = []
                 for repeat in range(options.repeat):
                     for scenario in plan.scenarios:
                         if options.reset_clinic:
@@ -768,8 +974,13 @@ async def run_suite(
                                         level,
                                     )
                                 )
-                            else:
-                                level_records.append(_with_level(result, level))
+                                continue
+                            level_records.append(_with_level(result.record, level))
+                            if result.stats is not None:
+                                level_stats.append(result.stats)
+                                session_stats_by_id[result.record.session_id] = result.stats
+                            if result.stats_error:
+                                level_stats_errors.append(result.stats_error)
                 for record in level_records:
                     level_by_session[record.session_id] = level
                 level_health = health_payload
@@ -779,6 +990,8 @@ async def run_suite(
                     level,
                     level_records,
                     plan.by_id(),
+                    session_stats=level_stats,
+                    stats_errors=level_stats_errors,
                     health=level_health,
                 )
                 records.extend(level_records)
@@ -801,10 +1014,11 @@ async def run_suite(
         suite=plan.name,
     )
     summary = compute_summary(records, meta, list(plan.scenarios), levels=level_by_session)
-    _apply_level_stats(summary, records, stats, level_by_session)
+    _apply_level_stats(summary, records, stats, level_by_session, session_stats_by_id)
     out_dir = Path(options.out)
     paths = write_run(out_dir, summary, records)
     _write_run_files(out_dir, options, plan, stats, warnings, load_start, load_end)
+    _append_runtime_section(paths.report, stats, session_stats_by_id, load_start, load_end)
     return RunResult(
         options=options,
         plan=plan,
@@ -814,6 +1028,8 @@ async def run_suite(
         levels=stats,
         warnings=warnings,
         output_dir=out_dir,
+        load_avg_start=list(load_start),
+        load_avg_end=list(load_end),
     )
 
 
@@ -831,7 +1047,7 @@ async def _one_call(
     level: int,
     repeat: int,
     ordinal: int,
-) -> CallRecord:
+) -> CallRun:
     """Run one simulated call and return its record (errors become a record)."""
     session_id = f"eval-{scenario.id}-l{level}-r{repeat}-n{ordinal}"
     turn_source, hearer = _persona_hooks(options, scenario, synth, settings)
@@ -843,13 +1059,15 @@ async def _one_call(
             llm_fixtures_dir=options.llm_fixtures_dir,
             eval_scripts=options.engines == "fake",
         )
-        return await live_caller.run(
+        record = await live_caller.run(
             scenario,
             synth,
             turn_source=turn_source,
             hearer=hearer,
             timeout_s=options.timeout_s,
         )
+        stats, stats_error = await fetch_session_stats(agent_url, record.session_id)
+        return CallRun(record=record, stats=stats, stats_error=stats_error)
 
     loop_caller = LoopbackCaller(
         clock,
@@ -871,7 +1089,7 @@ async def _one_call(
     record.clinic_state = state
     if error:
         record.errors.append(error)
-    return record
+    return CallRun(record=record)
 
 
 def _with_level(record: CallRecord, level: int) -> CallRecord:
@@ -988,18 +1206,90 @@ def _apply_level_stats(
     summary: Any,
     records: Sequence[CallRecord],
     stats: Mapping[int, LevelStats],
-    level_by_session: Mapping[str, int],
+    levels: Mapping[str, int],
+    session_stats: Mapping[str, SessionRuntimeStats],
 ) -> None:
-    """Copy per-level frame accounting into the summary's per-scenario rows."""
+    """Copy per-session frame accounting into the summary's per-scenario rows.
+
+    A call with server stats gets its own numbers; a call without them (an
+    older server, or loopback) falls back to its level's aggregate so the
+    summary still reports what was measured.
+    """
     for record, result in zip(records, summary.per_scenario, strict=True):
-        level = level_by_session.get(record.session_id, 1)
-        stat = stats.get(level)
-        if stat is None:
-            continue
-        result.sessions.late_frame_rate = stat.late_frame_rate
-        result.sessions.dropped_frame_rate = stat.dropped_frame_rate
-        result.sessions.host_wait_p95_ms = stat.host_wait_p95_ms
-        result.sessions.peak_rss_mb = stat.peak_rss_mb
+        level_stat = stats.get(levels.get(record.session_id, 1))
+        own = session_stats.get(record.session_id)
+        late = own.late_frame_rate if own is not None else None
+        dropped = own.dropped_frame_rate if own is not None else None
+        host_wait = own.host_wait_p95_ms if own is not None else None
+        rss = own.rss_mb if own is not None else None
+        if level_stat is not None:
+            late = level_stat.late_frame_rate if late is None else late
+            dropped = level_stat.dropped_frame_rate if dropped is None else dropped
+            host_wait = level_stat.host_wait_p95_ms if host_wait is None else host_wait
+            rss = level_stat.peak_rss_mb if rss is None else rss
+        result.sessions.late_frame_rate = late
+        result.sessions.dropped_frame_rate = dropped
+        result.sessions.host_wait_p95_ms = host_wait
+        result.sessions.peak_rss_mb = rss
+
+
+def _append_runtime_section(
+    report_path: Path,
+    stats: Mapping[int, LevelStats],
+    session_stats: Mapping[str, SessionRuntimeStats],
+    load_start: Sequence[float],
+    load_end: Sequence[float],
+) -> None:
+    """Append the server-runtime table that the shared report renderer lacks.
+
+    ``report.py`` is agent j's module; the per-session counters live in the
+    frozen summary but its Markdown rows predate them. The runner therefore
+    adds one section to the report it just wrote, so a failed gate can be
+    diagnosed from the committed artefact without opening ``summary.json``.
+    """
+    if not stats:
+        return
+    lines = [
+        "",
+        "## Server runtime and concurrency",
+        "",
+        f"- **Load average:** {_format_load(load_start)} -> {_format_load(load_end)}",
+        "",
+        "| Level | Calls | Late frames | Dropped frames | Host queue wait p95 | Peak RSS | Loop lag p99 |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for level, stat in sorted(stats.items()):
+        lines.append(
+            "| "
+            + " | ".join(
+                [
+                    str(level),
+                    str(stat.calls),
+                    _fmt_rate(stat.late_frame_rate),
+                    _fmt_rate(stat.dropped_frame_rate),
+                    _fmt_ms(stat.host_wait_p95_ms),
+                    "—" if stat.peak_rss_mb is None else f"{stat.peak_rss_mb:.0f} MB",
+                    _fmt_ms(stat.loop_lag_p99_ms),
+                ]
+            )
+            + " |"
+        )
+    notes = sorted({note for stat in stats.values() for note in stat.notes})
+    if notes:
+        lines.extend(["", "Notes:"])
+        lines.extend(f"- {note}" for note in notes)
+    if session_stats:
+        lines.extend(["", "Per-session stats: `calls/*.json` + `concurrency.json` (server clock)."])
+    with report_path.open("a", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+
+
+def _fmt_rate(value: float | None) -> str:
+    return "—" if value is None else f"{value * 100:.2f}%"
+
+
+def _fmt_ms(value: float | None) -> str:
+    return "—" if value is None else f"{value:.1f} ms"
 
 
 def _write_run_files(

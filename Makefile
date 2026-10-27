@@ -11,7 +11,7 @@ SCHEMA_BANNER = /* This file is produced by make schemas from schemas/*.json; do
 
 .DEFAULT_GOAL := setup
 
-.PHONY: setup lint test test-mlx web infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full schemas schemas-check
+.PHONY: setup lint test test-mlx web infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency _eval-run schemas schemas-check
 
 # Install the Python workspace and the web app.
 setup:
@@ -119,11 +119,49 @@ models-smoke:
 	if [ $$code -eq 5 ]; then echo "models-smoke: no mlx tests collected yet (pytest exit 5 treated as success)"; exit 0; fi; \
 	exit $$code
 
-# Evaluation harness entry points; implemented in Epic 04/05.
-eval-ci:
-	@echo "eval-ci: not implemented yet (Epic 04)"
-	@exit 2
-
+# Real-engine evaluation. Both targets refuse to start (exit 3) while another
+# process holds ~/.cache/duplex/gpu.lock, start the seeded clinic and a
+# real-engine agent server (which then takes the lock), run the suite, and stop
+# only the processes they started. The LiveKit/Jaeger stack must already be up
+# (`make infra-up`); official numbers are taken on an idle machine (P7).
 eval-full:
-	@echo "eval-full: not implemented yet (Epic 05)"
-	@exit 2
+	@$(MAKE) --no-print-directory _eval-run SUITE=full SESSIONS=1 OUT=evals/results/p1
+
+eval-concurrency:
+	@$(MAKE) --no-print-directory _eval-run SUITE=concurrency SESSIONS=1,4,8 OUT=evals/results/p1-conc
+
+# The `ci` suite is the fake-engine gate; it owns its own infra and clinic.
+eval-ci: e2e-fake
+
+# Internal: one real-engine suite run. `SUITE`, `SESSIONS` and `OUT` are set by
+# the two targets above.
+_eval-run:
+	@sh -c 'set -eu; \
+	  eval "$$(sh infra/ports.sh)"; \
+	  $(UV) run python -c "import sys; from duplex_eval.runner import gpu_lock_holder; p = gpu_lock_holder(); print(\"eval: ~/.cache/duplex/gpu.lock is held by pid %s; refusing to start\" % p, file=sys.stderr) if p is not None else None; sys.exit(3 if p is not None else 0)"; \
+	  export CLINIC_TODAY=2026-11-02; \
+	  clinic_log="$${TMPDIR:-/tmp}/duplex-eval-clinic.log"; \
+	  server_log="$${TMPDIR:-/tmp}/duplex-eval-agent.log"; \
+	  clinic_pid=""; server_pid=""; \
+	  teardown() { \
+	    if [ -n "$$server_pid" ]; then kill "$$server_pid" 2>/dev/null || true; wait "$$server_pid" 2>/dev/null || true; fi; \
+	    if [ -n "$$clinic_pid" ]; then kill "$$clinic_pid" 2>/dev/null || true; wait "$$clinic_pid" 2>/dev/null || true; fi; \
+	  }; \
+	  trap teardown EXIT INT TERM; \
+	  wait_for() { \
+	    url="$$1"; name="$$2"; i=0; \
+	    until curl -sf "$$url" >/dev/null 2>&1; do \
+	      i=$$((i + 1)); \
+	      if [ "$$i" -gt 120 ]; then echo "eval: $$name did not become ready" >&2; \
+	        cat "$$clinic_log" >&2 || true; cat "$$server_log" >&2 || true; exit 1; fi; \
+	      sleep 1; \
+	    done; \
+	  }; \
+	  if ! curl -sf "http://127.0.0.1:$$CLINIC_PORT/health" >/dev/null 2>&1; then \
+	    CLINIC_ADMIN=1 $(UV) run clinic serve --seed 1234 > "$$clinic_log" 2>&1 & clinic_pid=$$!; \
+	    wait_for "http://127.0.0.1:$$CLINIC_PORT/health" "the clinic"; \
+	  fi; \
+	  $(UV) run duplex serve --engines real > "$$server_log" 2>&1 & server_pid=$$!; \
+	  wait_for "http://127.0.0.1:$$AGENT_PORT/api/health" "the real-engine agent"; \
+	  $(UV) run duplex-eval run --suite $(SUITE) --engines real --llm mlx --transport livekit \
+	    --sessions $(SESSIONS) --seed 1234 --out $(OUT)'
