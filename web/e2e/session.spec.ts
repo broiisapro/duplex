@@ -42,13 +42,11 @@ test.describe("fake-engine agent session", () => {
     });
 
     // The AI disclosure is spoken and shown (session.ready replays it to a
-    // caller who was not in the room when the session started).
+    // caller who was not in the room when the session started). The status
+    // line is not asserted here: every turn's `turn.metrics` replaces it.
     await expect(page.locator("#agent-transcript")).toContainText(
       "Harbourview Physio demo line",
       { timeout: 20_000 },
-    );
-    await expect(page.locator("#session-status")).toContainText(
-      "Harbourview Physio demo line",
     );
 
     // Agent audio reaches the page: peak RMS above -45 dBFS within 5 s.
