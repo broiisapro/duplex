@@ -182,3 +182,7 @@ jobs:
         run: pnpm -C web exec playwright install chromium
       - name: Browser e2e
         run: pnpm -C web e2e
+      - name: Static trace explorer (pages build)
+        # No agent and no API: the build bundles fixtures/traces/ and the spec
+        # serves dist-pages/ itself.
+        run: pnpm -C web e2e:pages

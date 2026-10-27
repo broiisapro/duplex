@@ -38,3 +38,4 @@ infra/worker/.wrangler/
 .idea/
 .vscode/
 *.swp
+web/dist-pages/

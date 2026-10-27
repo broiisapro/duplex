@@ -17,6 +17,10 @@ const fakeAudioCapture = fileURLToPath(
   new URL("../fixtures/audio/hours.wav", import.meta.url),
 );
 
+// `e2e:pages` serves the static trace-explorer build from inside its own spec,
+// so the app's preview server (and its build) is not needed for that run.
+const pagesOnly = process.env.DUPLEX_PLAYWRIGHT_PAGES_ONLY === "1";
+
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: true,
@@ -33,7 +37,7 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
-      testIgnore: /real\//,
+      testIgnore: [/real\//, /pages\.spec\.ts$/],
       use: { ...devices["Desktop Chrome"] },
     },
     {
@@ -53,12 +57,21 @@ export default defineConfig({
         },
       },
     },
+    {
+      // The static trace-explorer build, served by the spec from
+      // `dist-pages/` on an ephemeral port (`pnpm e2e:pages`).
+      name: "pages",
+      testMatch: /pages\.spec\.ts$/,
+      use: { ...devices["Desktop Chrome"] },
+    },
   ],
-  webServer: {
-    // Serve the built app; the port comes from vite.config.ts (same scheme).
-    command: "pnpm build && pnpm preview",
-    url: baseURL,
-    reuseExistingServer: false,
-    timeout: 120_000,
-  },
+  webServer: pagesOnly
+    ? undefined
+    : {
+        // Serve the built app; the port comes from vite.config.ts (same scheme).
+        command: "pnpm build && pnpm preview",
+        url: baseURL,
+        reuseExistingServer: false,
+        timeout: 120_000,
+      },
 });
