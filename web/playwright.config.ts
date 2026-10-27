@@ -62,9 +62,11 @@ export default defineConfig({
     },
     {
       // `pnpm e2e:real`: the same fake mic against a running `make dev`
-      // (real engines). Never part of CI.
+      // (real engines, DoD step 5). Never part of CI; real synthesis plus the
+      // model's first turn needs more than the default local timeout.
       name: "real",
       testDir: "./e2e/real",
+      timeout: 90_000,
       use: {
         ...devices["Desktop Chrome"],
         launchOptions: { args: fakeDeviceArgs },
