@@ -13,12 +13,16 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+import pytest
+
 from duplex.agent.config import SessionConfig
-from duplex.agent.ports import TurnMetricsData
+from duplex.agent.ports import Tracer, TurnMetricsData
 from duplex.agent.session import AgentSession
 from duplex.core.types import Done, TextDelta, ToolCallEvent
+from duplex.telemetry.turn_trace import TurnTrace
 from duplex.testing.fakes import FakeToolBackend
 from duplex.tools.policy import ToolPolicy
 
@@ -61,6 +65,7 @@ class RecordingTracer:
         *,
         stages: Mapping[str, float] | None = None,
         v2v_server_ms: float | None = 1200.0,
+        server_pause_ms: float | None = None,
         emit_metrics: bool = True,
     ) -> None:
         self.begins: list[tuple[int, str, dict[str, str]]] = []
@@ -70,6 +75,7 @@ class RecordingTracer:
         self.closed: list[str | None] = []
         self._stages = dict(DEFAULT_STAGES if stages is None else stages)
         self._v2v = v2v_server_ms
+        self._server_pause_ms = server_pause_ms
         self._emit_metrics = emit_metrics
 
     def begin_turn(
@@ -111,6 +117,7 @@ class RecordingTracer:
             interrupted=interrupted,
             stages_ms=dict(self._stages),
             v2v_server_ms=self._v2v,
+            server_pause_ms=self._server_pause_ms,
         )
 
     def close(self, *, session_end_reason: str | None = None) -> None:
@@ -125,7 +132,7 @@ class RecordingTracer:
         }
 
 
-def install_tracer(harness: Any, tracer: RecordingTracer) -> AgentSession:
+def install_tracer(harness: Any, tracer: Tracer) -> AgentSession:
     """Replace a harness's session with an identical one carrying ``tracer``.
 
     ``make_harness`` builds every collaborator and drives the clock; only the
@@ -262,11 +269,34 @@ async def test_no_metrics_event_when_the_tracer_returns_none(
     await harness.close()
 
 
+async def test_a_partial_waterfall_is_emitted_for_every_turn(
+    make_harness: Callable[..., Any],
+) -> None:
+    """An interrupted or audio-less turn still reports (K44): no invented stages."""
+    tracer = RecordingTracer(stages={}, v2v_server_ms=None)
+    harness = make_harness(
+        transcripts=["hello there"],
+        scripts=[[TextDelta("Hi there."), Done({}, "stop")]],
+    )
+    install_tracer(harness, tracer)
+    await finish_disclosure(harness)
+    await run_one_turn(harness)
+
+    events = harness.events_of("turn.metrics")
+    assert [event.turn_id for event in events] == [0, 1]
+    for event in events:
+        raw = json.loads(event.model_dump_json())
+        assert raw["stages_ms"] == {}
+        assert "v2v_server_ms" not in raw
+        assert "server_pause_ms" not in raw
+    await harness.close()
+
+
 async def test_an_interrupted_turn_marks_pause_and_cancel(
     make_harness: Callable[..., Any],
 ) -> None:
     long_response = " ".join(["word"] * 80)
-    tracer = RecordingTracer()
+    tracer = RecordingTracer(server_pause_ms=42.0)
     harness = make_harness(
         transcripts=["hello", "what about tuesday"],
         scripts=[
@@ -299,9 +329,10 @@ async def test_an_interrupted_turn_marks_pause_and_cancel(
 
     names = tracer.names_for(1)
     assert "bargein.pause" in names
+    assert "bargein.speech_start" in names
     assert "bargein.cancel" in names
     times = tracer.times_for(1)
-    assert times["bargein.pause"] <= times["bargein.cancel"]
+    assert times["bargein.speech_start"] <= times["bargein.pause"] <= times["bargein.cancel"]
     ends = [entry for entry in tracer.ends if entry[0] == 1]
     assert ends
     assert ends[0][1] is True
@@ -310,6 +341,56 @@ async def test_an_interrupted_turn_marks_pause_and_cancel(
     metrics = [event for event in harness.events_of("turn.metrics") if event.turn_id == 1]
     assert metrics
     assert metrics[0].interrupted is True
+    assert metrics[0].server_pause_ms == 42.0
+    await harness.close()
+
+
+async def test_the_real_tracer_turns_the_bargein_marks_into_server_pause_ms(
+    make_harness: Callable[..., Any], tmp_path: Path
+) -> None:
+    """End to end: session marks -> TurnTrace -> the ``turn.metrics`` event (K44)."""
+    long_response = " ".join(["word"] * 80)
+    harness = make_harness(
+        transcripts=["hello", "what about tuesday"],
+        scripts=[
+            [TextDelta(long_response), Done({}, "stop")],
+            [TextDelta("Second answer."), Done({}, "stop")],
+        ],
+        tts_frame_delay_ms=5.0,
+    )
+    tracer = TurnTrace(
+        "test-session",
+        harness.clock,
+        runs_dir=tmp_path / "runs",
+        engines=ENGINES,
+    )
+    install_tracer(harness, tracer)
+    await finish_disclosure(harness)
+    await harness.speak_then_silence(3, 0)
+    await harness.run_until(lambda: harness.session.turns_committed == 1)
+    await harness.run_until(
+        lambda: (
+            bool(harness.playback.stats(1))
+            and harness.playback.stats(1)[0].played_samples >= 480 * 8
+        )
+    )
+    for _ in range(22):
+        harness.inject_speech()
+        await harness.pump()
+    await harness.run_until(lambda: harness.session.bargeins_confirmed == 1, max_steps=60)
+    await harness.run_until(
+        lambda: harness.session.turn_task is None or harness.session.turn_task.done(),
+        max_steps=20,
+    )
+
+    events = [event for event in harness.events_of("turn.metrics") if event.turn_id == 1]
+    assert events
+    assert events[0].interrupted is True
+    pause = events[0].server_pause_ms
+    assert pause is not None
+    assert pause >= 0
+    assert pause <= 50  # FR-1.11: pause within the 50 ms budget
+    assert pause == pytest.approx(harness.session.last_pause_latency_ms)
     await harness.close()
 
 
@@ -395,7 +476,7 @@ async def test_a_policy_blocked_call_is_recorded_as_failed(
 
 def test_null_tracer_implements_the_whole_port() -> None:
     """A typing-level check that the no-op default keeps up with the port."""
-    from duplex.agent.ports import NullTracer, Tracer
+    from duplex.agent.ports import NullTracer
 
     tracer: Tracer = NullTracer()
     tracer.begin_turn(1, user_text="hi", engines={"vad": "silero"})

@@ -17,7 +17,14 @@ Invariants this module owns:
   new turn commits while a response is still in flight, the old response is
   torn down before the new one starts;
 * **the first utterance of every session is the AI disclosure**, spoken via
-  TTS and recorded in history, and ``session.ready`` carries it (FR-1.27);
+  TTS and recorded in history, and ``session.ready`` carries it (FR-1.27).
+  The disclosure waits for the caller's first inbound frame or ``client.hello``
+  (K45): a data message to a room with no caller is lost, so the session never
+  speaks into an empty room and ends with ``caller_never_joined`` after five
+  seconds when nobody arrives;
+* **``turn.metrics`` for every turn**, complete or interrupted, with only the
+  stages the tracer measured (the wire model omits unknown stages) and the
+  barge-in's ``server_pause_ms`` when one paused the turn;
 * **structured concurrency**: every producer is a task in the session's
   ``TaskGroup`` and every turn worker is its own ``TaskGroup``, so a close (or
   a hard-cancelled turn) cancels the subtree deterministically within the
@@ -75,6 +82,7 @@ from duplex.core.events import (
     AgentStateEvent,
     AgentTextEvent,
     ClientEvent,
+    ClientHelloEvent,
     ConsentUpdateEvent,
     GuardrailEvent,
     ServerEvent,
@@ -126,8 +134,9 @@ CLIENT_QUEUE_CAPACITY: Final = 16
 CONTROL_QUEUE_CAPACITY: Final = 16
 #: Safety valve: a model that keeps calling tools forever is cut off.
 MAX_TOOL_ROUNDS: Final = 8
-#: Every stage of the frozen ``StagesMs`` model; a ``turn.metrics`` event can
-#: only be built when the tracer's data has all of them.
+#: How long a session waits for the caller's first frame or ``client.hello``.
+CALLER_JOIN_TIMEOUT_MS: Final = 5_000
+#: Every stage of the ``StagesMs`` model; only stages the tracer measured are sent.
 _METRICS_STAGES: Final = (
     "endpoint",
     "asr_final",
@@ -236,6 +245,11 @@ class AgentSession:
         self._seq = 0
         self._closing_reason: str | None = None
         self._recording = False
+        #: The caller is on the line (first inbound frame or ``client.hello``).
+        self._caller_present = False
+        #: The opening disclosure has been started (exactly once per session).
+        self._opening_started = False
+        self._join_task: asyncio.Task[None] | None = None
         self._bargein: BargeIn | None = None
         self._decide_task: asyncio.Task[None] | None = None
         self._suppressed_bargeins: list[tuple[int, int]] = []
@@ -307,15 +321,9 @@ class AgentSession:
                 group.create_task(self._asr_loop(), name="duplex-asr")
                 group.create_task(self._client_loop(), name="duplex-client")
                 group.create_task(self._eot_loop(), name="duplex-eot")
-                self._emit(
-                    SessionReadyEvent(
-                        session_id=self.session_id,
-                        seq=self._next_seq(),
-                        disclosure_text=DISCLOSURE_TEXT,
-                        recording=self._recording,
-                    )
+                self._join_task = group.create_task(
+                    self._caller_wait_loop(), name="duplex-caller-wait"
                 )
-                await self._start_opening_turn()
                 await self._main_loop()
             finally:
                 await self._shutdown()
@@ -371,6 +379,62 @@ class AgentSession:
             if event is None:
                 return
             await self._transport.send_event(event)
+
+    # -- caller join (K45) ----------------------------------------------------
+
+    async def _caller_wait_loop(self) -> None:
+        """End the call when nobody joins within the join timeout.
+
+        The disclosure is not spoken into an empty room, and ``session.ready``
+        is not sent before a caller can receive it: a LiveKit data message to a
+        room with no caller is dropped, and the server starts the session before
+        the caller joins.
+        """
+        try:
+            await self._clock.sleep(CALLER_JOIN_TIMEOUT_MS / 1000)
+        except asyncio.CancelledError:
+            return
+        if not self._caller_present and not self._closing_event.is_set():
+            logger.info(
+                "session %s: caller never joined within %d ms",
+                self.session_id,
+                CALLER_JOIN_TIMEOUT_MS,
+            )
+            await self.close("caller_never_joined")
+
+    async def _caller_joined(self, *, via_hello: bool) -> None:
+        """Record the caller's presence, replay ``session.ready`` and open the call.
+
+        The first presence (a frame or a ``client.hello``) sends one ready and
+        starts the disclosure; every later ``client.hello`` sends ready again so
+        a reconnecting or late-joining client learns the session identity and
+        the disclosure text. The disclosure itself never restarts.
+        """
+        first = not self._caller_present
+        if first:
+            self._caller_present = True
+            self._cancel_join_wait()
+        if via_hello or first:
+            self._emit_ready()
+        if first and not self._opening_started and not self._closing_event.is_set():
+            self._opening_started = True
+            await self._start_opening_turn()
+
+    def _emit_ready(self) -> None:
+        self._emit(
+            SessionReadyEvent(
+                session_id=self.session_id,
+                seq=self._next_seq(),
+                disclosure_text=DISCLOSURE_TEXT,
+                recording=self._recording,
+            )
+        )
+
+    def _cancel_join_wait(self) -> None:
+        task = self._join_task
+        self._join_task = None
+        if task is not None and not task.done():
+            task.cancel()
 
     # -- inbound streams -----------------------------------------------------
 
@@ -473,6 +537,7 @@ class AgentSession:
             await self._on_bargein_deadline()
 
     async def _on_frame(self, frame: AudioFrame) -> None:
+        await self._caller_joined(via_hello=False)
         self._endpointer.on_frame(frame)
         for event in self._vad.process(frame):
             self._endpointer.on_vad(event)
@@ -490,14 +555,16 @@ class AgentSession:
 
     def _begin_bargein(self, event: SpeechStart) -> None:
         """Pause playback immediately and arm the 400 ms decision deadline."""
-        now = self._clock.now_ns()
         self._playback.pause()  # stops forwarding and clears the transport queue
+        now = self._clock.now_ns()  # the pause latency ends at clear_playback()
         latency_ms = max(0.0, (now - event.t_mono_ns) / 1_000_000)
         self._bargein = BargeIn(start_ns=event.t_mono_ns, pause_latency_ms=latency_ms)
         self.last_pause_latency_ms = latency_ms
         self.pause_latencies_ms.append(latency_ms)
+        turn_id = self._machine.turn_id
+        self._tracer.mark("bargein.speech_start", turn_id, event.t_mono_ns)
         self._machine.handle("speech_detected_while_speaking", now)
-        self._tracer.mark("bargein.pause", self._machine.turn_id, now)
+        self._tracer.mark("bargein.pause", turn_id, now)
         deadline_ns = event.t_mono_ns + self._config.bargein_decide_ms * 1_000_000
         self._decide_task = asyncio.create_task(
             self._decide_later(deadline_ns), name="duplex-bargein-decide"
@@ -590,8 +657,9 @@ class AgentSession:
             await self._confirm_bargein()
 
     async def _on_client_event(self, event: ClientEvent) -> None:
-        """Recording consent: flip the flag and announce the notice (FR-1.27)."""
-        if not isinstance(event, ConsentUpdateEvent):
+        """Join replay, then recording consent (FR-1.27, K45)."""
+        if isinstance(event, ClientHelloEvent):
+            await self._caller_joined(via_hello=True)
             return
         if event.recording == self._recording:
             return
@@ -984,28 +1052,25 @@ class AgentSession:
             self._emit_turn_metrics(metrics)
 
     def _emit_turn_metrics(self, data: TurnMetricsData) -> None:
-        """Send ``turn.metrics`` when the tracer's waterfall has every stage.
+        """Send ``turn.metrics`` for every turn, complete or interrupted.
 
-        The frozen ``StagesMs`` model requires all six keys; a partial waterfall
-        (interrupted or audio-less turn) is kept by the tracer's trace file but
-        not sent as an event, because the wire shape has no optional stages.
+        The tracer's partial waterfall is put on the wire as it is: a stage
+        whose marks are missing is omitted by the event model instead of being
+        reported as a zero, and so are an unknown ``v2v_server_ms`` and an
+        unknown ``server_pause_ms``.
         """
-        stages = data.stages_ms
-        if data.v2v_server_ms is None or any(name not in stages for name in _METRICS_STAGES):
-            logger.debug(
-                "session %s: turn %d metrics incomplete; no turn.metrics event",
-                self.session_id,
-                data.turn_id,
-            )
-            return
+        stages = {
+            name: float(data.stages_ms[name]) for name in _METRICS_STAGES if name in data.stages_ms
+        }
         self._emit(
             TurnMetricsEvent(
                 session_id=self.session_id,
                 seq=self._next_seq(),
                 turn_id=data.turn_id,
                 interrupted=data.interrupted,
-                stages_ms=StagesMs(**{name: float(stages[name]) for name in _METRICS_STAGES}),
-                v2v_server_ms=float(data.v2v_server_ms),
+                stages_ms=StagesMs(**stages),
+                server_pause_ms=data.server_pause_ms,
+                v2v_server_ms=data.v2v_server_ms,
             )
         )
 
@@ -1047,6 +1112,7 @@ class AgentSession:
     async def _shutdown(self) -> None:
         """Stop every producer within the teardown budget (structured exit)."""
         self._closing_event.set()
+        self._cancel_join_wait()
         self._cancel_decide_task()
         cancel = self._turn_cancel
         if cancel is not None:

@@ -250,7 +250,8 @@ def test_interrupted_turn_has_bargein_spans_and_flag(tmp_path: Path) -> None:
         "llm_first_token": 1_200,
         "tts_first_audio": 1_500,
         "first_frame_out": 1_505,
-        "bargein.pause": 2_000,
+        "bargein.speech_start": 1_800,
+        "bargein.pause": 1_812,
         "bargein.cancel": 2_020,
     }.items():
         trace.mark(name, 0, value * MS)
@@ -260,6 +261,7 @@ def test_interrupted_turn_has_bargein_spans_and_flag(tmp_path: Path) -> None:
 
     assert metrics is not None
     assert metrics.interrupted is True
+    assert metrics.server_pause_ms == 12.0
     spans = handle.memory_exporter.get_finished_spans()
     names = {span.name for span in spans}
     assert {"bargein.pause", "bargein.cancel"} <= names
@@ -268,7 +270,7 @@ def test_interrupted_turn_has_bargein_spans_and_flag(tmp_path: Path) -> None:
     pause = span_by_name(spans, "bargein.pause")
     cancel = span_by_name(spans, "bargein.cancel")
     epoch = start_ns(root)
-    assert start_ns(pause) == end_ns(pause) == epoch + 2_000 * MS
+    assert start_ns(pause) == end_ns(pause) == epoch + 1_812 * MS
     assert start_ns(cancel) == epoch + 2_020 * MS
     assert start_ns(pause) < start_ns(cancel)
 
@@ -292,6 +294,7 @@ def test_partial_turn_omits_missing_stages(tmp_path: Path) -> None:
     assert metrics is not None
     assert metrics.stages_ms == {"endpoint": 400.0, "eot_decision": 0.0, "asr_final": 50.0}
     assert metrics.v2v_server_ms is None
+    assert metrics.server_pause_ms is None
     names = {span.name for span in handle.memory_exporter.get_finished_spans()}
     assert names == {"turn", "vad.endpoint", "turn.eot", "asr.final"}
     trace_file = validate_trace(json.loads(_trace_path(tmp_path).read_text()))
