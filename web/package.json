@@ -10,11 +10,13 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:pages": "vite build --mode pages",
     "preview": "vite preview",
     "test": "vitest run",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "e2e": "playwright test --project=chromium",
+    "e2e:pages": "pnpm run build:pages && DUPLEX_PLAYWRIGHT_PAGES_ONLY=1 playwright test --project=pages",
     "e2e:real": "playwright test --project=real"
   },
   "dependencies": {
