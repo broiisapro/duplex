@@ -44,7 +44,7 @@ from duplex.agent.session import AgentSession
 from duplex.agent.settings_file import AgentFileConfig, load_agent_config
 from duplex.asr.parakeet import ParakeetASR
 from duplex.asr.whisper import WhisperASR
-from duplex.audio.vad import SileroVAD, _build_session, default_silero_model_path
+from duplex.audio.vad import SileroVAD, load_silero_session
 from duplex.core.cancel import CancelToken
 from duplex.core.clock import Clock
 from duplex.core.config import Settings
@@ -180,7 +180,7 @@ async def load_engines(
 
     detector = SmartTurn()
     closers.append(_sync_closer(detector.close))
-    onnx_session = _build_session(default_silero_model_path())
+    onnx_session = load_silero_session()
 
     def vad_factory() -> VADEngine:
         return SileroVAD(config=file.vad, session=onnx_session)

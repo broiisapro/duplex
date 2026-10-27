@@ -21,12 +21,16 @@ from duplex.asr.parakeet import ParakeetASR
 from duplex.asr.whisper import WhisperASR
 from duplex.core.clock import Clock, FakeClock
 from duplex.core.protocols import ASRStream, StreamingASR
-from duplex.core.types import ASREvent, AudioFrame
+from duplex.core.types import ASREvent, AudioFrame, Priority
 from duplex.testing.fakes import FakeASR
 from duplex.testing.fixtures import silence_frames
 
 TRANSCRIPTS = ["hello world", "second turn"]
 FRAME_MS = 20
+#: Loading a real model from disk can exceed 10 s on a cold, loaded machine
+#: (K51). Loading is warmed up outside every timed wait; this bound only fails a
+#: genuinely broken load.
+MODEL_READY_TIMEOUT_S = 120.0
 
 
 @dataclass(frozen=True)
@@ -87,12 +91,39 @@ def case(request: pytest.FixtureRequest) -> ASRCase:
 async def harness(case: ASRCase) -> AsyncIterator[tuple[FakeClock, StreamingASR]]:
     clock = FakeClock()
     engine = case.make(clock)
+    await warm_up_model(engine)
     try:
         yield clock, engine
     finally:
         closer = getattr(engine, "aclose", None)
         if closer is not None:
             await closer()
+
+
+async def warm_up_model(engine: StreamingASR) -> None:
+    """Load the engine's model before any timed wait (K51).
+
+    The real engines load lazily on their first request inside a ``ModelHost``,
+    so a cold load used to happen *inside* the 10 s event waits and failed the
+    Whisper cadence test on a loaded machine. Running one no-op request on the
+    host here separates "the model loads" (generous bound) from "the engine
+    emits within its cadence" (the tests' own limits). The fake has no host and
+    returns immediately.
+    """
+    host = getattr(engine, "_host", None)
+    if host is None:
+        return
+    try:
+        await asyncio.wait_for(
+            host.submit(lambda _model: None, priority=Priority.ASR),
+            timeout=MODEL_READY_TIMEOUT_S,
+        )
+    except TimeoutError:
+        raise AssertionError(
+            f"{type(engine).__name__}: model did not load within {MODEL_READY_TIMEOUT_S:.0f} s"
+        ) from None
+    except Exception as exc:  # the loader's own failure must name the engine
+        raise AssertionError(f"{type(engine).__name__}: model did not load: {exc}") from exc
 
 
 class EventWatcher:

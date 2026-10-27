@@ -29,7 +29,13 @@ from numpy.typing import NDArray
 
 from duplex.core.types import AudioFrame, SpeechEnd, SpeechStart, VADEvent
 
-__all__ = ["ScriptedOnnxSession", "SileroVAD", "VADConfig", "default_silero_model_path"]
+__all__ = [
+    "ScriptedOnnxSession",
+    "SileroVAD",
+    "VADConfig",
+    "default_silero_model_path",
+    "load_silero_session",
+]
 
 #: Silero v6.2.3 window, context and state shapes (decision K23).
 WINDOW_SAMPLES: Final = 512
@@ -96,10 +102,17 @@ def default_silero_model_path() -> Path:
     return registry.file_path(model, onnx_files[0])
 
 
-def _build_session(model_path: Path) -> ort.InferenceSession:
-    if not model_path.is_file():
+def load_silero_session(model_path: Path | None = None) -> ort.InferenceSession:
+    """Build the Silero ONNX session (one process-wide graph, shared by VADs).
+
+    ``model_path`` defaults to the pinned model in the registry. The session is
+    single-threaded and sequential so several per-call VAD instances can share
+    the graph without over-subscribing a loaded machine.
+    """
+    path = Path(model_path) if model_path is not None else default_silero_model_path()
+    if not path.is_file():
         msg = (
-            f"Silero VAD model not found at {model_path}; "
+            f"Silero VAD model not found at {path}; "
             "run `duplex models pull --profile ci` (or --profile local) first"
         )
         raise FileNotFoundError(msg)
@@ -108,9 +121,7 @@ def _build_session(model_path: Path) -> ort.InferenceSession:
     options.inter_op_num_threads = 1
     options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    return ort.InferenceSession(
-        str(model_path), sess_options=options, providers=["CPUExecutionProvider"]
-    )
+    return ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,7 +175,7 @@ class SileroVAD:
         self.config = config
         path = Path(model_path) if model_path is not None else default_silero_model_path()
         self.model_path = path
-        self._session: OnnxSession = session if session is not None else _build_session(path)
+        self._session: OnnxSession = session if session is not None else load_silero_session(path)
         self._min_speech_samples = SAMPLE_RATE * config.min_speech_ms // 1000
         self._min_silence_samples = SAMPLE_RATE * config.min_silence_ms // 1000
         self._buffer = np.empty(0, dtype=np.float32)

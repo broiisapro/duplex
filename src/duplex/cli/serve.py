@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import typer
 
@@ -71,16 +71,11 @@ async def _serve(
             return 1
 
         def tracer_factory(session_id: str) -> Tracer:
-            # TurnTrace mirrors the port's TurnMetricsData in its own module
-            # (the interface fixes the shape, not the class identity).
-            return cast(
-                Tracer,
-                TurnTrace(
-                    session_id,
-                    clock,
-                    tracer_provider=tracing,
-                    engines=engines.names,
-                ),
+            return TurnTrace(
+                session_id,
+                clock,
+                tracer_provider=tracing,
+                engines=engines.names,
             )
 
         manager = SessionManager(engines, settings, clock=clock, tracer_factory=tracer_factory)
