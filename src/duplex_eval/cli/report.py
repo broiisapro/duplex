@@ -1,8 +1,9 @@
 """``duplex-eval report``: render a run's markdown report.
 
-Writes ``<run_dir>/report.md``; with ``--budget`` it also appends the
-per-stage latency budget table when agent h's ``duplex_eval.budget`` module is
-available, and says so clearly when it is not.
+Writes ``<run_dir>/report.md``; with ``--budget`` it also appends the per-stage
+latency budget table, and with ``--readme`` it prints the README "Numbers"
+table.  A ``BudgetError`` is a clean one-line failure with exit 1, never a
+traceback.
 """
 
 from __future__ import annotations
@@ -23,10 +24,25 @@ def report_command(
         bool,
         typer.Option("--budget", help="Include the per-stage latency budget table."),
     ] = False,
+    readme: Annotated[
+        bool,
+        typer.Option("--readme", help="Print the README Numbers table (metric | value | gate)."),
+    ] = False,
+    thresholds: Annotated[
+        Path | None,
+        typer.Option(
+            help="Gates for --readme; defaults to evals/thresholds/phase1.toml.",
+        ),
+    ] = None,
 ) -> None:
     """Render report.md for a completed run."""
     from duplex_eval.records import load_calls
-    from duplex_eval.report import load_summary, render_markdown
+    from duplex_eval.report import (
+        latency_creep_warnings,
+        load_summary,
+        readme_table,
+        render_markdown,
+    )
 
     summary_path = run_dir / "summary.json"
     if not summary_path.is_file():
@@ -38,6 +54,19 @@ def report_command(
         typer.echo(f"report: {error}", err=True)
         raise typer.Exit(2) from error
 
+    limits = None
+    if thresholds is not None:
+        if not thresholds.is_file():
+            typer.echo(f"report: no such thresholds file: {thresholds}", err=True)
+            raise typer.Exit(2)
+        from duplex_eval.check import load_thresholds
+
+        try:
+            limits = load_thresholds(thresholds)
+        except (OSError, ValueError) as error:
+            typer.echo(f"report: {error}", err=True)
+            raise typer.Exit(2) from error
+
     calls_dir = run_dir / "calls"
     records = load_calls(calls_dir) if calls_dir.is_dir() else []
     text = render_markdown(summary, records)
@@ -47,11 +76,24 @@ def report_command(
 
     report_path = run_dir / "report.md"
     report_path.write_text(text, encoding="utf-8")
-    typer.echo(f"report: wrote {report_path}")
+
+    for warning in latency_creep_warnings(records):
+        typer.echo(warning, err=True)
+
+    if readme:
+        try:
+            table = readme_table(summary, limits)
+        except (OSError, ValueError) as error:
+            typer.echo(f"report: {error}", err=True)
+            raise typer.Exit(2) from error
+        typer.echo(table)
+        typer.echo(f"report: wrote {report_path}", err=True)
+    else:
+        typer.echo(f"report: wrote {report_path}")
 
 
 def _budget_section(run_dir: Path) -> str:
-    """The optional latency-budget table (agent h's module) or a clear notice."""
+    """The optional latency-budget table, or a clear one-line failure."""
     try:
         module = importlib.import_module("duplex_eval.budget")
         budget_table = module.budget_table
@@ -64,7 +106,10 @@ def _budget_section(run_dir: Path) -> str:
         return "\n## Latency budget\n\n_Budget module not available._\n"
     try:
         table = budget_table(run_dir)
+    except module.BudgetError as error:
+        typer.echo(f"report: budget failed: {error}", err=True)
+        raise typer.Exit(1) from error
     except FileNotFoundError as error:
         typer.echo(f"report: budget data not available: {error}", err=True)
-        return f"\n## Latency budget\n\n_Budget data not available: {error}_\n"
+        raise typer.Exit(1) from error
     return "\n## Latency budget\n\n" + str(render_budget(table)) + "\n"
