@@ -785,7 +785,7 @@ async def run_suite(
             load_end = _load_avg()
     finally:
         if clinic_handle is not None:
-            clinic_handle.stop()
+            await asyncio.to_thread(clinic_handle.stop)
 
     engines = _engine_names(options)
     if isinstance(health_payload, dict) and isinstance(health_payload.get("engines"), dict):
