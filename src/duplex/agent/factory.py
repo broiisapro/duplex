@@ -21,6 +21,12 @@ Profiles (interfaces §2):
 
 Component tuning (VAD thresholds, endpointing, budgets, sampling, voice) comes
 from ``config/agent.toml`` through :mod:`duplex.agent.settings_file`.
+
+Eval scripts (decision K43): a fake-profile set can produce a per-session copy
+through :meth:`EngineSet.with_fake_scripts`, which swaps only the ASR (a fresh
+``FakeASR`` over that call's scripted turns) and, when one is given, the LLM
+(a ``RecordedProvider`` over that call's fixture directory). Everything else —
+the process's VAD, end-of-turn detector, TTS and clinic client — stays shared.
 """
 
 from __future__ import annotations
@@ -29,6 +35,7 @@ import os
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date
+from pathlib import Path
 from typing import Final, Literal
 
 from duplex.agent.config import SessionConfig
@@ -51,8 +58,9 @@ from duplex.core.protocols import (
     VADEngine,
 )
 from duplex.core.types import Message
-from duplex.llm.factory import make_provider
+from duplex.llm.factory import DEFAULT_SAMPLING, make_provider
 from duplex.llm.mlx_local import MLXLocalProvider
+from duplex.llm.recorded import RecordedProvider
 from duplex.testing.fakes import FakeASR, FakeTTS
 from duplex.tools.clinic_client import ClinicClient
 from duplex.tools.policy import ToolPolicy
@@ -64,6 +72,7 @@ __all__ = [
     "DEFAULT_WARM_UP_TOKENS",
     "EngineProfile",
     "EngineSet",
+    "FakeScripts",
     "build_session",
     "load_engines",
 ]
@@ -74,6 +83,21 @@ type EngineProfile = Literal["real", "fake"]
 DEFAULT_WARM_UP_TOKENS: Final = 8
 #: The local model the agent speaks through by default.
 DEFAULT_LLM_MODEL: Final = "qwen3-4b"
+
+
+@dataclass(frozen=True, slots=True)
+class FakeScripts:
+    """One session's eval script for the fake engine profile (decision K43).
+
+    ``asr_turns`` become that session's ``FakeASR`` transcripts, one per
+    committed caller turn (empty once the script is exhausted).
+    ``llm_fixtures_dir`` selects a fixture directory replayed by a
+    ``RecordedProvider`` for that session alone; ``None`` keeps the server's
+    default fake LLM.
+    """
+
+    asr_turns: tuple[str, ...] = ()
+    llm_fixtures_dir: str | None = None
 
 
 @dataclass
@@ -103,6 +127,36 @@ class EngineSet:
             closer = self._closers.pop()
             await closer()
 
+    def with_fake_scripts(self, scripts: FakeScripts) -> EngineSet:
+        """A per-session copy of this fake-profile set with its own eval script.
+
+        The copy shares the command's VAD, end-of-turn detector, TTS and tool
+        backend but owns a fresh ``FakeASR`` (so one call's script can never
+        reach another) and, when ``llm_fixtures_dir`` is set, a
+        ``RecordedProvider`` for that directory. It carries no closers: the
+        process's engines are closed exactly once, by the set this came from.
+        """
+        if self.profile != "fake":
+            msg = "eval scripts require the fake engine profile"
+            raise ValueError(msg)
+        names = dict(self.names)
+        llm_factory = self.llm_factory
+        if scripts.llm_fixtures_dir:
+            source = Path(scripts.llm_fixtures_dir)
+
+            def recorded_factory() -> LLMProvider:
+                return RecordedProvider(source, **DEFAULT_SAMPLING)
+
+            llm_factory = recorded_factory
+            names["llm"] = "recorded"
+        return replace(
+            self,
+            names=names,
+            asr=FakeASR(scripts.asr_turns or ("",)),
+            llm_factory=llm_factory,
+            _closers=[],
+        )
+
 
 async def load_engines(
     settings: Settings,
@@ -110,12 +164,15 @@ async def load_engines(
     *,
     config: AgentFileConfig | None = None,
     env: Mapping[str, str] | None = None,
+    clinic_url: str | None = None,
 ) -> EngineSet:
     """Load the process-level engines for ``profile``.
 
     ``config`` defaults to the validated ``config/agent.toml``;
     ``env`` defaults to ``os.environ`` and is used for the provider selection
     (``DUPLEX_LLM_FIXTURES``, ``DUPLEX_LLM_PROVIDER`` through ``settings``).
+    ``clinic_url`` overrides the tool backend's base URL (``duplex serve
+    --clinic-url``); by default it is the port scheme's clinic.
     """
     values = os.environ if env is None else env
     file = config if config is not None else load_agent_config(env=values)
@@ -128,7 +185,7 @@ async def load_engines(
     def vad_factory() -> VADEngine:
         return SileroVAD(config=file.vad, session=onnx_session)
 
-    tools = _clinic_client(settings)
+    tools = _clinic_client(settings, clinic_url)
     closers.append(tools.aclose)
 
     asr: StreamingASR
@@ -266,11 +323,11 @@ def _real_names(settings: Settings, file: AgentFileConfig) -> dict[str, str]:
     }
 
 
-def _clinic_client(settings: Settings) -> ClinicClient:
+def _clinic_client(settings: Settings, clinic_url: str | None = None) -> ClinicClient:
     today: date | None = None
     if settings.clinic_today:
         today = date.fromisoformat(settings.clinic_today)
-    base_url = f"http://127.0.0.1:{settings.ports.clinic}"
+    base_url = clinic_url.rstrip("/") if clinic_url else f"http://127.0.0.1:{settings.ports.clinic}"
     return ClinicClient(base_url, today=today)
 
 
