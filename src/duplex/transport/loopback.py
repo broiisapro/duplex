@@ -29,6 +29,10 @@ What is faithful to the real transport (and why it matters for the eval):
 * **``clear_playback()``** is synchronous and idempotent. It drops every frame
   whose play time has not arrived yet and keeps audio that is already due,
   exactly like a receiver that stops publishing.
+* **Frame accounting** (:meth:`LoopbackTransport.frame_counters`) counts the
+  frames accepted by ``play()``, the frames refused by the epoch/closed rules
+  and the frames an intentional ``clear_playback()`` removed, for the agent
+  server's per-session stats (decision K44).
 * **Data-channel events** cross as JSON and are parsed back through the
   pydantic models, so the loopback catches a non-serialisable or malformed
   event the same way the wire would.
@@ -52,6 +56,7 @@ from duplex.core.events import (
     server_event_from_json,
 )
 from duplex.core.types import AudioFrame, PlaybackStats
+from duplex.transport.counters import OutboundLedger, TransportFrameCounters
 
 __all__ = [
     "EVENT_QUEUE_MAX",
@@ -122,6 +127,7 @@ class LoopbackTransport:
 
         self._outbound: deque[ScheduledFrame] = deque()
         self._outbound_ready = asyncio.Event()
+        self._frames = OutboundLedger()
         self._buffer_end_ns = clock.now_ns() + self._one_way_ns
         self._epoch_turn_id: int | None = None
         self._played_samples = 0
@@ -167,7 +173,7 @@ class LoopbackTransport:
         self._closed = True
         self._closed_event.set()
         now_ns = self._clock.now_ns()
-        self._drop_where(lambda entry: entry.play_at_ns > now_ns)
+        self._drop_where(lambda entry: entry.play_at_ns > now_ns, intentional=False)
         self._buffer_end_ns = now_ns
         self._outbound_ready.set()
         _put_sentinel(self._inbound)
@@ -220,6 +226,7 @@ class LoopbackTransport:
         _validate_outbound(frame)
         if self._closing():
             self._dropped_samples += len(frame.pcm)
+            self._frames.dropped()
             return
         if (
             frame.turn_id is not None
@@ -227,6 +234,7 @@ class LoopbackTransport:
             and frame.turn_id < self._epoch_turn_id
         ):
             self._dropped_samples += len(frame.pcm)
+            self._frames.dropped()
             return
         while True:
             now_ns = self._clock.now_ns()
@@ -235,9 +243,11 @@ class LoopbackTransport:
             await self._clock.sleep_until(self._buffer_end_ns + _FRAME_NS - PLAYBACK_LOOKAHEAD_NS)
         if self._closing():
             self._dropped_samples += len(frame.pcm)
+            self._frames.dropped()
             return
         play_at_ns = max(self._clock.now_ns(), self._buffer_end_ns)
         self._buffer_end_ns = play_at_ns + _FRAME_NS
+        self._frames.accepted()
         if frame.turn_id is not None:
             self._epoch_turn_id = (
                 frame.turn_id
@@ -250,18 +260,30 @@ class LoopbackTransport:
     def clear_playback(self) -> None:
         """Drop every frame whose play time has not arrived; synchronous and idempotent."""
         now_ns = self._clock.now_ns()
-        self._drop_where(lambda entry: entry.play_at_ns > now_ns)
+        self._drop_where(lambda entry: entry.play_at_ns > now_ns, intentional=True)
         self._buffer_end_ns = now_ns
 
-    def _drop_where(self, predicate: Callable[[ScheduledFrame], bool]) -> None:
+    def _drop_where(
+        self, predicate: Callable[[ScheduledFrame], bool], *, intentional: bool
+    ) -> None:
         """Keep the frames for which ``predicate`` is false; count the rest as dropped."""
         keep: deque[ScheduledFrame] = deque()
+        dropped = 0
         for entry in self._outbound:
             if predicate(entry):
                 self._dropped_samples += len(entry.frame.pcm)
+                dropped += 1
             else:
                 keep.append(entry)
         self._outbound = keep
+        if intentional:
+            self._frames.cleared(dropped)
+        else:
+            self._frames.dropped(dropped)
+
+    def frame_counters(self) -> TransportFrameCounters:
+        """Accepted, dropped and cleared outbound frames (decision K44)."""
+        return self._frames.snapshot()
 
     def playback_stats(self) -> PlaybackStats:
         """Exact played/queued/dropped sample counts at ``clock.now_ns()``."""

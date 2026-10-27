@@ -16,7 +16,9 @@ Lifecycle rules:
   :meth:`shutdown`; teardown is awaited for at most two seconds, then the task
   is cancelled;
 * every session's task is removed from the manager before ``create()`` can
-  reuse its capacity, and closing the manager is idempotent.
+  reuse its capacity, and closing the manager is idempotent;
+* a finished session's runtime stats stay readable for ten minutes
+  (:meth:`session_runtime_stats`), then expire (decision K44).
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from duplex.core.protocols import Transport
 from duplex.server.engines import EngineSetLike, build_session
 from duplex.server.recorder import DEFAULT_RECORDINGS_DIR, RecordingTransport, SessionRecorder
 from duplex.server.scripts import EvalScript, EvalScriptsRequireFakeEngines
+from duplex.server.stats import ENDED_STATS_TTL_NS, RuntimeStats, SessionRuntimeStats
 from duplex.server.tokens import DEFAULT_TOKEN_TTL_S, LiveKitCredentials
 
 __all__ = [
@@ -148,6 +151,7 @@ class SessionManager:
         credentials: LiveKitCredentials | None = None,
         token_ttl_s: int = DEFAULT_TOKEN_TTL_S,
         recording_root: Path | None = DEFAULT_RECORDINGS_DIR,
+        runtime: RuntimeStats | None = None,
     ) -> None:
         if max_sessions <= 0:
             msg = f"max_sessions must be positive (got {max_sessions})"
@@ -167,7 +171,10 @@ class SessionManager:
         self._session_factory = session_factory or cast(Callable[..., Any], build_session)
         self._tracer_factory = tracer_factory or (lambda _session_id: NullTracer())
         self._recording_root = recording_root
+        self._runtime = runtime or RuntimeStats()
         self._sessions: dict[str, _SessionRecord] = {}
+        #: Finished sessions' frozen stats, keyed by id, with the end time.
+        self._ended_stats: dict[str, tuple[int, SessionRuntimeStats]] = {}
         self._lock = asyncio.Lock()
         self._closed = False
         self._total_created = 0
@@ -191,6 +198,11 @@ class SessionManager:
         """The hard session limit (PRD: 8)."""
         return self._max_sessions
 
+    @property
+    def runtime(self) -> RuntimeStats:
+        """The process runtime collector behind the health and stats endpoints."""
+        return self._runtime
+
     def stats(self) -> SessionStats:
         """Active sessions and lifetime totals."""
         return SessionStats(
@@ -203,6 +215,37 @@ class SessionManager:
     def session_ids(self) -> list[str]:
         """The ids of the live sessions, for diagnostics."""
         return list(self._sessions)
+
+    def session_runtime_stats(self, session_id: str) -> SessionRuntimeStats | None:
+        """One session's stats: live, or frozen for 10 minutes after it ended.
+
+        ``None`` means the id was never seen or its ten-minute window expired;
+        the API turns that into a ``404`` (interfaces §2).
+        """
+        self._prune_ended_stats()
+        record = self._sessions.get(session_id)
+        if record is not None:
+            return self._runtime.sample(
+                session_id,
+                playback=getattr(record.session, "playback", None),
+                transport=record.transport,
+                ended=False,
+            )
+        entry = self._ended_stats.get(session_id)
+        return entry[1] if entry is not None else None
+
+    def _prune_ended_stats(self) -> None:
+        """Drop frozen reports older than the retention window."""
+        if not self._ended_stats:
+            return
+        now_ns = self._clock.now_ns()
+        stale = [
+            session_id
+            for session_id, (ended_ns, _report) in self._ended_stats.items()
+            if now_ns - ended_ns > ENDED_STATS_TTL_NS
+        ]
+        for session_id in stale:
+            del self._ended_stats[session_id]
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -226,6 +269,7 @@ class SessionManager:
                 raise RuntimeError(msg)
             if len(self._sessions) >= self._max_sessions:
                 raise CapacityError(f"{self._max_sessions} sessions are already active")
+            self._prune_ended_stats()
             session_engines = self._engines
             if scripts is not None:
                 session_engines = self._scripted_engines(scripts)
@@ -360,6 +404,14 @@ class SessionManager:
             # safety net for a session that died before doing so.
             with contextlib.suppress(Exception):
                 await record.transport.close()
+            final = self._runtime.sample(
+                record.session_id,
+                playback=getattr(record.session, "playback", None),
+                transport=record.transport,
+                ended=True,
+            )
+            self._ended_stats[record.session_id] = (self._clock.now_ns(), final)
+            self._prune_ended_stats()
             record.finished.set()
             logger.info("session %s: %s", record.session_id, record.end_reason)
 

@@ -62,6 +62,9 @@ FRAME_NS: Final = 20_000_000
 DEFAULT_LOOKAHEAD_MS: Final = 200
 #: Default bound on registered chunks (the LLM-to-TTS chunk queue, PRD section 5).
 DEFAULT_MAX_CHUNKS: Final = 4
+#: A frame handed to the transport later than this after its play slot is late
+#: (wave-05 interface §2, decision K44).
+LATE_FRAME_NS: Final = 20_000_000
 
 #: How ``_play_chunk`` ended.
 type PlayOutcome = Literal["complete", "cancelled", "closing"]
@@ -196,6 +199,8 @@ class Playback:
         self.resumes = 0
         self.cancels = 0
         self.frames_forwarded = 0
+        #: Frames handed over more than ``LATE_FRAME_NS`` after their play slot.
+        self.late_frames = 0
 
     # -- public API ----------------------------------------------------------
 
@@ -460,6 +465,10 @@ class Playback:
         """Play one chunk to completion, replaying it from the start after a pause."""
         schedule_index = 0
         was_paused = False
+        #: The real-time slot this frame was scheduled for; decided once per
+        #: frame (before any lookahead sleep) so a late wake-up cannot be
+        #: mistaken for a new utterance.
+        slot_ns: int | None = None
         while not self._closing and not chunk.cancelled and not chunk.complete:
             wake = self._wake
             self._realize_due(chunk)
@@ -470,8 +479,10 @@ class Playback:
             if was_paused:
                 was_paused = False
                 schedule_index = 0
+                slot_ns = None
                 self._buffer_end_ns = self._clock.now_ns()
             if schedule_index >= len(chunk.frames):
+                slot_ns = None
                 deadline = self._pending_deadline(chunk)
                 if chunk.produced_ended:
                     if deadline is not None:
@@ -493,11 +504,23 @@ class Playback:
             frame = _tagged_frame(chunk.frames[schedule_index], chunk.turn_id)
             chunk.frames[schedule_index] = frame
             now = self._clock.now_ns()
-            ready_at = self._buffer_end_ns + FRAME_NS - self._lookahead_ns
+            if slot_ns is None:
+                slot_ns = self._buffer_end_ns
+                if schedule_index == 0 and slot_ns <= now:
+                    # The playout schedule has run dry, so this chunk's first
+                    # frame opens a new real-time schedule (a pause between
+                    # utterances, or the start of the call) instead of missing
+                    # a slot that no longer exists.
+                    slot_ns = now
+                    self._buffer_end_ns = now
+            ready_at = slot_ns + FRAME_NS - self._lookahead_ns
             if ready_at > now:
                 await self._sleep_until(ready_at)
                 continue
-            play_at = max(now, self._buffer_end_ns)
+            now = self._clock.now_ns()
+            if now - slot_ns > LATE_FRAME_NS:
+                self.late_frames += 1
+            play_at = max(now, slot_ns)
             self._buffer_end_ns = play_at + FRAME_NS
             _set_schedule(chunk, schedule_index, play_at)
             if chunk.turn_id not in self._started_turns:
@@ -506,6 +529,7 @@ class Playback:
                     self._on_first_frame(chunk.turn_id)
             await self._transport.play(frame)
             self.frames_forwarded += 1
+            slot_ns = None
             schedule_index += 1
         return "cancelled" if chunk.cancelled else "closing"
 

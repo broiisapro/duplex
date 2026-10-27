@@ -24,6 +24,11 @@ Everything that can be decided from the injected clock is: the inbound frame
 timestamp is the local monotonic time at receipt, and outbound playout is
 scheduled at ``max(now, buffer end)`` with the frozen 200 ms lookahead. The SDK
 queue is never allowed to grow beyond 100 ms.
+
+Frame accounting (:meth:`LiveKitTransport.frame_counters`) counts the frames
+accepted by the audio source, the frames refused by the epoch/closed rules and
+the frames an intentional ``clear_playback()`` removed, for the agent server's
+per-session stats (decision K44).
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ from duplex.core.events import (
     client_event_from_json,
 )
 from duplex.core.types import AudioFrame, PlaybackStats
+from duplex.transport.counters import OutboundLedger, TransportFrameCounters
 
 __all__ = [
     "EVENTS_TOPIC",
@@ -135,6 +141,7 @@ class LiveKitTransport:
         self._generation = 0
         self._played_samples = 0
         self._dropped_samples = 0
+        self._frames = OutboundLedger()
         self._sent_events = 0
 
         self._started = False
@@ -235,7 +242,7 @@ class LiveKitTransport:
         self._closed = True
         self._closed_event.set()
         self._buffer_end_ns = self._clock.now_ns()
-        self._drop_playout(lambda play_at_ns: play_at_ns > self._clock.now_ns())
+        self._drop_playout(lambda play_at_ns: play_at_ns > self._clock.now_ns(), intentional=False)
         _put_sentinel(self._inbound)
         _put_sentinel(self._client_in)
 
@@ -362,6 +369,7 @@ class LiveKitTransport:
         _validate_outbound(frame)
         if self._closing():
             self._dropped_samples += len(frame.pcm)
+            self._frames.dropped()
             return
         if (
             frame.turn_id is not None
@@ -369,6 +377,7 @@ class LiveKitTransport:
             and frame.turn_id < self._epoch_turn_id
         ):
             self._dropped_samples += len(frame.pcm)
+            self._frames.dropped()
             return
         generation = self._generation
         while True:
@@ -376,12 +385,20 @@ class LiveKitTransport:
             if self._buffer_end_ns + _FRAME_NS - now_ns <= PLAYBACK_LOOKAHEAD_NS:
                 break
             await self._clock.sleep_until(self._buffer_end_ns + _FRAME_NS - PLAYBACK_LOOKAHEAD_NS)
-        if self._closing() or self._generation != generation:
+        if self._closing():
             self._dropped_samples += len(frame.pcm)
+            self._frames.dropped()
+            return
+        if self._generation != generation:
+            # A ``clear_playback()`` ran while this frame waited for the
+            # lookahead window: the barge-in cleared it deliberately.
+            self._dropped_samples += len(frame.pcm)
+            self._frames.cleared()
             return
         source = self._source
         if source is None:  # pragma: no cover - only before start or after close
             self._dropped_samples += len(frame.pcm)
+            self._frames.dropped()
             return
         play_at_ns = max(self._clock.now_ns(), self._buffer_end_ns)
         self._buffer_end_ns = play_at_ns + _FRAME_NS
@@ -390,8 +407,10 @@ class LiveKitTransport:
         except Exception:
             if self._closing():
                 self._dropped_samples += len(frame.pcm)
+                self._frames.dropped()
                 return
             raise
+        self._frames.accepted()
         self._outbound.append((play_at_ns, len(frame.pcm)))
         if frame.turn_id is not None:
             self._epoch_turn_id = (
@@ -404,21 +423,31 @@ class LiveKitTransport:
         """Drop every frame not yet played, including the SDK queue; synchronous."""
         self._generation += 1
         now_ns = self._clock.now_ns()
-        self._drop_playout(lambda play_at_ns: play_at_ns > now_ns)
+        self._drop_playout(lambda play_at_ns: play_at_ns > now_ns, intentional=True)
         self._buffer_end_ns = now_ns
         source = self._source
         if source is not None:
             with contextlib.suppress(Exception):
                 source.clear_queue()
 
-    def _drop_playout(self, predicate: Callable[[int], bool]) -> None:
+    def _drop_playout(self, predicate: Callable[[int], bool], *, intentional: bool) -> None:
         keep: deque[tuple[int, int]] = deque()
+        dropped = 0
         for entry in self._outbound:
             if predicate(entry[0]):
                 self._dropped_samples += entry[1]
+                dropped += 1
             else:
                 keep.append(entry)
         self._outbound = keep
+        if intentional:
+            self._frames.cleared(dropped)
+        else:
+            self._frames.dropped(dropped)
+
+    def frame_counters(self) -> TransportFrameCounters:
+        """Accepted, dropped and cleared outbound frames (decision K44)."""
+        return self._frames.snapshot()
 
     def playback_stats(self) -> PlaybackStats:
         """Exact played/queued/dropped sample counts at ``clock.now_ns()``."""

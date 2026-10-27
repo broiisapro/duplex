@@ -10,7 +10,11 @@ caller-facing contract is the one in PRD §9 and the web client's ``api.ts``:
   with ``--engines fake``) starts a scripted call for the eval harness — see
   :mod:`duplex.server.scripts`; real engines answer
   ``400 {"error": "eval_scripts_require_fake_engines"}``;
-* ``GET /api/health`` → ``{ok, models: {name: "loaded"|"missing"}, sessions}``.
+* ``GET /api/health`` → ``{ok, models, sessions, runtime}`` where ``runtime``
+  carries the process RSS, the loop-lag p99 and the active session count;
+* ``GET /api/sessions/{id}/stats`` → that session's outbound/late/dropped/
+  cleared frame counts, per-role model queue waits, loop lag and RSS, available
+  while it runs and for ten minutes after it ends (``404`` otherwise).
 
 The model table comes from the engine set's names plus a size-presence check
 against ``config/models.lock.toml`` (the full sha256 verification is
@@ -46,8 +50,10 @@ from duplex.tts.kokoro_mlx import DEFAULT_ALLOWLIST_PATH, load_allowlist
 __all__ = [
     "HealthResponse",
     "ModelState",
+    "RuntimeHealthBody",
     "SessionRequestBody",
     "SessionResponseBody",
+    "SessionStatsBody",
     "create_app",
     "default_model_status",
 ]
@@ -96,12 +102,36 @@ class SessionResponseBody(BaseModel):
     livekit_url: str
 
 
+class RuntimeHealthBody(BaseModel):
+    """The process's runtime numbers inside ``GET /api/health`` (interfaces §2)."""
+
+    rss_mb: float
+    loop_lag_p99_ms: float
+    sessions_active: int
+
+
 class HealthResponse(BaseModel):
-    """Readiness of the process: models loaded and live sessions."""
+    """Readiness of the process: models loaded, live sessions and runtime stats."""
 
     ok: bool
     models: dict[str, ModelState]
     sessions: dict[str, int]
+    runtime: RuntimeHealthBody
+
+
+class SessionStatsBody(BaseModel):
+    """One session's runtime stats (interfaces §2, decision K44)."""
+
+    session_id: str
+    ended: bool
+    outbound_frames: int
+    late_frames: int
+    late_frame_rate: float
+    dropped_frames: int
+    cleared_frames: int
+    host_queue_wait_p95_ms: dict[str, float]
+    loop_lag_p99_ms: float
+    rss_mb: float
 
 
 def default_model_status(engines: EngineSetLike, settings: Settings) -> dict[str, ModelState]:
@@ -241,13 +271,27 @@ def create_app(
 
     @app.get("/api/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
-        """Report model readiness and live session counts."""
+        """Report model readiness, live session counts and process runtime stats."""
         models = status_for(manager.engines, settings)
+        sessions = manager.stats()
         return HealthResponse(
             ok=all(state == "loaded" for state in models.values()),
             models=models,
-            sessions=manager.stats().as_dict(),
+            sessions=sessions.as_dict(),
+            runtime=RuntimeHealthBody(**manager.runtime.health(sessions_active=sessions.active)),
         )
+
+    @app.get(
+        "/api/sessions/{session_id}/stats",
+        response_model=SessionStatsBody,
+        responses={404: {"description": "unknown or expired session"}},
+    )
+    async def session_stats(session_id: str) -> SessionStatsBody | JSONResponse:
+        """One session's runtime stats, live or for ten minutes after it ended."""
+        report = manager.session_runtime_stats(session_id)
+        if report is None:
+            return JSONResponse(status_code=404, content={"error": "unknown_session"})
+        return SessionStatsBody(**report.as_dict())
 
     return app
 
