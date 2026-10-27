@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 
+import { expectAgentAudio, installAgentAudioMeter } from "./agentAudio";
+
 /**
  * The fake-engine browser session: real Chromium, real WebRTC through LiveKit,
  * scripted ASR/LLM/TTS on the agent side.
@@ -11,8 +13,7 @@ import { expect, test } from "@playwright/test";
  * (`POST /api/session` carries `eval`); api.ts forwards that flag only when
  * `/api/health` reports fake engines, so a real-engine server never sees it.
  *
- * Nothing here listens to the audio: the agent's level is measured with a
- * WebAudio AnalyserNode on the track attached to `#agent-audio`.
+ * The agent's audio is measured, not listened to: see `agentAudio.ts`.
  */
 
 const SCRIPT_TEXT = "What are your hours on Saturday?";
@@ -25,14 +26,13 @@ test.describe("fake-engine agent session", () => {
         sessionBodies.push(request.postDataJSON());
       }
     });
+    await installAgentAudioMeter(page);
 
     await page.goto("/?eval=hours");
     await page.getByRole("button", { name: "Connect" }).click();
 
     // The session request carried the script the server accepted.
-    await expect
-      .poll(() => sessionBodies.length, { timeout: 15_000 })
-      .toBe(1);
+    await expect.poll(() => sessionBodies.length, { timeout: 15_000 }).toBe(1);
     expect(sessionBodies[0]).toMatchObject({
       eval: {
         scenario_id: "faq_hours",
@@ -52,28 +52,7 @@ test.describe("fake-engine agent session", () => {
     );
 
     // Agent audio reaches the page: peak RMS above -45 dBFS within 5 s.
-    const dbfs = await page.evaluate(async () => {
-      const element = document.getElementById("agent-audio");
-      if (!(element instanceof HTMLAudioElement)) return Number.NEGATIVE_INFINITY;
-      const context = new AudioContext();
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 2048;
-      context.createMediaElementSource(element).connect(analyser);
-      analyser.connect(context.destination);
-      const buffer = new Float32Array(analyser.fftSize);
-      let peak = 0;
-      const deadline = performance.now() + 5_000;
-      while (performance.now() < deadline && peak === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        analyser.getFloatTimeDomainData(buffer);
-        let sum = 0;
-        for (const sample of buffer) sum += sample * sample;
-        peak = Math.max(peak, Math.sqrt(sum / buffer.length));
-      }
-      await context.close();
-      return 20 * Math.log10(peak || 1e-8);
-    });
-    expect(dbfs).toBeGreaterThan(-45);
+    await expectAgentAudio(page, -45, 5_000);
 
     // The scripted ASR final reaches the caller transcript panel.
     await expect(page.locator("#caller-transcript")).toContainText("hours", {
