@@ -83,6 +83,63 @@ describe("buildTimeline against fixtures/traces/sample.trace.json", () => {
     expect(turn?.marks.map((mark) => mark.key)).not.toContain("bargein_confirmed");
   });
 
+  it("shows the server pause of the interrupted turn", () => {
+    expect(layout.turns[3]?.serverPauseMs).toBe(48);
+    expect(layout.turns[0]?.serverPauseMs).toBeNull();
+  });
+
+  it("reports no gaps when every stage mark is present", () => {
+    expect(layout.turns[0]?.gaps).toEqual([]);
+    expect(layout.turns[3]?.gaps).toEqual([]);
+  });
+
+  it("draws the stages a partial turn never reached as positioned gaps", () => {
+    const partial = parseTrace({
+      schema_version: "trace.v1",
+      session_id: "s-partial",
+      turns: [
+        {
+          turn_id: 0,
+          interrupted: true,
+          t: {
+            speech_end: 1_000_000_000,
+            asr_final: 1_150_000_000,
+            eot: 1_200_000_000,
+            server_pause_ms: 41,
+          },
+        },
+        {
+          turn_id: 1,
+          interrupted: true,
+          t: {
+            speech_end: 2_000_000_000,
+            eot: 2_200_000_000,
+            asr_final: 2_170_000_000,
+            llm_first_token: 2_450_000_000,
+            bargein_vad_start: 2_700_000_000,
+            playback_cleared: 2_730_000_000,
+          },
+        },
+      ],
+    });
+    const built = buildTimeline(partial);
+    // llm/tts/out never happened: each gap sits at the nearest measured stage
+    // before it in pipeline order, not at an invented timestamp.
+    expect(built.turns[0]?.gaps).toEqual([
+      { key: "llm_first_token", ms: 150 },
+      { key: "tts_first_audio", ms: 150 },
+      { key: "first_frame_out", ms: 150 },
+    ]);
+    expect(built.turns[0]?.serverPauseMs).toBe(41);
+    expect(built.turns[0]?.totalMs).toBe(200);
+    expect(built.turns[1]?.gaps).toEqual([
+      { key: "tts_first_audio", ms: 1450 },
+      { key: "first_frame_out", ms: 1450 },
+    ]);
+    // The two barge-in marks give the pause when no direct value is recorded.
+    expect(built.turns[1]?.serverPauseMs).toBe(30);
+  });
+
   it("draws tool calls as spans after the first LLM token", () => {
     const turn = layout.turns[1];
     expect(turn?.toolSpans).toEqual([

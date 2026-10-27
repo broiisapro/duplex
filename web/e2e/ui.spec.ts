@@ -46,6 +46,16 @@ test("the mock session walks through the scripted states and events", async ({ p
   await expect(page.locator("#hud .hud-svg")).toContainText("Server-measured");
   await expect(page.locator("#hud .hud-svg")).toContainText("p50 1050 ms");
 
+  // The interrupted turn is a partial waterfall: the eot stage it never
+  // reached is a dashed gap, and its measured server pause is shown.
+  await expect(page.locator("#hud .hud-gap.stage-eot_decision")).toHaveCount(1);
+  await expect(
+    page.locator("#hud .hud-gap.stage-eot_decision title"),
+  ).toHaveText("eot: not reported");
+  await expect(page.locator("#hud .hud-row.interrupted .hud-total")).toContainText(
+    "pause 48 ms",
+  );
+
   // Partials are replaced by finals per turn: exactly two caller lines.
   const callerLines = await page.locator("#caller-transcript li").allTextContents();
   expect(callerLines).toEqual([
@@ -72,6 +82,25 @@ test("the mock session walks through the scripted states and events", async ({ p
   // The status line carries the latest turn.metrics.
   await expect(page.locator("#session-status")).toContainText("Turn 1: 1120 ms");
 
+  // The mock re-sends session.ready at the end (the session does that on
+  // every client.hello); once live it must be a no-op: same transcripts,
+  // same HUD, same status, and the caller's consent toggle is not reset.
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(
+          () =>
+            window.__duplexMock?.delivered.filter((event) => event.type === "session.ready")
+              .length ?? 0,
+        ),
+      { timeout: 15_000 },
+    )
+    .toBe(2);
+  const callerAfterReplay = await page.locator("#caller-transcript li").allTextContents();
+  expect(callerAfterReplay).toEqual(callerLines);
+  await expect(page.locator("#hud .hud-row")).toHaveCount(2);
+  await expect(page.locator("#session-status")).toContainText("Turn 1: 1120 ms");
+
   // The consent toggle sends consent.update, captured by the mock room.
   await page.locator("#consent").check();
   await expect
@@ -85,6 +114,7 @@ test("the mock session walks through the scripted states and events", async ({ p
     session_id: "mock-session-0001",
     recording: true,
   });
+  await expect(page.locator("#consent")).toBeChecked();
 
   // Hang up and confirm the buttons and status go back to idle.
   await page.getByRole("button", { name: "Hang up" }).click();

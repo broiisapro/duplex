@@ -154,6 +154,13 @@ function applyToolResult(state: SessionState, event: ToolResultEvent): SessionSt
 function applyServerEvent(state: SessionState, event: ServerEvent): SessionState {
   switch (event.type) {
     case "session.ready": {
+      // Idempotent on purpose: the session re-sends `session.ready` on every
+      // `client.hello` (wave-05 K45). Once the session is live, a replay is a
+      // no-op: it must not reset the transcript or the timeline, and it must
+      // not overwrite the caller's recording-consent choice either.
+      if (state.phase === "live" && state.sessionId === event.session_id) {
+        return state;
+      }
       return {
         ...state,
         phase: "live",
@@ -198,9 +205,13 @@ function applyServerEvent(state: SessionState, event: ServerEvent): SessionState
     }
     case "turn.metrics": {
       const { turns, turn } = withTurn(state, event.turn_id);
+      const total =
+        typeof event.v2v_server_ms === "number"
+          ? `${event.v2v_server_ms} ms server voice-to-voice`
+          : "no voice-to-voice yet (the turn never reached audio)";
       return {
         ...state,
-        statusLine: `Turn ${event.turn_id}: ${event.v2v_server_ms} ms server voice-to-voice`,
+        statusLine: `Turn ${event.turn_id}: ${total}`,
         statusKind: "turn",
         turns: replaceTurn(turns, {
           ...turn,

@@ -42,7 +42,7 @@ const STAGE_KEYS = [
   "first_frame_out",
 ] as const;
 
-type FieldKind = "string" | "number" | "boolean" | "object" | "agent-state";
+type FieldKind = "string" | "number" | "number-or-null" | "boolean" | "object" | "agent-state";
 
 // Every server event must carry these (see the generated interfaces).
 const COMMON_FIELDS: Record<string, FieldKind> = {
@@ -75,10 +75,16 @@ const EVENT_FIELDS: Record<ServerEventType, Record<string, FieldKind>> = {
     interrupted: "boolean",
     stages_ms: "object",
     turn_id: "number",
-    v2v_server_ms: "number",
   },
   guardrail: { kind: "string" },
   "session.end": { reason: "string" },
+};
+
+// Fields a wave-05 partial `turn.metrics` may omit entirely (K44): a turn
+// interrupted before its first audio frame has no voice-to-voice total, and a
+// turn no barge-in touched has no server pause.
+const OPTIONAL_FIELDS: Partial<Record<ServerEventType, Record<string, FieldKind>>> = {
+  "turn.metrics": { server_pause_ms: "number-or-null", v2v_server_ms: "number-or-null" },
 };
 
 export type ValidationResult =
@@ -106,6 +112,11 @@ function checkField(
       return typeof value === "number" && Number.isFinite(value)
         ? null
         : fieldError(field, kind);
+    case "number-or-null":
+      return value === null ||
+        (typeof value === "number" && Number.isFinite(value))
+        ? null
+        : fieldError(field, "number or null");
     case "boolean":
       return typeof value === "boolean" ? null : fieldError(field, kind);
     case "object":
@@ -123,8 +134,12 @@ function checkStagesMs(value: unknown): string | null {
     return fieldError("stages_ms", "object");
   }
   for (const key of STAGE_KEYS) {
-    if (typeof value[key] !== "number" || !Number.isFinite(value[key])) {
-      return `field 'stages_ms.${key}' must be number`;
+    const stage = value[key];
+    // Absent and explicit null both mean "not reported" (K44); an explicit
+    // 0 is a measurement and must stay a number.
+    if (stage === undefined || stage === null) continue;
+    if (typeof stage !== "number" || !Number.isFinite(stage)) {
+      return `field 'stages_ms.${key}' must be number or null`;
     }
   }
   return null;
@@ -151,6 +166,12 @@ export function validateServerEvent(data: unknown): ValidationResult {
   }
 
   for (const [field, kind] of Object.entries(EVENT_FIELDS[type as ServerEventType])) {
+    const error = checkField(data, field, kind);
+    if (error !== null) return { ok: false, error };
+  }
+
+  for (const [field, kind] of Object.entries(OPTIONAL_FIELDS[type as ServerEventType] ?? {})) {
+    if (data[field] === undefined) continue;
     const error = checkField(data, field, kind);
     if (error !== null) return { ok: false, error };
   }

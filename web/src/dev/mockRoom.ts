@@ -16,6 +16,8 @@ export interface MockStep {
 }
 
 export interface MockRoom {
+  /** Every server event the room has delivered, in order. */
+  readonly delivered: ServerEvent[];
   /** Client events the UI sent, in order. */
   readonly sent: ClientEvent[];
   start(): void;
@@ -181,14 +183,16 @@ export const MOCK_SCRIPT: readonly MockStep[] = [
       {
         type: "turn.metrics",
         interrupted: true,
+        // A barge-in that lands before end-of-turn decision: the stage is a
+        // gap in the waterfall, and the pause is measured on the server clock.
         stages_ms: {
           endpoint: 170,
           asr_final: 340,
-          eot_decision: 210,
           llm_ttft: 260,
           tts_first_audio: 330,
           first_frame_out: 20,
         },
+        server_pause_ms: 48,
         turn_id: 0,
         v2v_server_ms: 980,
       },
@@ -280,16 +284,27 @@ export const MOCK_SCRIPT: readonly MockStep[] = [
       26,
     ),
   },
+  {
+    // The session repeats `session.ready` on every client.hello (K45); the
+    // page must treat it as a no-op once it is live.
+    atMs: 3850,
+    event: serverEvent(
+      { type: "session.ready", disclosure_text: DISCLOSURE, recording: false },
+      27,
+    ),
+  },
 ];
 
 export function createMockRoom(options: MockRoomOptions): MockRoom {
   const speed = options.speed ?? 1;
+  const delivered: ServerEvent[] = [];
   const sent: ClientEvent[] = [];
   const timers: ReturnType<typeof setTimeout>[] = [];
   let running = false;
   let clientSeq = 1;
 
   return {
+    delivered,
     sent,
     start(): void {
       if (running) return;
@@ -297,7 +312,10 @@ export function createMockRoom(options: MockRoomOptions): MockRoom {
       for (const step of MOCK_SCRIPT) {
         timers.push(
           setTimeout(() => {
-            if (running) options.onEvent(step.event);
+            if (running) {
+              delivered.push(step.event);
+              options.onEvent(step.event);
+            }
           }, step.atMs * speed),
         );
       }

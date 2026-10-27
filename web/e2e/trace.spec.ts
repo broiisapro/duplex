@@ -46,6 +46,13 @@ test("the trace explorer renders the sample trace", async ({ page }) => {
     "played:",
   );
 
+  // The barge-in's server pause (VAD start -> playback cleared) is shown.
+  await expect(page.locator(".timeline-row.interrupted .timeline-pause")).toContainText(
+    "server pause: 48 ms",
+  );
+  // Every sample turn measured all six stages, so there are no gaps.
+  await expect(page.locator(".timeline-gap")).toHaveCount(0);
+
   // The time axis is scrubbable and zoomable.
   await expect(page.getByRole("button", { name: "Zoom in" })).toBeVisible();
   await expect(page.getByLabel("Scrub through the session")).toBeVisible();

@@ -125,8 +125,28 @@ describe("connect", () => {
     await connection.disconnect();
   });
 
-  it("increments the sequence for every client event", async () => {
+  it("sends client.hello before the microphone resolves", async () => {
     const env = setup();
+    let release: (publication: unknown) => void = () => {};
+    const pending = new Promise((resolve) => {
+      release = resolve;
+    });
+    env.room.localParticipant.setMicrophoneEnabled.mockImplementation(
+      () => pending as Promise<never>,
+    );
+
+    const connecting = connectFake(env);
+    // The hello goes out while the microphone promise is still pending.
+    await vi.waitFor(() => expect(env.room.publishData).toHaveBeenCalledTimes(1));
+    const hello = decodeJson(env.room.publishData.mock.calls[0]?.[0]);
+    expect(hello).toMatchObject({ type: "client.hello", aec: true });
+
+    release(env.room.microphone);
+    await connecting;
+    expect(env.room.setMicrophoneEnabled).toHaveBeenCalledTimes(1);
+  });
+
+  it("increments the sequence for every client event", async () => {    const env = setup();
     const connection = await connectFake(env);
     await connection.send({ type: "consent.update", recording: true });
     await connection.send({ type: "consent.update", recording: false });

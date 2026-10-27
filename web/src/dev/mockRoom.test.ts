@@ -48,6 +48,7 @@ describe("createMockRoom", () => {
       "guardrail",
       "agent.text",
       "turn.metrics",
+      "session.ready",
     ]);
   });
 

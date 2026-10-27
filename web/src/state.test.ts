@@ -68,6 +68,38 @@ describe("reduceSession", () => {
     expect(state.recording).toBe(true);
   });
 
+  it("tolerates a replayed session.ready without resetting the session", () => {
+    let state = feed(initialSessionState(), ready());
+    state = feed(state, partial(0, "What are your"));
+    state = feed(state, final(0, "What are your hours on Saturday?"));
+    state = feed(state, agentText(0, 0, "We are open until six.", true));
+    state = feed(state, {
+      type: "turn.metrics",
+      v: 1,
+      seq: 9,
+      session_id: "s-1",
+      turn_id: 0,
+      interrupted: false,
+      stages_ms: { endpoint: 120, asr_final: 300 },
+    });
+    const before = state;
+
+    // The session re-sends `session.ready` on every `client.hello` (K45),
+    // now carrying a recording=true the caller never consented to.
+    state = feed(state, { ...ready(true), seq: 10 });
+
+    expect(state.phase).toBe("live");
+    expect(state.turns).toEqual(before.turns);
+    expect(state.turns).toHaveLength(1);
+    expect(state.turns[0]?.userText).toBe("What are your hours on Saturday?");
+    expect(state.turns[0]?.agentChunks).toHaveLength(1);
+    expect(state.turns[0]?.metrics).not.toBeNull();
+    expect(state.disclosureText).toBe("Hi, I'm an AI assistant.");
+    // A replay is a no-op: no consent flip and no wiped status line.
+    expect(state.recording).toBe(false);
+    expect(state.statusLine).toBe(before.statusLine);
+  });
+
   it("replaces a partial with the final for the same turn", () => {
     let state = feed(initialSessionState(), partial(0, "Hi, I'd like to"));
     expect(state.turns).toHaveLength(1);
