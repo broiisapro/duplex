@@ -28,14 +28,18 @@ missing clinic is reported as a run warning and the calls still run.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import date
 from pathlib import Path
 from typing import Any, Final, Literal
+from urllib.parse import urlparse
 
 import httpx
 
@@ -58,6 +62,7 @@ __all__ = [
     "DEFAULT_AGENT_URL",
     "DEFAULT_CLINIC_TODAY",
     "DEFAULT_CLINIC_URL",
+    "ClinicProcess",
     "LevelStats",
     "RunError",
     "RunOptions",
@@ -65,9 +70,11 @@ __all__ = [
     "SuitePlan",
     "build_synth",
     "compute_level_stats",
+    "ensure_clinic",
     "load_suite_plan",
     "parse_levels",
     "run_suite",
+    "validate_options",
 ]
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
@@ -134,6 +141,8 @@ class RunOptions:
     suites_dir: Path | None = None
     scenarios_dir: Path | None = None
     reset_clinic: bool = True
+    start_clinic: bool = True
+    llm_fixtures_dir: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,6 +327,8 @@ def validate_options(options: RunOptions) -> None:
         raise RunError(f"--repeat must be at least 1 (got {options.repeat})")
     if not options.sessions or any(level < 1 for level in options.sessions):
         raise RunError("--sessions values must be positive integers")
+    if options.llm_fixtures_dir is not None and not Path(options.llm_fixtures_dir).exists():
+        raise RunError(f"--llm-fixtures-dir {options.llm_fixtures_dir} does not exist")
 
 
 # --- synthesis --------------------------------------------------------------
@@ -362,6 +373,138 @@ async def _read_clinic(
     client: httpx.AsyncClient, clinic_url: str
 ) -> tuple[dict[str, Any], str | None]:
     return await fetch_clinic_state(clinic_url, client=client)
+
+
+@dataclass
+class ClinicProcess:
+    """A clinic the runner may have started for this run.
+
+    ``started`` is true only when this process launched the clinic; a clinic
+    that was already healthy is never stopped by the runner (decision K31:
+    never signal a process you did not start).
+    """
+
+    url: str
+    started: bool = False
+    pid: int | None = None
+    error: str | None = None
+    _process: subprocess.Popen[bytes] | None = field(default=None, repr=False)
+
+    def stop(self) -> None:
+        """Terminate the clinic this handle started; idempotent and never raises."""
+        process = self._process
+        self._process = None
+        if not self.started or process is None:
+            return
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=5.0)
+
+
+def _is_loopback_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
+async def _clinic_healthy(client: httpx.AsyncClient, clinic_url: str) -> bool:
+    try:
+        response = await client.get(f"{clinic_url}/health", timeout=1.0)
+    except httpx.HTTPError:
+        return False
+    return response.status_code == 200
+
+
+def _spawn_clinic(
+    command: Sequence[str], env: Mapping[str, str], log_path: Path | None
+) -> subprocess.Popen[bytes]:
+    """Start the clinic process (sync so the caller can run it in a worker thread)."""
+    kwargs: dict[str, Any] = {
+        "cwd": REPO_ROOT,
+        "env": dict(env),
+        "stdin": subprocess.DEVNULL,
+        "stderr": subprocess.STDOUT,
+        "start_new_session": True,
+    }
+    if log_path is None:
+        return subprocess.Popen(command, stdout=subprocess.DEVNULL, **kwargs)
+    with open(log_path, "wb") as log:
+        return subprocess.Popen(command, stdout=log, **kwargs)
+
+
+async def ensure_clinic(
+    clinic_url: str,
+    *,
+    seed: int = DEFAULT_SEED,
+    today: str = DEFAULT_CLINIC_TODAY,
+    start: bool = True,
+    timeout_s: float = 20.0,
+    log_path: Path | None = None,
+) -> ClinicProcess:
+    """Return a healthy clinic, starting the local one when needed.
+
+    The clinic is started on the URL's own host and port (the shared port
+    scheme by default) with ``CLINIC_ADMIN=1`` so the runner can reset it, and
+    with ``CLINIC_TODAY`` pinned to the suite's calendar so the agent and the
+    scenarios agree on what "next Tuesday" means. A remote URL is never
+    started; an unreachable one is reported in ``ClinicProcess.error`` and the
+    run continues with a warning (the caller-side measurements still work, but
+    clinic-state task success cannot be judged).
+    """
+    url = clinic_url.rstrip("/")
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        if await _clinic_healthy(client, url):
+            return ClinicProcess(url=url)
+        if not _is_loopback_url(url):
+            return ClinicProcess(
+                url=url, error=f"clinic at {url} is not reachable and is not a local address"
+            )
+        if not start:
+            return ClinicProcess(url=url, error=f"clinic at {url} is not running")
+
+        parsed = urlparse(url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 8100
+        command = [
+            sys.executable,
+            "-c",
+            "from clinic.cli import main; main()",
+            "serve",
+            "--seed",
+            str(seed),
+            "--host",
+            host,
+            "--port",
+            str(port),
+        ]
+        env = os.environ.copy()
+        env["CLINIC_ADMIN"] = "1"
+        env["CLINIC_TODAY"] = today
+        try:
+            process = await asyncio.to_thread(_spawn_clinic, command, env, log_path)
+        except OSError as exc:
+            return ClinicProcess(url=url, error=f"could not start the clinic: {exc}")
+        handle = ClinicProcess(url=url, started=True, pid=process.pid, _process=process)
+        deadline = asyncio.get_running_loop().time() + timeout_s
+        while asyncio.get_running_loop().time() < deadline:
+            if await _clinic_healthy(client, url):
+                return handle
+            code = process.poll()
+            if code is not None:
+                handle.stop()
+                return ClinicProcess(
+                    url=url,
+                    error=f"the clinic exited with status {code} before becoming healthy",
+                )
+            await asyncio.sleep(0.1)
+        handle.stop()
+        return ClinicProcess(
+            url=url, error=f"the clinic did not become healthy within {timeout_s:.0f} s"
+        )
 
 
 # --- engine metadata --------------------------------------------------------
@@ -520,9 +663,28 @@ async def run_suite(
     clinic_url = (options.clinic_url or DEFAULT_CLINIC_URL).rstrip("/")
     settings = Settings.from_env()
     loopback_settings = settings.model_copy(update={"llm_provider": options.llm})
-    factory = engines_factory or _default_engines_factory(options, loopback_settings)
 
     warnings: list[str] = []
+    llm_fixtures_dir = options.llm_fixtures_dir
+    if options.llm == "recorded" and llm_fixtures_dir is None:
+        candidate = REPO_ROOT / "evals" / "fixtures" / "llm" / plan.name
+        if candidate.exists():
+            llm_fixtures_dir = candidate
+        else:
+            warnings.append(
+                f"no recorded LLM fixtures for suite {plan.name!r} at {candidate}; "
+                "the server's default fake provider will answer"
+            )
+    options = replace(options, llm_fixtures_dir=llm_fixtures_dir)
+    factory = engines_factory
+    if factory is None and options.transport == "loopback":
+        factory = _default_engines_factory(
+            options,
+            loopback_settings,
+            clinic_url=clinic_url,
+            clinic_today=plan.clinic_today,
+            llm_fixtures_dir=llm_fixtures_dir,
+        )
     if (
         built_synth
         and options.transport == "livekit"
@@ -544,71 +706,86 @@ async def run_suite(
     stats: dict[int, LevelStats] = {}
     health_payload: dict[str, Any] | None = None
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        if options.transport == "livekit":
-            health_payload = await _health(client, agent_url)
-            if health_payload is None:
-                raise RunError(
-                    f"no agent server at {agent_url} (GET /api/health failed); "
-                    "start one with `duplex serve`"
-                )
-        load_start = _load_avg()
-        for level in options.sessions:
-            level_records: list[CallRecord] = []
-            for repeat in range(options.repeat):
-                for scenario in plan.scenarios:
-                    if options.reset_clinic:
-                        reset_error = await _reset_clinic(
-                            client,
-                            clinic_url,
-                            seed=plan.clinic_seed,
-                            today=plan.clinic_today,
-                        )
-                        if reset_error:
-                            message = f"clinic: {reset_error}"
-                            if message not in warnings:
-                                warnings.append(message)
-                    tasks = [
-                        _one_call(
-                            options,
-                            scenario,
-                            synth,
-                            clock,
-                            agent_url=agent_url,
-                            clinic_url=clinic_url,
-                            settings=loopback_settings,
-                            engines_factory=factory,
-                            level=level,
-                            repeat=repeat,
-                            ordinal=copy_index,
-                        )
-                        for copy_index in range(level)
-                    ]
-                    results = await asyncio.gather(*tasks, return_exceptions=True)
-                    for result in results:
-                        if isinstance(result, BaseException):
-                            level_records.append(
-                                _failed_record(
-                                    scenario,
-                                    f"eval-{scenario.id}-l{level}-r{repeat}",
-                                    f"{type(result).__name__}: {result}",
-                                )
-                            )
-                        else:
-                            level_records.append(result)
-            for record in level_records:
-                level_by_session[record.session_id] = level
-            level_health = health_payload
+    clinic_handle: ClinicProcess | None = None
+    if options.reset_clinic and options.start_clinic:
+        clinic_handle = await ensure_clinic(
+            clinic_url, seed=plan.clinic_seed, today=plan.clinic_today
+        )
+        if clinic_handle.error:
+            warnings.append(f"clinic: {clinic_handle.error}")
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
             if options.transport == "livekit":
-                level_health = await _health(client, agent_url) or health_payload
-            stats[level] = compute_level_stats(
-                level,
-                level_records,
-                plan.by_id(),
-                health=level_health,
-            )
-            records.extend(level_records)
-        load_end = _load_avg()
+                health_payload = await _health(client, agent_url)
+                if health_payload is None:
+                    raise RunError(
+                        f"no agent server at {agent_url} (GET /api/health failed); "
+                        "start one with `duplex serve`"
+                    )
+            load_start = _load_avg()
+            for level in options.sessions:
+                level_records: list[CallRecord] = []
+                for repeat in range(options.repeat):
+                    for scenario in plan.scenarios:
+                        if options.reset_clinic:
+                            reset_error = await _reset_clinic(
+                                client,
+                                clinic_url,
+                                seed=plan.clinic_seed,
+                                today=plan.clinic_today,
+                            )
+                            if reset_error:
+                                message = f"clinic: {reset_error}"
+                                if message not in warnings:
+                                    warnings.append(message)
+                        tasks = [
+                            _one_call(
+                                options,
+                                scenario,
+                                synth,
+                                clock,
+                                agent_url=agent_url,
+                                clinic_url=clinic_url,
+                                clinic_today=plan.clinic_today,
+                                settings=loopback_settings,
+                                engines_factory=factory,
+                                level=level,
+                                repeat=repeat,
+                                ordinal=copy_index,
+                            )
+                            for copy_index in range(level)
+                        ]
+                        results = await asyncio.gather(*tasks, return_exceptions=True)
+                        for result in results:
+                            if isinstance(result, BaseException):
+                                level_records.append(
+                                    _with_level(
+                                        _failed_record(
+                                            scenario,
+                                            f"eval-{scenario.id}-l{level}-r{repeat}",
+                                            f"{type(result).__name__}: {result}",
+                                        ),
+                                        level,
+                                    )
+                                )
+                            else:
+                                level_records.append(_with_level(result, level))
+                for record in level_records:
+                    level_by_session[record.session_id] = level
+                level_health = health_payload
+                if options.transport == "livekit":
+                    level_health = await _health(client, agent_url) or health_payload
+                stats[level] = compute_level_stats(
+                    level,
+                    level_records,
+                    plan.by_id(),
+                    health=level_health,
+                )
+                records.extend(level_records)
+            load_end = _load_avg()
+    finally:
+        if clinic_handle is not None:
+            clinic_handle.stop()
 
     engines = _engine_names(options)
     if isinstance(health_payload, dict) and isinstance(health_payload.get("engines"), dict):
@@ -648,6 +825,7 @@ async def _one_call(
     *,
     agent_url: str,
     clinic_url: str,
+    clinic_today: str,
     settings: Settings,
     engines_factory: Callable[[Scenario], LoopbackEngines] | None,
     level: int,
@@ -662,15 +840,16 @@ async def _one_call(
             agent_url,
             clock=clock,
             clinic_base_url=clinic_url,
+            llm_fixtures_dir=options.llm_fixtures_dir,
+            eval_scripts=options.engines == "fake",
         )
-        record = await live_caller.run(
+        return await live_caller.run(
             scenario,
             synth,
             turn_source=turn_source,
             hearer=hearer,
             timeout_s=options.timeout_s,
         )
-        return record
 
     loop_caller = LoopbackCaller(
         clock,
@@ -695,8 +874,31 @@ async def _one_call(
     return record
 
 
+def _with_level(record: CallRecord, level: int) -> CallRecord:
+    """Attach the concurrency level the call ran at (wave-05 interface section 4).
+
+    ``CallRecord.level`` is agent j's wave-05 addition; ``setattr`` keeps this
+    compatible with the pre-field model on ``main`` while the runner-side
+    ``level_by_session`` table stays authoritative for the summary.
+    """
+    record.level = level  # type: ignore[attr-defined]
+    return record
+
+
+def _clinic_tools(clinic_url: str, today: str) -> Any:
+    """A real clinic tool backend for fake-engine loopback sessions."""
+    from duplex.tools.clinic_client import ClinicClient
+
+    return ClinicClient(clinic_url, today=date.fromisoformat(today))
+
+
 def _default_engines_factory(
-    options: RunOptions, settings: Settings
+    options: RunOptions,
+    settings: Settings,
+    *,
+    clinic_url: str,
+    clinic_today: str,
+    llm_fixtures_dir: Path | None,
 ) -> Callable[[Scenario], LoopbackEngines]:
     """Build the loopback fake engines with the provider selected by ``--llm``."""
     if options.engines != "fake":
@@ -708,13 +910,25 @@ def _default_engines_factory(
         from duplex.testing.fakes import ScriptedProvider
 
         def scripted(scenario: Scenario) -> LoopbackEngines:
-            return fake_engines_for(scenario, llm=ScriptedProvider([]))
+            return fake_engines_for(
+                scenario,
+                llm=ScriptedProvider([]),
+                tools=_clinic_tools(clinic_url, clinic_today),
+            )
 
         return scripted
-    provider = make_provider(settings)
+
+    env = dict(os.environ)
+    if llm_fixtures_dir is not None:
+        env["DUPLEX_LLM_FIXTURES"] = str(llm_fixtures_dir)
+    provider = make_provider(settings, env=env)
 
     def shared(scenario: Scenario) -> LoopbackEngines:
-        return fake_engines_for(scenario, llm=provider)
+        return fake_engines_for(
+            scenario,
+            llm=provider,
+            tools=_clinic_tools(clinic_url, clinic_today),
+        )
 
     return shared
 
@@ -813,6 +1027,9 @@ def _write_run_files(
         "sessions": list(options.sessions),
         "repeat": options.repeat,
         "caller_hears": options.caller_hears,
+        "llm_fixtures_dir": None
+        if options.llm_fixtures_dir is None
+        else str(options.llm_fixtures_dir),
         "load_avg_start": list(load_start),
         "load_avg_end": list(load_end),
         "warnings": list(warnings),

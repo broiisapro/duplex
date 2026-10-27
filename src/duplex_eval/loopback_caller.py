@@ -88,6 +88,12 @@ class LoopbackEngines:
     policy: ToolPolicyPort = field(default_factory=ToolPolicy)
     endpointer_config: EndpointerConfig = field(default_factory=EndpointerConfig)
 
+    async def aclose(self) -> None:
+        """Close a tool backend that owns network resources (the clinic client)."""
+        closer = getattr(self.tools, "aclose", None)
+        if closer is not None:
+            await closer()
+
 
 @dataclass
 class LoopbackCall:
@@ -107,8 +113,10 @@ def fake_engines_for(
     llm: LLMProvider | None = None,
     tools: ToolBackend | None = None,
 ) -> LoopbackEngines:
-    """Deterministic engines for one scenario, with its turns as transcripts."""
-    transcripts = [turn.say for turn in scenario.turns if turn.say.strip()] or [""]
+    """Deterministic engines for one scenario, with its committed turns as transcripts."""
+    from duplex_eval.caller import scenario_asr_turns
+
+    transcripts = scenario_asr_turns(scenario) or [""]
     return LoopbackEngines(
         asr=FakeASR(transcripts),
         llm=llm or ScriptedProvider([]),
@@ -180,10 +188,15 @@ class LoopbackCaller:
         """Run one scenario and return the record plus server-side facts."""
         if self._profile == "real":
             return await self._run_real(scenario, synth, turn_source, hearer, timeout_s, session_id)
+        owns_engines = self._engines is None
         engines = self._engines or self._engines_factory(scenario)
-        return await self._run_with(
-            scenario, synth, engines, turn_source, hearer, timeout_s, session_id
-        )
+        try:
+            return await self._run_with(
+                scenario, synth, engines, turn_source, hearer, timeout_s, session_id
+            )
+        finally:
+            if owns_engines:
+                await engines.aclose()
 
     async def _run_with(
         self,

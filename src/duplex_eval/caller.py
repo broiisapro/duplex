@@ -42,11 +42,14 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CallerError",
+    "EvalScript",
     "LiveKitCaller",
     "LiveKitChannel",
     "SessionOffer",
+    "eval_script_for",
     "fetch_clinic_state",
     "request_session",
+    "scenario_asr_turns",
 ]
 
 EVENTS_TOPIC: Final = "duplex.events"
@@ -75,19 +78,75 @@ class SessionOffer:
     livekit_url: str
 
 
+@dataclass(frozen=True, slots=True)
+class EvalScript:
+    """The per-session fake-engine script (wave-05 interfaces section 1).
+
+    A fake-engine server has no scenario context, so the caller supplies the
+    committed user turns the session's ``FakeASR`` should return, plus the
+    recorded LLM fixture directory to replay. ``llm_fixtures_dir`` is ``None``
+    when the server's default fake provider should answer instead.
+    """
+
+    scenario_id: str
+    asr_turns: tuple[str, ...]
+    llm_fixtures_dir: str | None = None
+
+    def as_payload(self) -> dict[str, Any]:
+        """The JSON object ``POST /api/session`` expects under ``eval``."""
+        return {
+            "scenario_id": self.scenario_id,
+            "asr_turns": list(self.asr_turns),
+            "llm_fixtures_dir": self.llm_fixtures_dir,
+        }
+
+
+def scenario_asr_turns(scenario: Scenario) -> list[str]:
+    """The caller utterances that become committed user turns, in order.
+
+    Backchannels ("mm-hm" during the agent's read-back) and noise-only turns
+    are deliberately excluded: the session's backchannel path does not commit
+    a user turn for them, so a per-committed-turn ``FakeASR`` script must not
+    consume an entry. Genuine turns and interruptions do commit.
+    """
+    turns: list[str] = []
+    for turn in scenario.turns:
+        text = turn.say.strip()
+        if not text:
+            continue
+        if turn.backchannel_at_agent_audio_ms is not None:
+            continue
+        turns.append(text)
+    return turns
+
+
+def eval_script_for(scenario: Scenario, *, llm_fixtures_dir: str | None = None) -> EvalScript:
+    """Build the eval script a fake-engine server needs for ``scenario``."""
+    return EvalScript(
+        scenario_id=scenario.id,
+        asr_turns=tuple(scenario_asr_turns(scenario)),
+        llm_fixtures_dir=llm_fixtures_dir,
+    )
+
+
 async def request_session(
     agent_base_url: str,
     *,
     client: httpx.AsyncClient | None = None,
     voice: str | None = None,
+    eval_script: EvalScript | None = None,
     timeout_s: float = 10.0,
 ) -> SessionOffer:
     """Ask the agent server for a room and a caller token.
 
     ``429`` means the server is at capacity; any other non-200 is a
-    :class:`CallerError` carrying the server's message.
+    :class:`CallerError` carrying the server's message. An ``eval_script`` is
+    only meaningful for a server running ``--engines fake``; a real-engine
+    server rejects it with ``400 eval_scripts_require_fake_engines``.
     """
     payload: dict[str, Any] = {} if voice is None else {"voice": voice}
+    if eval_script is not None:
+        payload["eval"] = eval_script.as_payload()
     owned = client is None
     http = client or httpx.AsyncClient(timeout=timeout_s)
     try:
@@ -326,11 +385,17 @@ class LiveKitCaller:
         clock: Clock | None = None,
         clinic_base_url: str | None = None,
         connect_timeout_s: float = 10.0,
+        llm_fixtures_dir: str | Path | None = None,
+        eval_scripts: bool = True,
     ) -> None:
         self.agent_base_url = agent_base_url.rstrip("/")
         self._clock = clock or MonotonicClock()
         self._clinic_base_url = clinic_base_url
         self._connect_timeout_s = connect_timeout_s
+        self._llm_fixtures_dir = None if llm_fixtures_dir is None else str(llm_fixtures_dir)
+        #: Whether to ask the server for a fake-engine eval script. A real
+        #: server rejects the ``eval`` field, so real-engine runs turn it off.
+        self._eval_scripts = eval_scripts
 
     async def run(
         self,
@@ -343,7 +408,12 @@ class LiveKitCaller:
         timeout_s: float = 120.0,
     ) -> CallRecord:
         """Call the agent through LiveKit and return the call record."""
-        offer = await request_session(self.agent_base_url)
+        script = (
+            eval_script_for(scenario, llm_fixtures_dir=self._llm_fixtures_dir)
+            if self._eval_scripts
+            else None
+        )
+        offer = await request_session(self.agent_base_url, eval_script=script)
         channel = LiveKitChannel(offer, clock=self._clock)
         await channel.connect(timeout_s=self._connect_timeout_s)
         outcome: DriverOutcome
