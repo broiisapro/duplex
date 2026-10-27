@@ -13,7 +13,7 @@ const webPort = resolveWebPort(process.env.DUPLEX_PORT_BASE);
 const WEB_ROOT = fileURLToPath(new URL(".", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-/** `make`-free entry to the session traces the static build bundles. */
+/** The sample sessions the static build bundles (repo-root fixtures directory). */
 const FIXTURE_TRACES_DIR = join(REPO_ROOT, "fixtures", "traces");
 /** Traces recorded later (at ship) are dropped here; the build copies both. */
 const PUBLIC_TRACES_DIR = join(WEB_ROOT, "public", "traces");
