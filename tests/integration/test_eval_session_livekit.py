@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import math
 import os
+import socket
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -25,6 +26,7 @@ from typing import Any
 import httpx
 import numpy as np
 import pytest
+import uvicorn
 
 from duplex.config_ports import port_base_from_env, resolve_ports
 from duplex.core.config import Settings
@@ -160,28 +162,65 @@ class ScriptedCaller:
             await self.room.disconnect()
 
 
-async def create_scripted_session(turns: list[str]) -> dict[str, str]:
-    """POST one eval-script session; the server must accept it (fake engines)."""
-    payload = {
-        "eval": {
-            "scenario_id": "livekit_eval_scripts",
-            "asr_turns": turns,
-            "llm_fixtures_dir": None,
+def free_port() -> int:
+    """One free loopback TCP port (the test server's own, not the port scheme's)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+class FakeAgentServer:
+    """The real agent server (fake engines) in this process, on a private port."""
+
+    def __init__(self) -> None:
+        self.port = free_port()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self._server: Any = None
+        self._task: asyncio.Task[None] | None = None
+        self._manager: Any = None
+
+    async def start(self) -> None:
+        from duplex.agent.factory import load_engines
+        from duplex.core.clock import MonotonicClock
+        from duplex.server.app import create_app
+        from duplex.server.session_manager import SessionManager
+
+        settings = Settings.from_env()
+        engines = await load_engines(settings, "fake", env={})
+        self._manager = SessionManager(engines, settings, clock=MonotonicClock())
+        app = create_app(self._manager, settings)
+        self._server = uvicorn.Server(
+            uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="warning")
+        )
+        self._task = asyncio.create_task(self._server.serve(), name="test-agent-server")
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if self._server.started:
+                return
+            await asyncio.sleep(0.05)
+        raise AssertionError("the in-process agent server never started")
+
+    async def create_scripted_session(self, turns: list[str]) -> dict[str, str]:
+        payload = {
+            "eval": {
+                "scenario_id": "livekit_eval_scripts",
+                "asr_turns": turns,
+                "llm_fixtures_dir": None,
+            }
         }
-    }
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(f"{agent_url()}/api/session", json=payload)
-    assert response.status_code == 200, response.text
-    return dict(response.json())
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.post(f"{self.url}/api/session", json=payload)
+        assert response.status_code == 200, response.text
+        return dict(response.json())
 
-
-async def server_available() -> bool:
-    try:
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            response = await client.get(f"{agent_url()}/api/health")
-    except httpx.HTTPError:
-        return False
-    return response.status_code == 200
+    async def close(self) -> None:
+        if self._server is not None:
+            self._server.should_exit = True
+        if self._task is not None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
+        if self._manager is not None:
+            await self._manager.aclose()
 
 
 async def wait_for(predicate: Callable[[], bool], *, timeout_s: float) -> bool:
@@ -193,15 +232,23 @@ async def wait_for(predicate: Callable[[], bool], *, timeout_s: float) -> bool:
     return False
 
 
-async def test_an_eval_script_drives_a_real_webrtc_call() -> None:
-    if not await server_available():
+@pytest.fixture
+def require_livekit() -> None:
+    """Skip when the local LiveKit server is down; fail when CI asks for it."""
+    try:
+        httpx.get(
+            f"http://127.0.0.1:{resolve_ports(port_base_from_env()).livekit_signal}/", timeout=2.0
+        )
+    except httpx.HTTPError as exc:
         if os.environ.get("DUPLEX_REQUIRE_LIVEKIT") == "1":
-            pytest.fail(
-                f"no fake-engine agent server at {agent_url()}; the e2e-fake job starts one"
-            )
-        pytest.skip(f"no agent server at {agent_url()} (run `duplex serve --engines fake`)")
+            pytest.fail(f"LiveKit is not reachable at {livekit_url()} ({exc}); run `make infra-up`")
+        pytest.skip(f"LiveKit is not running at {livekit_url()}; run `make infra-up`")
 
-    offer = await create_scripted_session([SCRIPTED_TURN])
+
+async def test_an_eval_script_drives_a_real_webrtc_call(require_livekit: None) -> None:
+    server = FakeAgentServer()
+    await server.start()
+    offer = await server.create_scripted_session([SCRIPTED_TURN])
     caller = ScriptedCaller(livekit_url(), offer["token"])
     try:
         await caller.connect()
@@ -235,3 +282,4 @@ async def test_an_eval_script_drives_a_real_webrtc_call() -> None:
         assert rms_dbfs(audio) > LOUD_RMS_DBFS, f"agent audio was {rms_dbfs(audio):.1f} dBFS"
     finally:
         await caller.close()
+        await server.close()
