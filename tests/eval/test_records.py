@@ -44,6 +44,7 @@ def _record(session_id: str = "sess-1") -> CallRecord:
         scenario_id="booking_basic_tuesday",
         session_id=session_id,
         caller_voice="am_adam",
+        level=4,
         utterances=[_utterance(), _utterance(1, kind="backchannel")],
         frames=[_frame(index) for index in range(25)],
         events=[
@@ -93,6 +94,7 @@ def test_round_trip_preserves_every_field(tmp_path: Path) -> None:
     loaded = load_call(path)
 
     assert loaded == record
+    assert loaded.level == 4
     assert loaded.utterances[0].last_sample_ns == 2_250_000_000
     assert loaded.frames[3].rms_dbfs == -18.0
     assert loaded.events[1]["event"]["turn_id"] == 1
@@ -108,6 +110,42 @@ def test_serialization_is_byte_identical_between_writes(tmp_path: Path) -> None:
 
     assert first.read_bytes() == second.read_bytes()
     assert first.read_text(encoding="utf-8").endswith("\n")
+
+
+def test_level_is_serialized_and_optional(tmp_path: Path) -> None:
+    record = _record()
+    record.level = None
+    path = tmp_path / "no-level.json"
+    save_call(record, path)
+    assert json.loads(path.read_text(encoding="utf-8"))["level"] is None
+    assert load_call(path).level is None
+
+    record.level = 8
+    save_call(record, path)
+    assert json.loads(path.read_text(encoding="utf-8"))["level"] == 8
+    assert load_call(path).level == 8
+
+
+def test_a_record_without_a_level_field_still_loads(tmp_path: Path) -> None:
+    """Pre-wave-05 records have no level; they load as unknown, not as level 1."""
+    record = _record()
+    path = tmp_path / "call.json"
+    save_call(record, path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    del payload["level"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert load_call(path).level is None
+
+
+def test_a_level_below_one_is_rejected() -> None:
+    with pytest.raises(ValueError, match="level must be >= 1"):
+        CallRecord(
+            scenario_id="booking_basic_tuesday",
+            session_id="sess-1",
+            caller_voice="am_adam",
+            level=0,
+        )
 
 
 def test_frames_are_stored_columnar_and_compact(tmp_path: Path) -> None:
