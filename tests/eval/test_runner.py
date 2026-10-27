@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from typer.testing import CliRunner
 
@@ -18,7 +21,10 @@ from duplex_eval.records import CallRecord, ReceivedFrame
 from duplex_eval.runner import (
     RunError,
     RunOptions,
+    SessionRuntimeStats,
     compute_level_stats,
+    fetch_session_stats,
+    gpu_lock_holder,
     load_suite_plan,
     parse_levels,
     run_suite,
@@ -182,7 +188,7 @@ def test_compute_level_stats_uses_caller_clock_latency_and_gaps() -> None:
     assert stats.late_frame_rate is None
     assert stats.host_wait_p95_ms is None
     assert stats.peak_rss_mb is None
-    assert any("late_frame_rate" in note for note in stats.notes)
+    assert any("session stats not reported" in note for note in stats.notes)
 
 
 def test_parse_levels_and_validation() -> None:
@@ -232,3 +238,137 @@ def test_cli_missing_suite_errors_clearly() -> None:
     )
     assert result.exit_code == 1
     assert "no suite named" in result.output
+
+
+async def test_fetch_session_stats_reads_the_interface_shape() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "session_id": "s1",
+                "ended": True,
+                "outbound_frames": 1000,
+                "late_frames": 20,
+                "late_frame_rate": 0.02,
+                "dropped_frames": 10,
+                "cleared_frames": 3,
+                "host_queue_wait_p95_ms": {"asr": 1.5, "llm": 40.0, "tts": 2.0},
+                "loop_lag_p99_ms": 12.5,
+                "rss_mb": 512.0,
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        stats, error = await fetch_session_stats("http://agent", "s1", client=client)
+
+    assert error is None
+    assert stats is not None
+    assert stats.outbound_frames == 1000
+    assert stats.late_frame_rate == pytest.approx(0.02)
+    assert stats.dropped_frame_rate == pytest.approx(10 / 1010)
+    assert stats.host_wait_p95_ms == pytest.approx(40.0)
+    assert stats.loop_lag_p99_ms == pytest.approx(12.5)
+    assert stats.rss_mb == pytest.approx(512.0)
+
+
+async def test_fetch_session_stats_404_is_a_reported_gap() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"error": "not_found"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        stats, error = await fetch_session_stats("http://agent", "gone", client=client)
+
+    assert stats is None
+    assert error is not None
+    assert "404" in error
+
+
+def test_compute_level_stats_prefers_server_counters() -> None:
+    from duplex.schemas.scenario import Scenario
+
+    scenario = Scenario.model_validate(
+        {
+            "id": "faq_hours",
+            "family": "faq",
+            "caller_voice": "am_adam",
+            "max_turns": 4,
+            "turns": [{"say": "Hours?"}],
+        }
+    )
+    records = [
+        CallRecord(scenario_id="faq_hours", session_id=f"s{i}", caller_voice="am_adam")
+        for i in range(2)
+    ]
+    stats = compute_level_stats(
+        2,
+        records,
+        {"faq_hours": scenario},
+        session_stats=[
+            SessionRuntimeStats(
+                session_id="s0",
+                outbound_frames=800,
+                late_frames=8,
+                late_frame_rate=0.01,
+                dropped_frames=2,
+                host_queue_wait_p95_ms={"llm": 30.0},
+                loop_lag_p99_ms=4.0,
+                rss_mb=400.0,
+            ),
+            SessionRuntimeStats(
+                session_id="s1",
+                outbound_frames=600,
+                late_frames=6,
+                late_frame_rate=0.01,
+                dropped_frames=0,
+                host_queue_wait_p95_ms={"llm": 50.0},
+                loop_lag_p99_ms=8.0,
+                rss_mb=500.0,
+            ),
+        ],
+    )
+
+    assert stats.late_frame_rate == pytest.approx(14 / 1400)
+    assert stats.dropped_frame_rate == pytest.approx(2 / 1402)
+    assert stats.host_wait_p95_ms == pytest.approx(50.0)
+    assert stats.peak_rss_mb == pytest.approx(500.0)
+    assert stats.loop_lag_p99_ms == pytest.approx(8.0)
+    assert not stats.notes
+
+
+def test_gpu_lock_holder_reports_a_held_lock(tmp_path: Path) -> None:
+    path = tmp_path / "gpu.lock"
+    code = (
+        "import sys, time; from pathlib import Path; "
+        "from duplex.models.gpu_lock import GpuLock; "
+        "lock = GpuLock(Path(sys.argv[1])); lock.acquire(); "
+        "print('held', flush=True); time.sleep(30)"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", code, str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    try:
+        assert child.stdout is not None
+        assert child.stdout.readline().strip() == "held"
+        assert gpu_lock_holder(path) == child.pid
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+    assert gpu_lock_holder(path) is None
+
+
+def test_cli_refuses_to_start_when_the_gpu_lock_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import duplex_eval.runner as runner_module
+
+    monkeypatch.setattr(runner_module, "gpu_lock_holder", lambda *_args, **_kwargs: 4242)
+    result = runner.invoke(
+        duplex_eval_app,
+        ["run", "--suite", "ci", "--require-gpu-free", "--transport", "loopback"],
+    )
+
+    assert result.exit_code == 3
+    assert "gpu.lock is held by pid 4242" in result.output

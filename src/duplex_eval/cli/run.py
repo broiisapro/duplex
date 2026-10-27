@@ -73,9 +73,27 @@ def run_command(
             )
         ),
     ] = None,
+    require_gpu_free: Annotated[
+        bool,
+        typer.Option(
+            help=(
+                "Refuse to start (exit 3) while ~/.cache/duplex/gpu.lock is held "
+                "by another process; use for real-engine runs."
+            )
+        ),
+    ] = False,
 ) -> None:
     """Run an evaluation suite with simulated callers."""
-    from duplex_eval.runner import RunError, RunOptions, parse_levels, run_suite, validate_options
+    import os
+
+    from duplex_eval.runner import (
+        GpuLockHeld,
+        RunError,
+        RunOptions,
+        parse_levels,
+        run_suite,
+        validate_options,
+    )
 
     try:
         levels = parse_levels(sessions)
@@ -92,13 +110,31 @@ def run_command(
             agent_url=agent_url,
             clinic_url=clinic_url,
             llm_fixtures_dir=llm_fixtures_dir,
+            require_gpu_free=require_gpu_free,
         )
         validate_options(options)
     except RunError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
+    load: tuple[float, ...]
+    try:
+        load = tuple(os.getloadavg())
+    except OSError:  # pragma: no cover - POSIX-only
+        load = ()
+    if load:
+        typer.echo(f"LOAD before: {load[0]:.2f} {load[1]:.2f} {load[2]:.2f}")
+        if load[0] > 2.0:
+            typer.echo(
+                f"WARNING: load1 is {load[0]:.2f} (> 2); results are not an "
+                "official idle-machine measurement",
+                err=True,
+            )
+
     try:
         result = asyncio.run(run_suite(options))
+    except GpuLockHeld as exc:
+        typer.echo(f"run: {exc}", err=True)
+        raise typer.Exit(3) from exc
     except RunError as exc:
         typer.echo(f"run: {exc}", err=True)
         raise typer.Exit(1) from exc
