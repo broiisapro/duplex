@@ -342,35 +342,75 @@
     },
     "StagesMs": {
       "additionalProperties": false,
-      "description": "Per-stage server durations in milliseconds for one agent turn.\n\nThe keys are the PRD section 9 stage names; ``v2v_server_ms`` on\n:class:`TurnMetricsEvent` is the server-side sum, not the caller-measured\nvoice-to-voice latency (which only the caller's clock may compute).",
+      "description": "Per-stage server durations in milliseconds for one agent turn.\n\nThe keys are the PRD section 9 stage names; ``v2v_server_ms`` on\n:class:`TurnMetricsEvent` is the server-side sum, not the caller-measured\nvoice-to-voice latency (which only the caller's clock may compute).\n\nEvery stage is optional: a turn that never reached a stage (interrupted\nbefore the first audio frame, disclosure with no caller speech, detector\nskipped in silence mode) leaves that key out instead of reporting a zero it\ndid not measure.  The model accepts an explicit ``null`` for the same\nreason but never writes one: serialization omits unknown stages.",
       "properties": {
         "asr_final": {
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "endpoint": {
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "eot_decision": {
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "first_frame_out": {
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "llm_ttft": {
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "tts_first_audio": {
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
-      "required": [
-        "endpoint",
-        "asr_final",
-        "eot_decision",
-        "llm_ttft",
-        "tts_first_audio",
-        "first_frame_out"
-      ],
       "type": "object"
     },
     "ToolCallMadeEvent": {
@@ -540,7 +580,7 @@
     },
     "TurnMetricsEvent": {
       "additionalProperties": false,
-      "description": "Per-turn latency waterfall, sent when the agent turn completes.",
+      "description": "Per-turn latency waterfall, sent for every turn, complete or not.\n\n``stages_ms`` keeps the stages that were measured; ``v2v_server_ms`` is\nomitted when the turn never produced a first audio frame (so the server\nspan cannot be computed), and ``server_pause_ms`` is the VAD SpeechStart →\n``clear_playback()`` latency of the barge-in that paused or ended this turn\n(the latest one), omitted when no barge-in touched the turn.  Both are\nmeasured on the server clock only.",
       "properties": {
         "interrupted": {
           "type": "boolean"
@@ -548,6 +588,17 @@
         "seq": {
           "minimum": 0,
           "type": "integer"
+        },
+        "server_pause_ms": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "session_id": {
           "minLength": 1,
@@ -571,7 +622,15 @@
           "type": "integer"
         },
         "v2v_server_ms": {
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -579,8 +638,7 @@
         "seq",
         "turn_id",
         "interrupted",
-        "stages_ms",
-        "v2v_server_ms"
+        "stages_ms"
       ],
       "type": "object"
     }

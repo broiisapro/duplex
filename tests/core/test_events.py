@@ -58,6 +58,7 @@ SERVER_SAMPLES: list[ServerEvent] = [
         turn_id=2,
         interrupted=False,
         stages_ms=STAGES,
+        server_pause_ms=18.5,
         v2v_server_ms=21.0,
     ),
     GuardrailEvent(session_id="s1", seq=8, kind="blocked"),
@@ -168,18 +169,87 @@ def test_agent_state_values_are_limited() -> None:
         AgentStateEvent(session_id="s", seq=0, state="sleeping")  # type: ignore[arg-type]
 
 
-def test_stages_ms_requires_all_six_keys() -> None:
+def test_stages_ms_accepts_any_subset_and_omits_unknown_stages() -> None:
+    partial = StagesMs(endpoint=120.0, eot_decision=0.0)
+    raw = json.loads(partial.model_dump_json())
+    assert raw == {"endpoint": 120.0, "eot_decision": 0.0}
+    empty = json.loads(StagesMs().model_dump_json())
+    assert empty == {}
+
+
+def test_stages_ms_still_rejects_unknown_keys_and_types() -> None:
     with pytest.raises(ValidationError):
-        StagesMs(endpoint=1, asr_final=2, eot_decision=3, llm_ttft=4, tts_first_audio=5)  # type: ignore[call-arg]
+        StagesMs(endpoint="slow")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        StagesMs(stages={})  # type: ignore[call-arg]
+
+
+def test_turn_metrics_requires_a_stages_object_but_not_every_stage() -> None:
+    event = TurnMetricsEvent(
+        session_id="s",
+        seq=0,
+        turn_id=0,
+        interrupted=True,
+        stages_ms=StagesMs(tts_first_audio=5.0),
+    )
+    raw = json.loads(event.model_dump_json())
+    assert raw["stages_ms"] == {"tts_first_audio": 5.0}
+    assert "v2v_server_ms" not in raw
+    assert "server_pause_ms" not in raw
     with pytest.raises(ValidationError):
         TurnMetricsEvent(
             session_id="s",
             seq=0,
             turn_id=0,
             interrupted=False,
-            stages_ms={"endpoint": 1},  # type: ignore[arg-type]
-            v2v_server_ms=1.0,
-        )
+        )  # type: ignore[call-arg]
+
+
+def test_turn_metrics_parses_a_partial_waterfall_from_the_wire() -> None:
+    payload = json.dumps(
+        {
+            "v": 1,
+            "type": "turn.metrics",
+            "session_id": "s",
+            "seq": 2,
+            "turn_id": 3,
+            "interrupted": True,
+            "stages_ms": {"endpoint": 410.0, "asr_final": 20.0},
+            "server_pause_ms": 42.0,
+        }
+    )
+    parsed = server_event_from_json(payload)
+    assert isinstance(parsed, TurnMetricsEvent)
+    assert parsed.stages_ms.endpoint == 410.0
+    assert parsed.stages_ms.llm_ttft is None
+    assert parsed.server_pause_ms == 42.0
+    assert parsed.v2v_server_ms is None
+    # Re-serializing drops the stages this turn never measured.
+    assert json.loads(parsed.model_dump_json())["stages_ms"] == {
+        "endpoint": 410.0,
+        "asr_final": 20.0,
+    }
+
+
+def test_turn_metrics_normalises_explicit_nulls_away() -> None:
+    payload = json.dumps(
+        {
+            "type": "turn.metrics",
+            "session_id": "s",
+            "seq": 0,
+            "turn_id": 0,
+            "interrupted": False,
+            "stages_ms": {"endpoint": None, "asr_final": 12.0},
+            "server_pause_ms": None,
+            "v2v_server_ms": None,
+        }
+    )
+    parsed = server_event_from_json(payload)
+    assert isinstance(parsed, TurnMetricsEvent)
+    raw = json.loads(parsed.model_dump_json())
+    assert raw["stages_ms"] == {"asr_final": 12.0}
+    assert "server_pause_ms" not in raw
+    assert "v2v_server_ms" not in raw
 
 
 def test_turn_metrics_serialises_the_waterfall() -> None:
@@ -192,6 +262,7 @@ def test_turn_metrics_serialises_the_waterfall() -> None:
         "tts_first_audio": 5.0,
         "first_frame_out": 6.0,
     }
+    assert raw["server_pause_ms"] == 18.5
     assert raw["v2v_server_ms"] == 21.0
 
 

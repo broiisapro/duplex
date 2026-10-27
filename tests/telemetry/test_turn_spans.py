@@ -18,6 +18,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 
 from duplex.core.clock import FakeClock
 from duplex.core.config import Settings
+from duplex.core.events import StagesMs, TurnMetricsEvent
 from duplex.schemas.trace import TraceFile, validate_trace
 from duplex.telemetry.otel import TracingHandle, setup_tracing
 from duplex.telemetry.turn_trace import STAGE_ORDER, TurnMetricsData, TurnTrace
@@ -296,6 +297,34 @@ def test_partial_turn_omits_missing_stages(tmp_path: Path) -> None:
     trace_file = validate_trace(json.loads(_trace_path(tmp_path).read_text()))
     assert trace_file.turns[0].t.llm_first_token is None
     handle.shutdown()
+
+
+def test_partial_waterfall_serialises_as_a_partial_turn_metrics_event(tmp_path: Path) -> None:
+    """The tracer's partial waterfall is exactly what the event can carry (K44)."""
+    trace, clock, handle = make_trace(tmp_path)
+    trace.begin_turn(0, user_text="Hello?")
+    trace.mark("speech_end", 0, 500 * MS)
+    trace.mark("eot", 0, 900 * MS)
+    trace.mark("asr_final", 0, 950 * MS)
+    clock.advance(1_000)
+    data = trace.end_turn(0, interrupted=True)
+    trace.close(session_end_reason="bargein")
+    handle.shutdown()
+
+    assert data is not None
+    assert data.v2v_server_ms is None
+    event = TurnMetricsEvent(
+        session_id=SESSION_ID,
+        seq=1,
+        turn_id=data.turn_id,
+        interrupted=data.interrupted,
+        stages_ms=StagesMs(**data.stages_ms),
+    )
+    raw = json.loads(event.model_dump_json())
+    assert raw["stages_ms"] == {"endpoint": 400.0, "eot_decision": 0.0, "asr_final": 50.0}
+    assert "v2v_server_ms" not in raw
+    assert "server_pause_ms" not in raw
+    assert raw["interrupted"] is True
 
 
 def test_out_of_order_marks_never_produce_negative_stages(tmp_path: Path) -> None:
