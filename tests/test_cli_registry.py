@@ -52,6 +52,8 @@ DUPLEX_EVAL_COMMANDS: list[tuple[str, ...]] = [
     ("check",),
     ("report",),
     ("asr-bench",),
+    ("datasets",),
+    ("datasets", "pull"),
     ("scenarios",),
     ("scenarios", "validate"),
     ("roundtrip",),
