@@ -340,6 +340,30 @@ def test_a_corrupt_download_is_removed(tmp_path: Path) -> None:
     assert not target.with_name(target.name + ".part").exists()
 
 
+def test_a_network_error_is_a_dataset_error_and_keeps_the_partial(tmp_path: Path) -> None:
+    payload = b"abcdefghij" * 50
+    target = tmp_path / "data.tar.gz"
+    partial = target.with_name(target.name + ".part")
+    partial.write_bytes(payload[:100])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection reset", request=request)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        pytest.raises(DatasetError, match="download failed"),
+    ):
+        download_archive(
+            "https://example.test/data.tar.gz",
+            target,
+            expected_size=len(payload),
+            expected_sha256=hashlib.sha256(payload).hexdigest(),
+            client=client,
+        )
+
+    assert partial.read_bytes() == payload[:100]
+
+
 def test_datasets_pull_cli_prints_a_machine_readable_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

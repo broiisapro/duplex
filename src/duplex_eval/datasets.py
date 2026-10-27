@@ -284,17 +284,26 @@ def download_archive(
     owned = client is None
     http = client or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(120.0, connect=30.0))
     try:
-        with http.stream("GET", url, headers=headers) as response:
-            response.raise_for_status()
-            if offset and response.status_code == 206:
-                mode = "ab"
-            else:
-                # No resume support (200) or a fresh download: start over.
-                mode = "wb"
-                offset = 0
-            with partial.open(mode) as handle:
-                for chunk in response.iter_bytes(chunk_size):
-                    handle.write(chunk)
+        try:
+            with http.stream("GET", url, headers=headers) as response:
+                if response.status_code == 416 and offset and expected_size is None:
+                    # A complete partial file the server refuses to range past:
+                    # fall through to the digest check below.
+                    pass
+                else:
+                    response.raise_for_status()
+                    if offset and response.status_code == 206:
+                        mode = "ab"
+                    else:
+                        # No resume support (200) or a fresh download: start over.
+                        mode = "wb"
+                        offset = 0
+                    with partial.open(mode) as handle:
+                        for chunk in response.iter_bytes(chunk_size):
+                            handle.write(chunk)
+        except httpx.HTTPError as error:
+            msg = f"{url}: download failed: {error}"
+            raise DatasetError(msg) from error
     finally:
         if owned:
             http.close()
