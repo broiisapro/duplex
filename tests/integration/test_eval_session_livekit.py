@@ -213,6 +213,11 @@ class FakeAgentServer:
         assert response.status_code == 200, response.text
         return dict(response.json())
 
+    async def session_stats(self, session_id: str) -> httpx.Response:
+        """GET the session's runtime stats from this in-process server."""
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            return await client.get(f"{self.url}/api/sessions/{session_id}/stats")
+
     async def close(self) -> None:
         if self._server is not None:
             self._server.should_exit = True
@@ -230,6 +235,20 @@ async def wait_for(predicate: Callable[[], bool], *, timeout_s: float) -> bool:
             return True
         await asyncio.sleep(0.05)
     return False
+
+
+async def poll_stats(server: FakeAgentServer, session_id: str) -> dict[str, Any]:
+    """Poll the session's stats until it is marked ended (the teardown is async)."""
+    deadline = time.monotonic() + 10.0
+    body: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        response = await server.session_stats(session_id)
+        assert response.status_code == 200, response.text
+        body = dict(response.json())
+        if body.get("ended") is True:
+            return body
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"the session never ended; last stats: {body}")
 
 
 @pytest.fixture
@@ -280,6 +299,27 @@ async def test_an_eval_script_drives_a_real_webrtc_call(require_livekit: None) -
             f"{rms_dbfs(audio):.1f} dBFS, transcripts={[f.text for f in finals]}"
         )
         assert rms_dbfs(audio) > LOUD_RMS_DBFS, f"agent audio was {rms_dbfs(audio):.1f} dBFS"
+
+        # The session's runtime stats are readable while the call runs and, after
+        # the caller hangs up, for ten minutes (interfaces §2, decision K44).
+        live = await server.session_stats(offer["session_id"])
+        assert live.status_code == 200
+        body = live.json()
+        assert body["ended"] is False
+        assert body["outbound_frames"] > 0, "the agent handed over no frames"
+        assert body["late_frame_rate"] >= 0.0
+        assert set(body["host_queue_wait_p95_ms"]) == {"asr", "llm", "tts"}
+        assert body["rss_mb"] > 0.0
+        print(
+            f"livekit stats: {body['outbound_frames']} frames, "
+            f"{body['late_frames']} late ({body['late_frame_rate']:.3f}), "
+            f"{body['cleared_frames']} cleared, rss {body['rss_mb']:.0f} MB"
+        )
+
+        await caller.close()
+        final = await poll_stats(server, offer["session_id"])
+        assert final["ended"] is True
+        assert final["outbound_frames"] >= body["outbound_frames"]
     finally:
         await caller.close()
         await server.close()

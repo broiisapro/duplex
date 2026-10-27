@@ -42,6 +42,7 @@ from duplex.core.clock import Clock
 from duplex.core.events import ClientEvent, ServerEvent
 from duplex.core.protocols import Transport
 from duplex.core.types import AudioFrame, PlaybackStats
+from duplex.transport.counters import TransportFrameCounters
 
 __all__ = [
     "DEFAULT_RECORDINGS_DIR",
@@ -322,6 +323,14 @@ class RecordingTransport:
 
     def playback_stats(self) -> PlaybackStats:
         return self._inner.playback_stats()
+
+    def frame_counters(self) -> TransportFrameCounters:
+        """The wrapped transport's accepted/dropped/cleared frame counts (K44)."""
+        getter = getattr(self._inner, "frame_counters", None)
+        if getter is None:
+            return TransportFrameCounters()
+        counters: TransportFrameCounters = getter()
+        return counters
 
     async def send_event(self, event: ServerEvent) -> None:
         await self._inner.send_event(event)

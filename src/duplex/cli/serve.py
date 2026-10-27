@@ -49,11 +49,14 @@ async def _serve(
     from duplex.server.app import run
     from duplex.server.engines import load_engines
     from duplex.server.session_manager import SessionManager
+    from duplex.server.stats import RuntimeStats
+    from duplex.telemetry.loop_lag import LoopLagMonitor
     from duplex.telemetry.otel import setup_tracing
     from duplex.telemetry.turn_trace import TurnTrace
 
     clock = MonotonicClock()
     tracing = setup_tracing(settings)
+    loop_lag = LoopLagMonitor(clock)
     lock = GpuLock() if profile == "real" else None
     manager: SessionManager | None = None
     if lock is not None:
@@ -83,7 +86,11 @@ async def _serve(
                 ),
             )
 
-        manager = SessionManager(engines, settings, clock=clock, tracer_factory=tracer_factory)
+        loop_lag.start()
+        runtime = RuntimeStats.from_engines(engines, loop_lag=loop_lag)
+        manager = SessionManager(
+            engines, settings, clock=clock, tracer_factory=tracer_factory, runtime=runtime
+        )
         names = ", ".join(f"{role}={name}" for role, name in engines.names.items())
         typer.echo(f"duplex serve: http://{host}:{port} (engines: {names})")
         await run(manager, settings, host=host, port=port)
@@ -91,6 +98,7 @@ async def _serve(
     finally:
         if manager is not None:
             await manager.aclose()
+        await loop_lag.stop()
         if lock is not None:
             lock.release()
 
