@@ -37,6 +37,7 @@ from duplex.core.config import Settings
 from duplex.core.protocols import Transport
 from duplex.server.engines import EngineSetLike, build_session
 from duplex.server.recorder import DEFAULT_RECORDINGS_DIR, RecordingTransport, SessionRecorder
+from duplex.server.scripts import EvalScript, EvalScriptsRequireFakeEngines
 from duplex.server.tokens import DEFAULT_TOKEN_TTL_S, LiveKitCredentials
 
 __all__ = [
@@ -205,12 +206,19 @@ class SessionManager:
 
     # -- lifecycle -----------------------------------------------------------
 
-    async def create(self, voice: str | None = None) -> SessionInfo:
+    async def create(
+        self,
+        voice: str | None = None,
+        *,
+        scripts: EvalScript | None = None,
+    ) -> SessionInfo:
         """Start one session and return the caller's join details.
 
         Reserves a slot, connects the agent (awaiting the join so the caller can
         connect immediately), builds the session and starts its task. Raises
-        :class:`CapacityError` when every slot is taken.
+        :class:`CapacityError` when every slot is taken and
+        :class:`~duplex.server.scripts.EvalScriptsRequireFakeEngines` when
+        ``scripts`` is given to a real-engine server.
         """
         async with self._lock:
             if self._closed:
@@ -218,6 +226,9 @@ class SessionManager:
                 raise RuntimeError(msg)
             if len(self._sessions) >= self._max_sessions:
                 raise CapacityError(f"{self._max_sessions} sessions are already active")
+            session_engines = self._engines
+            if scripts is not None:
+                session_engines = self._scripted_engines(scripts)
             session_id = uuid.uuid4().hex[:12]
             room = f"{ROOM_PREFIX}{session_id}"
             agent_identity = f"agent-{session_id}"
@@ -249,7 +260,7 @@ class SessionManager:
             # Start from the tuning the agent factory loaded from
             # config/agent.toml (turn-taking budgets, playback lookahead, ...)
             # and override only what belongs to this session.
-            loaded_config = getattr(self._engines, "session_config", None)
+            loaded_config = getattr(session_engines, "session_config", None)
             if isinstance(loaded_config, SessionConfig):
                 config = replace(
                     loaded_config,
@@ -268,7 +279,7 @@ class SessionManager:
             await transport.start()
             record.tracer = self._tracer_factory(session_id)
             record.session = self._session_factory(
-                self._engines,
+                session_engines,
                 record.transport,
                 session_id=session_id,
                 clock=self._clock,
@@ -288,7 +299,12 @@ class SessionManager:
             raise
 
         self._total_created += 1
-        logger.info("session %s: started (voice=%s)", session_id, config.voice)
+        logger.info(
+            "session %s: started (voice=%s%s)",
+            session_id,
+            config.voice,
+            f", eval={scripts.scenario_id}" if scripts is not None else "",
+        )
         return SessionInfo(
             session_id=session_id,
             room=room,
@@ -296,6 +312,15 @@ class SessionManager:
             livekit_url=self._credentials.url,
             agent_identity=agent_identity,
         )
+
+    def _scripted_engines(self, script: EvalScript) -> EngineSetLike:
+        """The per-session engine set for an eval script (fake profile only)."""
+        build = getattr(self._engines, "with_fake_scripts", None)
+        if build is None or getattr(self._engines, "profile", None) != "fake":
+            msg = "eval scripts require the fake engine profile"
+            raise EvalScriptsRequireFakeEngines(msg)
+        engines: EngineSetLike = build(script.scripts)
+        return engines
 
     async def _run(self, record: _SessionRecord) -> None:
         """Supervise one session until its loop returns."""

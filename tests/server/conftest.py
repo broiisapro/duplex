@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
@@ -39,9 +39,16 @@ class FakeEngines:
         default_factory=lambda: SessionConfig(bargein_decide_ms=500, chunk_queue_max=3)
     )
     closed: int = 0
+    #: One entry per ``with_fake_scripts`` call (the eval-script seam).
+    script_requests: list[Any] = field(default_factory=list)
 
     async def aclose(self) -> None:
         self.closed += 1
+
+    def with_fake_scripts(self, scripts: Any) -> FakeEngines:
+        """Record the requested script and return a per-session copy."""
+        self.script_requests.append(scripts)
+        return replace(self)
 
 
 class FakeSession:
@@ -127,6 +134,7 @@ def make_manager(
     """Build a manager over the fake engines/transport/session doubles."""
 
     def build(**overrides: Any) -> SessionManager:
+        engine_set = overrides.pop("engines", engines)
         options: dict[str, Any] = {
             "max_sessions": 8,
             "clock": clock,
@@ -136,6 +144,6 @@ def make_manager(
             "recording_root": None,
         }
         options.update(overrides)
-        return SessionManager(engines, settings, **options)
+        return SessionManager(engine_set, settings, **options)
 
     return build

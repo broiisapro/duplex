@@ -6,6 +6,10 @@ caller-facing contract is the one in PRD §9 and the web client's ``api.ts``:
 
 * ``POST /api/session {voice?}`` → ``200 {session_id, room, token, livekit_url}``;
   an unknown voice is a ``400``, a full house a ``429 {"error": "capacity"}``;
+* ``POST /api/session {eval: {scenario_id, asr_turns, llm_fixtures_dir}}`` (only
+  with ``--engines fake``) starts a scripted call for the eval harness — see
+  :mod:`duplex.server.scripts`; real engines answer
+  ``400 {"error": "eval_scripts_require_fake_engines"}``;
 * ``GET /api/health`` → ``{ok, models: {name: "loaded"|"missing"}, sessions}``.
 
 The model table comes from the engine set's names plus a size-presence check
@@ -26,10 +30,16 @@ from typing import Final, Literal
 from fastapi import Body, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from duplex.core.config import Settings
 from duplex.server.engines import EngineSetLike
+from duplex.server.scripts import (
+    EvalScript,
+    EvalScriptBody,
+    EvalScriptError,
+    EvalScriptsRequireFakeEngines,
+)
 from duplex.server.session_manager import CapacityError, SessionInfo, SessionManager
 from duplex.tts.kokoro_mlx import DEFAULT_ALLOWLIST_PATH, load_allowlist
 
@@ -64,11 +74,17 @@ _OPTIONAL_BODY: Final = Body(default=None)
 
 
 class SessionRequestBody(BaseModel):
-    """Optional body of ``POST /api/session``."""
+    """Optional body of ``POST /api/session``.
 
-    model_config = ConfigDict(extra="forbid")
+    ``eval`` names the optional eval-script object (interfaces §1). It is
+    declared under its Python name with the wire alias because ``eval`` is a
+    builtin; clients always send ``eval``.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     voice: str | None = None
+    eval_scripts: EvalScriptBody | None = Field(default=None, alias="eval")
 
 
 class SessionResponseBody(BaseModel):
@@ -175,7 +191,10 @@ def create_app(
     @app.post(
         "/api/session",
         response_model=SessionResponseBody,
-        responses={400: {"description": "unknown voice"}, 429: {"description": "capacity"}},
+        responses={
+            400: {"description": "unknown voice or unusable eval script"},
+            429: {"description": "capacity"},
+        },
     )
     async def create_session(
         request: Request, body: SessionRequestBody | None = _OPTIONAL_BODY
@@ -190,10 +209,29 @@ def create_app(
                     "allowed": sorted(request.app.state.voices),
                 },
             )
+        script: EvalScript | None = None
+        if body is not None and body.eval_scripts is not None:
+            if getattr(manager.engines, "profile", None) != "fake":
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": "eval_scripts_require_fake_engines"},
+                )
+            try:
+                script = EvalScript.from_body(body.eval_scripts)
+            except EvalScriptError as exc:
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": "invalid_eval_scripts", "detail": exc.detail},
+                )
         try:
-            info: SessionInfo = await manager.create(voice=voice)
+            info: SessionInfo = await manager.create(voice=voice, scripts=script)
         except CapacityError:
             return JSONResponse(status_code=429, content={"error": "capacity"})
+        except EvalScriptsRequireFakeEngines:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "eval_scripts_require_fake_engines"},
+            )
         return SessionResponseBody(
             session_id=info.session_id,
             room=info.room,

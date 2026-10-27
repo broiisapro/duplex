@@ -35,7 +35,13 @@ def _resolve_port(settings: Any, port: int | None) -> int:
     return int(resolved)
 
 
-async def _serve(settings: Any, profile: Literal["real", "fake"], host: str, port: int) -> int:
+async def _serve(
+    settings: Any,
+    profile: Literal["real", "fake"],
+    host: str,
+    port: int,
+    clinic_url: str | None = None,
+) -> int:
     """Load the engines, take the GPU lock if needed and run the API."""
     from duplex.agent.ports import Tracer
     from duplex.core.clock import MonotonicClock
@@ -55,7 +61,7 @@ async def _serve(settings: Any, profile: Literal["real", "fake"], host: str, por
         await lock.acquire_async()
     try:
         try:
-            engines = await load_engines(settings, profile)
+            engines = await load_engines(settings, profile, clinic_url=clinic_url)
         except Exception as exc:
             typer.echo(
                 f"duplex serve: could not load the {profile} engines: {exc}\n"
@@ -99,6 +105,11 @@ def serve_command(
         "--port",
         help="Port; defaults to the port scheme's agent port (8080, or DUPLEX_PORT_BASE+80).",
     ),
+    clinic_url: str | None = typer.Option(
+        None,
+        "--clinic-url",
+        help="Clinic base URL for the tools; defaults to the port scheme's clinic.",
+    ),
 ) -> None:
     """Serve the agent API (LiveKit transport, external callers)."""
     from duplex.core.config import load_settings
@@ -108,7 +119,7 @@ def serve_command(
     settings = load_settings()
     resolved = _resolve_port(settings, port)
     try:
-        code = asyncio.run(_serve(settings, profile, host, resolved))
+        code = asyncio.run(_serve(settings, profile, host, resolved, clinic_url))
     except KeyboardInterrupt:  # pragma: no cover - the terminal path
         code = 0
     raise typer.Exit(code)
