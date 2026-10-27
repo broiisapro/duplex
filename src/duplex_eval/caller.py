@@ -224,13 +224,21 @@ class LiveKitChannel:
         self.dropped_audio_frames = 0
         self.dropped_events = 0
         self.agent_track_seen = False
+        self._agent_track_ready = asyncio.Event()
 
     @property
     def offer(self) -> SessionOffer:
         return self._offer
 
     async def connect(self, *, timeout_s: float = 10.0) -> None:
-        """Connect, publish the caller track and subscribe to the agent track."""
+        """Join the room and subscribe to the agent track (the caller track is not published yet).
+
+        Publishing the caller's microphone track makes the SDK send its initial
+        silent frames, which is the server's signal to start the disclosure
+        (K45). A caller must finish subscribing to the agent's audio first, or
+        it loses the start of the disclosure; :meth:`publish` is therefore a
+        separate step after :meth:`wait_for_agent_audio`.
+        """
         from livekit import rtc
 
         room = rtc.Room()
@@ -246,11 +254,19 @@ class LiveKitChannel:
         except Exception as exc:
             msg = f"could not join room {self._offer.room}: {exc}"
             raise CallerError(msg) from exc
+
+    async def publish(self) -> None:
+        """Publish the caller's 16 kHz microphone track (after subscribing)."""
+        from livekit import rtc
+
+        if self._room is None:
+            msg = "the channel is not connected"
+            raise CallerError(msg)
         source = rtc.AudioSource(CALLER_SAMPLE_RATE, 1, queue_size_ms=SDK_QUEUE_MS)
         track = rtc.LocalAudioTrack.create_audio_track("caller", source)
         options = rtc.TrackPublishOptions()
         options.source = rtc.TrackSource.SOURCE_MICROPHONE
-        await room.local_participant.publish_track(track, options)
+        await self._room.local_participant.publish_track(track, options)
         self._source = source
         self._track = track
 
@@ -288,6 +304,20 @@ class LiveKitChannel:
                 return
             yield event
 
+    async def wait_for_agent_audio(self, *, timeout_s: float = 5.0) -> bool:
+        """Wait until the agent's audio track is subscribed.
+
+        LiveKit sends nothing to a participant that has not subscribed yet, so
+        the caller must be listening before it starts publishing speech. The
+        session starts its disclosure on the caller's first frame (K45); a
+        caller that publishes before subscribing loses the start of it.
+        """
+        try:
+            await asyncio.wait_for(self._agent_track_ready.wait(), timeout=timeout_s)
+        except TimeoutError:
+            return False
+        return True
+
     async def close(self) -> None:
         """Stop the pump, unpublish and disconnect; idempotent."""
         if self._room is None:
@@ -318,6 +348,7 @@ class LiveKitChannel:
         if self.agent_track_seen or track.kind != rtc.TrackKind.KIND_AUDIO:
             return
         self.agent_track_seen = True
+        self._agent_track_ready.set()
         self._stream = rtc.AudioStream(
             track,
             sample_rate=AGENT_SAMPLE_RATE,
@@ -406,6 +437,7 @@ class LiveKitCaller:
         hearer: Hearer | None = None,
         agent_audio_path: Path | None = None,
         timeout_s: float = 120.0,
+        tail_silence_ms: float | None = None,
     ) -> CallRecord:
         """Call the agent through LiveKit and return the call record."""
         script = (
@@ -416,6 +448,11 @@ class LiveKitCaller:
         offer = await request_session(self.agent_base_url, eval_script=script)
         channel = LiveKitChannel(offer, clock=self._clock)
         await channel.connect(timeout_s=self._connect_timeout_s)
+        # Subscribe before publishing the caller track: the server starts the
+        # disclosure on the caller's first inbound frame, and LiveKit does not
+        # replay media to a participant that was not listening.
+        await channel.wait_for_agent_audio()
+        await channel.publish()
         outcome: DriverOutcome
         try:
             driver = ScenarioDriver(
@@ -425,6 +462,7 @@ class LiveKitCaller:
                 timeout_s=timeout_s,
                 turn_source=turn_source,
                 hearer=hearer,
+                tail_silence_ms=1_500.0 if tail_silence_ms is None else tail_silence_ms,
             )
             outcome = await driver.run(channel)
         finally:

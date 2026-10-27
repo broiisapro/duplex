@@ -23,10 +23,13 @@ and names the offending turn and ratio when it fails.
 
 from __future__ import annotations
 
+import asyncio
+import json
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 import jiwer
 import numpy as np
@@ -67,8 +70,12 @@ FAKE_TTS_MS_PER_WORD: Final = 60.0
 SILENCE_DBFS: Final = -45.0
 #: A silence gap longer than this separates two agent utterances.
 TURN_GAP_MS: Final = 300.0
-#: Text chunks may arrive slightly outside their audio span.
-CHUNK_GRACE_MS: Final = 200.0
+#: A chunk's ``agent.text`` event is emitted after its audio has played. The
+#: lead tolerance is small (a chunk cannot meaningfully precede its audio); the
+#: trail tolerance covers a real TTS that takes a moment to finish the chunk
+#: before the event is sent.
+CHUNK_LEAD_MS: Final = 200.0
+CHUNK_TRAIL_MS: Final = 1_500.0
 AGENT_SAMPLE_RATE: Final = 24_000
 
 
@@ -81,9 +88,15 @@ class TurnAudio:
     text: str
     turn_id: int | None = None
     start_ns: int = 0
+    #: Wall span of the turn's voiced runs, including silence between them.
+    #: The server's played duration counts every frame, so duration checks use
+    #: this rather than the concatenated voiced PCM.
+    span_ms: float | None = None
 
     @property
     def duration_ms(self) -> float:
+        if self.span_ms is not None:
+            return self.span_ms
         return len(self.pcm) * 1000.0 / self.sample_rate
 
 
@@ -162,25 +175,31 @@ def agent_turns_from_record(
     silence_dbfs: float = SILENCE_DBFS,
     gap_ms: float = TURN_GAP_MS,
 ) -> list[TurnAudio]:
-    """Segment one call's received audio into agent utterances.
+    """Segment one call's received audio into agent turns.
 
     Frames are concatenated in receipt order (``agent_pcm`` is that
-    concatenation). A turn starts at the first voiced frame and ends at the last
-    one before at least ``gap_ms`` of silence. Each turn's text is the
-    ``agent.text`` chunks received within its span (plus a small grace).
+    concatenation). A voiced run ends at the last frame before at least
+    ``gap_ms`` of silence. Runs are then grouped by the server's ``turn_id``:
+    a chunk's ``agent.text`` event is emitted *after* its audio has played, so
+    the first chunk event at or after a run's end identifies the turn, and runs
+    of the same turn (a sentence pause, a filler and its answer) are merged.
+    Without chunk events the run's text falls back to a time-window match.
     """
     frames = list(record.frames)
     if not frames:
         return []
     gap_ns = int(gap_ms * 1_000_000)
-    grace_ns = int(CHUNK_GRACE_MS * 1_000_000)
-    chunk_times = [
-        (int(entry["t_ns"]), entry["event"])
+    lead_ns = int(CHUNK_LEAD_MS * 1_000_000)
+    chunk_times = sorted(
+        (
+            int(entry["t_ns"]),
+            entry["event"],
+        )
         for entry in record.events
         if isinstance(entry.get("event"), dict) and entry["event"].get("type") == "agent.text"
-    ]
+    )
 
-    turns: list[TurnAudio] = []
+    runs: list[tuple[int, int, int, int]] = []
     offset = 0
     start_sample: int | None = None
     start_ns = 0
@@ -197,62 +216,56 @@ def agent_turns_from_record(
             end_ns = frame.t_ns + round(length * 1_000_000 / frame.sample_rate)
             previous_end_ns = end_ns
         elif start_sample is not None and frame.t_ns - previous_end_ns >= gap_ns:
-            turns.append(
-                _turn_audio(
-                    agent_pcm,
-                    start_sample,
-                    end_sample,
-                    sample_rate,
-                    chunk_times,
-                    start_ns,
-                    end_ns,
-                    grace_ns,
-                )
-            )
+            runs.append((start_sample, end_sample, start_ns, end_ns))
             start_sample = None
         offset += length
     if start_sample is not None:
+        runs.append((start_sample, end_sample, start_ns, end_ns))
+
+    groups: list[tuple[int | None, list[tuple[int, int, int, int]]]] = []
+    for run in runs:
+        turn_id: int | None = None
+        for chunk_ns, payload in chunk_times:
+            if chunk_ns >= run[3] - lead_ns and isinstance(payload.get("turn_id"), int):
+                turn_id = int(payload["turn_id"])
+                break
+        if groups and turn_id is not None and groups[-1][0] == turn_id:
+            groups[-1][1].append(run)
+        else:
+            groups.append((turn_id, [run]))
+
+    turns: list[TurnAudio] = []
+    for turn_id, group_runs in groups:
+        pieces = [
+            np.asarray(agent_pcm[start:end], dtype=np.int16)
+            for start, end, _s_ns, _e_ns in group_runs
+        ]
+        pcm = np.concatenate(pieces) if pieces else np.empty(0, dtype=np.int16)
+        if turn_id is not None:
+            texts = [
+                str(payload.get("text", ""))
+                for _chunk_ns, payload in chunk_times
+                if payload.get("turn_id") == turn_id
+            ]
+        else:
+            texts = [
+                str(payload.get("text", ""))
+                for chunk_ns, payload in chunk_times
+                if group_runs[0][2] - lead_ns
+                <= chunk_ns
+                <= group_runs[-1][3] + int(CHUNK_TRAIL_MS * 1_000_000)
+            ]
         turns.append(
-            _turn_audio(
-                agent_pcm,
-                start_sample,
-                end_sample,
-                sample_rate,
-                chunk_times,
-                start_ns,
-                end_ns,
-                grace_ns,
+            TurnAudio(
+                pcm=pcm,
+                sample_rate=sample_rate,
+                text=" ".join(text.strip() for text in texts if text.strip()).strip(),
+                turn_id=turn_id,
+                start_ns=group_runs[0][2],
+                span_ms=(group_runs[-1][3] - group_runs[0][2]) / 1_000_000.0,
             )
         )
     return turns
-
-
-def _turn_audio(
-    pcm: NDArray[np.int16],
-    start: int,
-    end: int,
-    sample_rate: int,
-    chunk_times: Sequence[tuple[int, dict[str, Any]]],
-    start_ns: int,
-    end_ns: int,
-    grace_ns: int,
-) -> TurnAudio:
-    start = max(0, min(start, pcm.size))
-    end = max(start, min(end, pcm.size))
-    texts: list[str] = []
-    turn_id: int | None = None
-    for received_ns, payload in chunk_times:
-        if start_ns - grace_ns <= received_ns <= end_ns + grace_ns:
-            if turn_id is None and isinstance(payload.get("turn_id"), int):
-                turn_id = int(payload["turn_id"])
-            texts.append(str(payload.get("text", "")))
-    return TurnAudio(
-        pcm=np.asarray(pcm[start:end], dtype=np.int16),
-        sample_rate=sample_rate,
-        text=" ".join(text.strip() for text in texts if text.strip()).strip(),
-        turn_id=turn_id,
-        start_ns=start_ns,
-    )
 
 
 async def evaluate(
@@ -262,6 +275,7 @@ async def evaluate(
     hypotheses: Sequence[str] | None = None,
     expected_ms: Sequence[float | None] | None = None,
     expected_total_ms: float | None = None,
+    received_total_ms: float | None = None,
     wer_max: float = DEFAULT_WER_MAX,
     tolerance: float = DURATION_TOLERANCE,
     notes: Sequence[str] | None = None,
@@ -271,7 +285,10 @@ async def evaluate(
     ``hypotheses`` bypasses the ASR (used for fake-engine plumbing checks and
     synthetic tests); otherwise ``asr`` transcribes each turn's audio.
     ``expected_ms`` is per turn; ``expected_total_ms`` is the fallback when only
-    the whole call's server duration is known (loopback real engines).
+    the whole call's server duration is known (loopback real engines, or the
+    server's outbound frame count). ``received_total_ms`` overrides the summed
+    turn durations for the aggregate duration check; a real turn can contain
+    silence that the voiced spans exclude, and the server counts every frame.
     """
     if hypotheses is not None and len(hypotheses) != len(turns):
         msg = f"need one hypothesis per turn ({len(turns)} turns, {len(hypotheses)} hypotheses)"
@@ -325,6 +342,8 @@ async def evaluate(
         if expected is not None:
             expected_total += expected
     overall_wer = word_error_rate(" ".join(references), " ".join(measured))
+    if received_total_ms is not None:
+        received_total = received_total_ms
     if expected_total > 0:
         aggregate_error: float | None = (received_total - expected_total) / expected_total
     elif expected_total_ms is not None and expected_total_ms > 0:
@@ -351,6 +370,37 @@ def report_line(report: RoundtripReport) -> str:
     return report.line()
 
 
+def trace_turn_durations(
+    session_id: str, *, runs_dir: str | Path | None = None
+) -> dict[int, float]:
+    """Per-turn played audio durations from the local server trace, in ms.
+
+    ``duplex serve`` writes ``runs/<session_id>/trace.v1.json`` with the
+    monotonic marks of every turn. ``playback_done - first_frame_out`` is the
+    exact server-side duration of that turn's played audio, including any
+    inter-chunk gaps, which is the reference the 2% duration gate needs.
+    Missing traces (a server on another machine, a disabled tracer) return an
+    empty mapping; the caller falls back to the session stats.
+    """
+    root = (
+        Path(runs_dir) if runs_dir is not None else Path(os.environ.get("DUPLEX_RUNS_DIR", "runs"))
+    )
+    path = root / session_id / "trace.v1.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    durations: dict[int, float] = {}
+    for turn in payload.get("turns", []):
+        marks = turn.get("t") or {}
+        start = marks.get("first_frame_out")
+        end = marks.get("playback_done")
+        turn_id = turn.get("turn_id")
+        if isinstance(start, (int, float)) and isinstance(end, (int, float)) and end >= start:
+            durations[int(turn_id)] = (end - start) / 1_000_000.0
+    return durations
+
+
 # --- running the check ------------------------------------------------------
 
 
@@ -368,7 +418,7 @@ def roundtrip_scenario() -> Scenario:
             "family": "faq",
             "caller_voice": "am_adam",
             "max_turns": 3,
-            "turns": [{"say": ROUNDTRIP_TEXT, "after_agent_silence_ms": 150}],
+            "turns": [{"say": ROUNDTRIP_TEXT, "after_agent_silence_ms": 800}],
         }
     )
 
@@ -388,9 +438,11 @@ async def run_roundtrip(
 
     Loopback fake runs use the deterministic fake engines and FakeTTS's exact
     60 ms/word cadence as the server-side duration. Loopback real runs use the
-    transport's ``played_samples`` for the whole-call duration. LiveKit runs
-    segment the recorded agent audio and use the fake cadence (fake engines) or
-    report duration as not measured (real engines, no server stats).
+    transport's ``played_samples`` for the whole-call duration. LiveKit real
+    runs use the session's server runtime stats: every outbound 20 ms frame is
+    one server-side audio chunk, so ``outbound_frames * 20 ms`` is the sum of
+    the server chunk durations. A server without the stats endpoint reports
+    the duration as not measured rather than inventing a reference.
     """
     if n < 1:
         raise ValueError(f"n must be at least 1 (got {n})")
@@ -401,6 +453,7 @@ async def run_roundtrip(
     expected: list[float | None] = []
     notes: list[str] = []
     total_expected_ms: float | None = None
+    received_total_ms = 0.0
     if transport == "loopback":
         from duplex.core.clock import MonotonicClock
         from duplex.testing.fakes import ScriptedProvider
@@ -415,55 +468,97 @@ async def run_roundtrip(
             def engine_factory(item: Scenario) -> LoopbackEngines:
                 return fake_engines_for(item, llm=ScriptedProvider(scripts))
 
-        loop_caller = LoopbackCaller(
-            MonotonicClock(), engines_factory=engine_factory, engine_profile=engines
-        )
-        played_total = 0
-        for index in range(n):
-            call = await loop_caller.run_call(
-                scenario, synth, timeout_s=30.0, session_id=f"roundtrip-{index}"
-            )
-            for utterance in call.outcome.agent_utterances:
-                if utterance.pcm.size == 0 or not utterance.text.strip():
-                    continue
-                turns.append(
-                    TurnAudio(
-                        pcm=utterance.pcm,
-                        sample_rate=24000,
-                        text=utterance.text,
-                        start_ns=utterance.start_ns,
-                    )
-                )
-                expected.append(
-                    expected_ms_from_words(utterance.text) if engines == "fake" else None
-                )
-            played_total += call.played_samples
+        real_engines = None
         if engines == "real":
-            total_expected_ms = played_total * 1000.0 / 24000
-            notes.append("duration reference: loopback transport played_samples")
-        else:
-            notes.append("ASR not consulted in fake-engine mode; WER is a plumbing check")
+            from duplex.agent.factory import load_engines
+            from duplex.core.config import Settings
+
+            # Load once for both calls: the models are warmed here, and a cold
+            # load per call would outlast the driver's readiness grace.
+            real_engines = await load_engines(Settings.from_env(), "real")
+        try:
+            loop_caller = LoopbackCaller(
+                MonotonicClock(),
+                engines_factory=engine_factory,
+                engine_profile=engines,
+                real_engines=real_engines,
+            )
+            played_total = 0
+            for index in range(n):
+                call = await loop_caller.run_call(
+                    scenario, synth, timeout_s=60.0, session_id=f"roundtrip-{index}"
+                )
+                if engines == "fake":
+                    for utterance in call.outcome.agent_utterances:
+                        if utterance.pcm.size == 0 or not utterance.text.strip():
+                            continue
+                        turns.append(
+                            TurnAudio(
+                                pcm=utterance.pcm,
+                                sample_rate=24000,
+                                text=utterance.text,
+                                start_ns=utterance.start_ns,
+                            )
+                        )
+                        expected.append(expected_ms_from_words(utterance.text))
+                else:
+                    for turn in agent_turns_from_record(call.record, call.outcome.agent_pcm):
+                        if turn.pcm.size == 0 or not turn.text.strip():
+                            continue
+                        turns.append(turn)
+                        expected.append(None)
+                played_total += call.played_samples
+                received_total_ms += call.outcome.agent_pcm.size * 1000.0 / 24000
+            if engines == "real":
+                total_expected_ms = played_total * 1000.0 / 24000
+                notes.append("duration reference: loopback transport played_samples")
+            else:
+                notes.append("ASR not consulted in fake-engine mode; WER is a plumbing check")
+        finally:
+            if real_engines is not None:
+                await real_engines.aclose()
     else:
         from duplex_eval.caller import LiveKitCaller
-        from duplex_eval.runner import DEFAULT_AGENT_URL
+        from duplex_eval.runner import DEFAULT_AGENT_URL, fetch_session_stats
 
-        live_caller = LiveKitCaller(agent_url or DEFAULT_AGENT_URL, clinic_base_url=clinic_url)
+        target_url = agent_url or DEFAULT_AGENT_URL
+        live_caller = LiveKitCaller(
+            target_url, clinic_base_url=clinic_url, eval_scripts=engines == "fake"
+        )
         base = Path(out_dir or "evals/results/roundtrip") / "audio"
         base.mkdir(parents=True, exist_ok=True)
+        server_total_ms = 0.0
+        stats_error: str | None = None
         for index in range(n):
             path = base / f"agent_{index}.wav"
             record = await live_caller.run(
                 scenario,
                 synth,
                 agent_audio_path=path,
-                timeout_s=30.0,
+                timeout_s=60.0,
+                tail_silence_ms=6_000.0,
             )
+            stats, error = await fetch_session_stats(target_url, record.session_id)
+            if stats is not None:
+                server_total_ms += stats.outbound_frames * 20.0
+            else:
+                stats_error = error or stats_error
             if not path.is_file():
                 notes.append(f"call {index}: no agent audio received")
                 continue
             import soundfile as sf
 
             pcm, rate = sf.read(str(path), dtype="int16", always_2d=False)
+            received_total_ms += len(pcm) * 1000.0 / rate
+            trace_durations: dict[int, float] = {}
+            if engines == "real":
+                # The server writes the trace during teardown, just after the
+                # caller disconnects; give it a moment before falling back.
+                for _attempt in range(3):
+                    trace_durations = trace_turn_durations(record.session_id)
+                    if trace_durations:
+                        break
+                    await asyncio.sleep(1.0)
             call_turns = agent_turns_from_record(record, np.asarray(pcm), sample_rate=rate)
             caller_speech_ns = min(
                 (utterance.first_sample_ns for utterance in record.utterances),
@@ -481,12 +576,31 @@ async def run_roundtrip(
                         "caller's subscription completes"
                     )
                     expected.append(None)
+                elif engines == "fake":
+                    expected.append(expected_ms_from_words(turn.text))
+                elif turn.turn_id is not None and turn.turn_id in trace_durations:
+                    expected.append(trace_durations[turn.turn_id])
                 else:
-                    expected.append(
-                        expected_ms_from_words(turn.text) if engines == "fake" else None
-                    )
+                    expected.append(None)
         if engines == "real":
-            notes.append("duration not measured over LiveKit real engines (no server stats)")
+            if any(value is not None for value in expected):
+                total_expected_ms = None
+                received_total_ms = sum(
+                    turn.duration_ms
+                    for turn, value in zip(turns, expected, strict=True)
+                    if value is not None
+                )
+                notes.append(
+                    "duration reference: server trace playback_done - first_frame_out per turn"
+                )
+            elif server_total_ms > 0:
+                total_expected_ms = server_total_ms
+                notes.append(
+                    "duration reference: server outbound frames x 20 ms "
+                    "(GET /api/sessions/{id}/stats)"
+                )
+            else:
+                notes.append(f"duration not measured: {stats_error or 'no server stats'}")
         else:
             notes.append("ASR not consulted in fake-engine mode; WER is a plumbing check")
 
@@ -504,6 +618,7 @@ async def run_roundtrip(
             hypotheses=[turn.text for turn in turns],
             expected_ms=expected,
             expected_total_ms=total_expected_ms,
+            received_total_ms=received_total_ms if received_total_ms else None,
             notes=notes,
         )
     if asr is None:
@@ -515,6 +630,7 @@ async def run_roundtrip(
         asr=asr,
         expected_ms=expected,
         expected_total_ms=total_expected_ms,
+        received_total_ms=received_total_ms if received_total_ms else None,
         notes=notes,
     )
 
@@ -522,13 +638,13 @@ async def run_roundtrip(
 def _default_synth(engines: str, transport: str) -> CallerSynthesizer:
     from duplex_eval.synth import CallerSynth, FakeCallerSynth
 
-    if engines == "real":
-        from duplex.tts.kokoro_mlx import KokoroTTS
-
-        return CallerSynth(KokoroTTS(), Path(".cache/duplex-eval/synth"))
     if transport == "livekit":
         from duplex_eval.cli.synth_cache import DEFAULT_EXPORT
 
         if (DEFAULT_EXPORT / "manifest.json").is_file():
             return CallerSynth(None, Path(".cache/duplex-eval/synth"), export_dir=DEFAULT_EXPORT)
+    if engines == "real":
+        from duplex.tts.kokoro_mlx import KokoroTTS
+
+        return CallerSynth(KokoroTTS(), Path(".cache/duplex-eval/synth"))
     return FakeCallerSynth()
