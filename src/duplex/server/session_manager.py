@@ -115,7 +115,6 @@ class _SessionRecord:
     task: asyncio.Task[None] | None = None
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     end_reason: str | None = None
-    runtime: SessionRuntimeStats | None = None
 
 
 def _default_transport_factory(
@@ -405,13 +404,13 @@ class SessionManager:
             # safety net for a session that died before doing so.
             with contextlib.suppress(Exception):
                 await record.transport.close()
-            record.runtime = self._runtime.sample(
+            final = self._runtime.sample(
                 record.session_id,
                 playback=getattr(record.session, "playback", None),
                 transport=record.transport,
                 ended=True,
             )
-            self._ended_stats[record.session_id] = (self._clock.now_ns(), record.runtime)
+            self._ended_stats[record.session_id] = (self._clock.now_ns(), final)
             self._prune_ended_stats()
             record.finished.set()
             logger.info("session %s: %s", record.session_id, record.end_reason)
