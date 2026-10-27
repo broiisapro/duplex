@@ -20,7 +20,7 @@ import pytest
 from duplex_eval.runner import DEFAULT_CACHE_DIR, DEFAULT_EXPORT_DIR, RunOptions, run_suite
 from duplex_eval.synth import CallerSynth
 
-pytestmark = [pytest.mark.mlx, pytest.mark.livekit]
+pytestmark = [pytest.mark.mlx]
 
 
 async def test_real_engine_smoke_suite_runs_end_to_end(tmp_path: Path) -> None:
