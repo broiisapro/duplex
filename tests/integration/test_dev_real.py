@@ -1,8 +1,11 @@
 """DoD step 5: the real engines answer one caller over WebRTC.
 
-Markers ``mlx`` (the pytest plugin holds ``~/.cache/duplex/gpu.lock`` for the
-whole run) and ``livekit`` (``make infra-up`` first; the suite skips without a
-server unless ``DUPLEX_REQUIRE_LIVEKIT=1``).
+Marker ``mlx`` (the pytest plugin holds ``~/.cache/duplex/gpu.lock`` for the
+test), and it needs the LiveKit stack (``make infra-up`` first): it skips
+without a server unless ``DUPLEX_REQUIRE_LIVEKIT=1``. It is deliberately not
+marked ``livekit``, so the CI e2e-fake job's ``-m livekit`` step (which only has
+the small ci model profile) never selects it; the real-model jobs
+(``-m mlx``) do.
 
 The test starts the same engine set ``duplex serve --engines real`` builds —
 Silero, Smart Turn, Parakeet, Qwen3-4B and Kokoro, every lazy model warmed up
@@ -284,7 +287,6 @@ async def wait_for(predicate: Callable[[], bool], *, timeout_s: float) -> bool:
 
 
 @pytest.mark.mlx
-@pytest.mark.livekit
 async def test_a_real_call_produces_audio_and_a_transcript(require_livekit: None) -> None:
     server = RealAgentServer()
     await server.start()
