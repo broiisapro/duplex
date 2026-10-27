@@ -29,7 +29,13 @@ from duplex.core.config import Settings
 from duplex.core.types import Done, LLMEvent, Message, TextDelta, ToolCallEvent, ToolSpec
 from duplex.llm.recorded import RecordedProvider
 from duplex.server.app import create_app
-from duplex.server.scripts import MAX_EVAL_TURNS, EvalScript, EvalScriptBody, EvalScriptError
+from duplex.server.scripts import (
+    MAX_EVAL_TURNS,
+    EvalScript,
+    EvalScriptBody,
+    EvalScriptError,
+    EvalScriptsRequireFakeEngines,
+)
 from duplex.server.session_manager import SessionManager
 from duplex.testing.fakes import (
     FakeASR,
@@ -52,14 +58,17 @@ SPEECH_AMPLITUDE = 8000
 
 
 @pytest.fixture
-def api(
+async def api(
     make_manager: Callable[..., SessionManager], settings: Settings
-) -> tuple[httpx.AsyncClient, SessionManager]:
+) -> AsyncIterator[tuple[httpx.AsyncClient, SessionManager]]:
     """An HTTP client over the app and the manager behind it."""
     manager = make_manager()
     app = create_app(manager, settings, model_status=lambda engines, cfg: {"kokoro": "loaded"})
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent")
-    return client, manager
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://agent"
+    ) as client:
+        yield client, manager
+    await manager.aclose()
 
 
 # -- HTTP contract -----------------------------------------------------------
@@ -69,20 +78,17 @@ async def test_a_scripted_session_is_accepted_with_the_fake_engines(
     api: tuple[httpx.AsyncClient, SessionManager], engines: Any
 ) -> None:
     client, manager = api
-    try:
-        response = await client.post(
-            "/api/session",
-            json={
-                "voice": "af_heart",
-                "eval": {
-                    "scenario_id": "faq_hours",
-                    "asr_turns": ["What are your hours on Saturday?"],
-                    "llm_fixtures_dir": None,
-                },
+    response = await client.post(
+        "/api/session",
+        json={
+            "voice": "af_heart",
+            "eval": {
+                "scenario_id": "faq_hours",
+                "asr_turns": ["What are your hours on Saturday?"],
+                "llm_fixtures_dir": None,
             },
-        )
-    finally:
-        await client.aclose()
+        },
+    )
     assert response.status_code == 200
     assert set(response.json()) == {"session_id", "room", "token", "livekit_url"}
     assert manager.stats().active == 1
@@ -95,20 +101,18 @@ async def test_a_scripted_session_is_rejected_with_real_engines(
     make_manager: Callable[..., SessionManager],
     settings: Settings,
     engines: Any,
-    clock: FakeClock,
     recorder: Any,
-    credentials: Any,
 ) -> None:
     real = type(engines)(profile="real")
     manager = make_manager(engines=real)
     app = create_app(manager, settings, model_status=lambda e, c: {"kokoro": "loaded"})
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent")
-    try:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://agent"
+    ) as client:
         response = await client.post(
             "/api/session", json={"eval": {"scenario_id": "x", "asr_turns": ["hi"]}}
         )
-    finally:
-        await client.aclose()
+    await manager.aclose()
     assert response.status_code == 400
     assert response.json() == {"error": "eval_scripts_require_fake_engines"}
     assert manager.stats().active == 0
@@ -122,7 +126,7 @@ async def test_the_manager_itself_refuses_scripts_on_a_real_engine_set(
     real = type(engines)(profile="real")
     manager = make_manager(engines=real)
     script = EvalScript(scenario_id=None, scripts=FakeScripts(asr_turns=("hi",)))
-    with pytest.raises(Exception, match="eval scripts require the fake engine profile"):
+    with pytest.raises(EvalScriptsRequireFakeEngines, match="fake engine profile"):
         await manager.create(scripts=script)
     assert manager.stats().active == 0
 
@@ -131,13 +135,10 @@ async def test_a_missing_fixture_directory_is_a_400(
     api: tuple[httpx.AsyncClient, SessionManager], tmp_path: Path
 ) -> None:
     client, manager = api
-    try:
-        response = await client.post(
-            "/api/session",
-            json={"eval": {"asr_turns": [], "llm_fixtures_dir": str(tmp_path / "nope")}},
-        )
-    finally:
-        await client.aclose()
+    response = await client.post(
+        "/api/session",
+        json={"eval": {"asr_turns": [], "llm_fixtures_dir": str(tmp_path / "nope")}},
+    )
     assert response.status_code == 400
     assert response.json()["error"] == "invalid_eval_scripts"
     assert "does not exist" in response.json()["detail"]
@@ -149,12 +150,9 @@ async def test_a_fixture_directory_without_jsonl_is_a_400(
 ) -> None:
     (tmp_path / "README.txt").write_text("not a fixture", encoding="utf-8")
     client, _manager = api
-    try:
-        response = await client.post(
-            "/api/session", json={"eval": {"asr_turns": [], "llm_fixtures_dir": str(tmp_path)}}
-        )
-    finally:
-        await client.aclose()
+    response = await client.post(
+        "/api/session", json={"eval": {"asr_turns": [], "llm_fixtures_dir": str(tmp_path)}}
+    )
     assert response.status_code == 400
     assert response.json()["error"] == "invalid_eval_scripts"
 
@@ -164,19 +162,16 @@ async def test_a_fixture_directory_is_passed_to_the_session_as_an_absolute_path(
 ) -> None:
     client, _manager = api
     fixtures = REPO_ROOT / "evals" / "fixtures" / "llm"
-    try:
-        response = await client.post(
-            "/api/session",
-            json={
-                "eval": {
-                    "scenario_id": "recorded",
-                    "asr_turns": ["hello"],
-                    "llm_fixtures_dir": str(fixtures),
-                }
-            },
-        )
-    finally:
-        await client.aclose()
+    response = await client.post(
+        "/api/session",
+        json={
+            "eval": {
+                "scenario_id": "recorded",
+                "asr_turns": ["hello"],
+                "llm_fixtures_dir": str(fixtures),
+            }
+        },
+    )
     assert response.status_code == 200
     [scripts] = engines.script_requests
     assert scripts.llm_fixtures_dir == str(fixtures)
@@ -186,13 +181,10 @@ async def test_too_many_scripted_turns_is_a_400(
     api: tuple[httpx.AsyncClient, SessionManager],
 ) -> None:
     client, _manager = api
-    try:
-        response = await client.post(
-            "/api/session",
-            json={"eval": {"asr_turns": ["turn"] * (MAX_EVAL_TURNS + 1)}},
-        )
-    finally:
-        await client.aclose()
+    response = await client.post(
+        "/api/session",
+        json={"eval": {"asr_turns": ["turn"] * (MAX_EVAL_TURNS + 1)}},
+    )
     assert response.status_code == 400
     assert response.json()["error"] == "invalid_eval_scripts"
 
@@ -201,12 +193,7 @@ async def test_an_unknown_eval_field_is_a_422(
     api: tuple[httpx.AsyncClient, SessionManager],
 ) -> None:
     client, _manager = api
-    try:
-        response = await client.post(
-            "/api/session", json={"eval": {"asr_turns": [], "script": "nope"}}
-        )
-    finally:
-        await client.aclose()
+    response = await client.post("/api/session", json={"eval": {"asr_turns": [], "script": "nope"}})
     assert response.status_code == 422
 
 
