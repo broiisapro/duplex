@@ -7,6 +7,13 @@
 #   gh workflow run on-demand.yml -f branch=<branch> -f kind=soak \
 #     -f livekit=true -f what="--minutes 30"
 #
+# With a Mac as the runner, the real language model is there too:
+#
+#   gh workflow run on-demand.yml -f branch=<branch> -f runner=macos-15 \
+#     -f what="tests/llm -m mlx"
+#   gh workflow run on-demand.yml -f branch=<branch> -f runner=macos-15 -f kind=eval \
+#     -f what="--suite ci --only faq_hours --llm mlx"
+#
 # Every run counts: one failure makes the job red, and nothing is tried again.
 # The output of every run is kept as an artifact for 14 days.
 
@@ -31,6 +38,11 @@ on:
         description: How many times to run it (1 to 200)
         required: true
         default: "1"
+      runner:
+        description: The machine. A Mac also has the real language model, but no LiveKit
+        type: choice
+        options: [ubuntu-24.04-arm, macos-15, macos-26]
+        default: ubuntu-24.04-arm
       livekit:
         description: Start LiveKit first (an eval then calls a running agent over it)
         type: boolean
@@ -41,7 +53,7 @@ permissions:
 
 jobs:
   run:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
     env:
       # Below Linux's ephemeral ports, so no outgoing connection can hold one.
@@ -64,13 +76,54 @@ jobs:
       - name: Python workspace
         run: uv sync --all-packages --frozen
       - name: ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            command -v ffmpeg > /dev/null || brew install --quiet ffmpeg
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          fi
+      - name: What this Mac has
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          sysctl hw.model hw.memsize hw.ncpu
+          uv run python - <<'PY'
+          import time
+          import mlx.core as mx
+          print("Metal:", mx.metal.is_available(), mx.device_info())
+          a = mx.random.normal((2048, 2048))
+          mx.eval(a)
+          start = time.perf_counter()
+          for _ in range(20):
+              a = mx.tanh(a @ a / 2048)
+              mx.eval(a)
+          print(f"20 products of 2048 x 2048: {time.perf_counter() - start:.2f} s on {mx.default_device()}")
+          PY
+      - name: Cache the language model
+        if: runner.os == 'macOS'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/duplex/models
+          key: models-llm-${{ hashFiles('config/models.lock.toml') }}
+      - name: Language model and detection models (about 2.3 GB)
+        if: runner.os == 'macOS'
+        run: |
+          uv run python - <<'PY'
+          from dataclasses import replace
+          from duplex.models.registry import registry_from_env
+          registry = registry_from_env()
+          names = ("silero-vad", "smart-turn", "qwen3-4b")
+          registry.lock = replace(registry.lock, profiles={"llm": names})
+          registry.pull("llm", on_model=lambda status: print(status.name, "ok" if status.ok else "FAILED"))
+          PY
       - name: Cache the CI models
+        if: runner.os == 'Linux'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/duplex/models
           key: models-ci-${{ hashFiles('config/models.lock.toml') }}
       - name: CI models (Silero and Smart Turn, about 11 MB)
+        if: runner.os == 'Linux'
         run: uv run duplex models pull --profile ci
       - name: Start LiveKit and Jaeger
         if: inputs.livekit
@@ -90,7 +143,9 @@ jobs:
           fi
           # Split as a shell would, without running anything.
           python3 -c 'import os, shlex; print("\n".join(shlex.split(os.environ["WHAT"])))' > "$RUNNER_TEMP/words"
-          mapfile -t words < "$RUNNER_TEMP/words"
+          # Not mapfile: a Mac's bash is too old for it.
+          words=()
+          while IFS= read -r word; do words+=("$word"); done < "$RUNNER_TEMP/words"
 
           server=""
           trap 'if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi' EXIT
