@@ -11,7 +11,8 @@ import httpx
 import pytest
 
 from duplex.core.clock import FakeClock
-from duplex.server.public_host import LiveKitRooms, PublicHost, worker_heartbeat
+from duplex.server.public_host import PublicHost, worker_heartbeat
+from duplex.server.room_host import LiveKitRooms
 from duplex.server.session_manager import SessionManager
 from duplex.server.tokens import LiveKitCredentials
 
@@ -185,7 +186,7 @@ async def test_a_room_it_could_not_join_is_tried_again(
 ) -> None:
     join = setup.manager.join
 
-    async def fails(room: str) -> str:
+    async def fails(room: str, session_id: str) -> None:
         raise ConnectionError("no route")
 
     monkeypatch.setattr(setup.manager, "join", fails)
@@ -232,7 +233,7 @@ async def test_the_heartbeat_carries_its_secret_and_notices_a_refusal() -> None:
 
 async def test_livekit_gets_a_time_limit_to_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     """Its client waits without one, and the page would say "Live now" meanwhile."""
-    monkeypatch.setattr("duplex.server.public_host.ANSWER_S", 0.1)
+    monkeypatch.setattr("duplex.server.room_host.ANSWER_S", 0.1)
     connected = asyncio.Event()
 
     async def never_answers(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

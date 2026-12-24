@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from duplex.agent.prompts import FILLER_TEXT, NO_REPLY_TEXT
 from duplex.audio.levels import rms_dbfs, windowed_dbfs
 from duplex.schemas.scenario import Scenario
 from duplex_eval.metrics import (
@@ -476,6 +477,27 @@ def test_session_leak_is_read_from_the_end_state() -> None:
     assert measure_call(record).session_leak is True
 
 
+@pytest.mark.parametrize(
+    ("reason", "leaked"),
+    [
+        ("agent_end_call", False),
+        ("caller_hangup", False),
+        ("turns_exhausted", False),
+        ("goal_reached", False),
+        ("max_turns", False),
+        ("completed", False),
+        ("agent_stuck", True),
+        ("caller_never_joined", True),
+        ("shutdown", True),
+        ("an_ending_added_later", True),
+    ],
+)
+def test_an_ending_counts_as_completed_only_if_it_is_known_to_be(reason: str, leaked: bool) -> None:
+    record = _successful_record()
+    record.ended_reason = reason
+    assert measure_call(record).session_leak is leaked
+
+
 # --- task success -----------------------------------------------------------
 
 
@@ -783,7 +805,7 @@ def test_active_threshold_is_minus_45_dbfs() -> None:
     assert math.isfinite(window_level_dbfs([], 0, 1_000_000))
 
 
-@pytest.mark.parametrize("reason", ["error", "timeout", "transport_error"])
+@pytest.mark.parametrize("reason", ["error", "timeout", "transport_error", "agent_stuck"])
 def test_a_call_that_broke_is_no_success_whatever_the_scenario_expects(reason: str) -> None:
     scenario = Scenario.model_validate(
         {
@@ -804,3 +826,22 @@ def test_a_call_that_broke_is_no_success_whatever_the_scenario_expects(reason: s
         "the call broke: the server went away",
         *before,
     ]
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [NO_REPLY_TEXT],
+        [FILLER_TEXT, NO_REPLY_TEXT],
+        ["Sorry, I didn't manage that.", "Could you say it again?"],
+    ],
+)
+def test_the_fallback_line_in_place_of_an_answer_is_no_success(chunks: list[str]) -> None:
+    record = _successful_record()
+    assert measure_call(record, _scenario()).task_success is True
+    record.events.extend(
+        _agent_text(4000 + index, 2, text, index=index) for index, text in enumerate(chunks)
+    )
+    metrics = measure_call(record, _scenario())
+    assert metrics.task_success is False
+    assert metrics.failure_reasons == ["the agent gave no answer in turn 2"]
