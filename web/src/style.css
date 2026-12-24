@@ -375,3 +375,36 @@ button#connect:disabled {
   fill: #ffc9b3;
   font-style: italic;
 }
+
+/* The public demo page. */
+[hidden] {
+  display: none !important;
+}
+
+a {
+  color: #8fb0ff;
+}
+
+#demo-video {
+  width: 100%;
+  border-radius: 0.5rem;
+}
+
+#human-check {
+  margin: 0.75rem 0;
+}
+
+button#call {
+  padding: 0.5rem 1.1rem;
+  border-radius: 0.5rem;
+  border: 1px solid #4c7dff;
+  background: #1c2f5e;
+  color: #e7ecf5;
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+button#call:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

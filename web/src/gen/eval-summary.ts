@@ -246,6 +246,10 @@ export interface ScenarioResult {
    */
   level?: number | null;
   /**
+   * Network profile the caller ran under, e.g. 'loss_2'; null outside such runs.
+   */
+  network?: string | null;
+  /**
    * Zero-based repeat index within the run.
    */
   repeat?: number;

@@ -5,7 +5,7 @@
 # A softphone calls sip:clinic@<address>. There is no phone number and no
 # provider. The ports are on 127.0.0.1 unless SIP_ADDRESS is this computer's
 # address in the local network, which a real phone on the same Wi-Fi needs.
-# `duplex serve --phone` answers the calls.
+# `duplex serve --phone` answers the calls. docs/telephony.md has the steps.
 
 services:
   redis:

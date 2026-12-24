@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
+from duplex.tts._french import french_words
 from duplex.tts._numwords import digits_to_words, int_to_words, ordinal_to_words
 
 __all__ = ["normalize_for_tts"]
@@ -258,10 +259,18 @@ def _expand_abbreviations(text: str) -> str:
     return text
 
 
-def normalize_for_tts(text: str) -> str:
-    """Rewrite text so a speech synthesizer reads it the way a person would."""
-    text = _strip_markdown(text)
-    text = _strip_emoji(text)
+def normalize_for_tts(text: str, *, language: str = "en") -> str:
+    """Rewrite text so a speech synthesizer reads it the way a person would.
+
+    ``language`` is ``"en"`` or ``"fr"``, the language the voice speaks.
+    """
+    text = _strip_emoji(_strip_markdown(text))
+    text = french_words(text) if language == "fr" else _english_words(text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"\s+([,.!?;:])", r"\1", text)
+
+
+def _english_words(text: str) -> str:
     text = _NUMBER_ABBREV_RE.sub("Number ", text)
     text = _MONEY_RE.sub(_money_repl, text)
     text = _PHONE_RE.sub(_phone_repl, text)
@@ -275,7 +284,4 @@ def normalize_for_tts(text: str) -> str:
     text = _HELPLINE_RE.sub(_helpline_repl, text)
     text = _PLAIN_NUMBER_RE.sub(_plain_number_repl, text)
     text = _expand_abbreviations(text)
-    text = re.sub(r"\s*&\s*", " and ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    text = re.sub(r"\s+([,.!?;:])", r"\1", text)
-    return text
+    return re.sub(r"\s*&\s*", " and ", text)

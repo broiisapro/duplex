@@ -33,6 +33,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PHASE1 = REPO_ROOT / "evals" / "thresholds" / "phase1.toml"
 PHASE2 = REPO_ROOT / "evals" / "thresholds" / "phase2.toml"
 PHASE5 = REPO_ROOT / "evals" / "thresholds" / "phase5-sip.toml"
+NETEM = REPO_ROOT / "evals" / "thresholds" / "phase3-netem.toml"
+PROFILES = ("none", "loss_2", "loss_5", "delay_80")
 CONCURRENCY = REPO_ROOT / "evals" / "thresholds" / "phase1-concurrency.toml"
 
 runner = CliRunner()
@@ -456,6 +458,60 @@ def test_check_cli_fails_a_bad_hosted_run(
 ) -> None:
     path = _write_summary(tmp_path, summary)
     result = runner.invoke(duplex_eval_app, ["check", str(path), "--thresholds", str(PHASE2)])
+    assert result.exit_code == 1
+    assert f"THRESHOLDS: FAIL — {failure}" in result.output
+
+
+def _netem_summary(
+    *, succeeded: int = 7, profiles: tuple[str, ...] = PROFILES, dropped_at: str | None = None
+) -> EvalSummary:
+    """Ten calls per profile; ``succeeded`` of those at 2% loss."""
+    rows = [
+        ScenarioResult(
+            scenario_id=f"scenario_{index}",
+            family="booking",
+            network=network,
+            success=network != "loss_2" or index < succeeded,
+            sessions=SessionStats(n=1, completed=0 if network == dropped_at and not index else 1),
+        )
+        for network in profiles
+        for index in range(10)
+    ]
+    summary = _summary(n_scenarios=10)
+    summary.per_scenario = rows
+    return summary
+
+
+def test_netem_limits_name_all_four_profiles() -> None:
+    limits = load_thresholds(NETEM)["network"]
+    assert limits == {
+        "none": {"sessions_completed_rate_min": 1.0},
+        "loss_2": {"sessions_completed_rate_min": 1.0, "task_success_min": 0.70},
+        "loss_5": {"sessions_completed_rate_min": 1.0},
+        "delay_80": {"sessions_completed_rate_min": 1.0},
+    }
+
+
+def test_check_cli_passes_a_good_netem_run(tmp_path: Path) -> None:
+    path = _write_summary(tmp_path, _netem_summary())
+    result = runner.invoke(duplex_eval_app, ["check", str(path), "--thresholds", str(NETEM)])
+    assert result.exit_code == 0, result.output
+    assert "THRESHOLDS: PASS (5/5)" in result.output
+
+
+@pytest.mark.parametrize(
+    ("summary", "failure"),
+    [
+        (_netem_summary(succeeded=6), "network.loss_2.task_success 0.6"),
+        (_netem_summary(dropped_at="delay_80"), "network.delay_80.sessions_completed_rate 0.9"),
+        (_netem_summary(profiles=PROFILES[:3]), "network.delay_80.sessions_completed_rate"),
+    ],
+)
+def test_check_cli_fails_a_bad_netem_run(
+    tmp_path: Path, summary: EvalSummary, failure: str
+) -> None:
+    path = _write_summary(tmp_path, summary)
+    result = runner.invoke(duplex_eval_app, ["check", str(path), "--thresholds", str(NETEM)])
     assert result.exit_code == 1
     assert f"THRESHOLDS: FAIL — {failure}" in result.output
 

@@ -65,6 +65,7 @@ files = [
   { path = "voices/am_michael.safetensors", size = 522320, sha256 = "3940147ded35deba0bb52e8132f89b719298e0520258c34584358aa5a24da2ea" },
   { path = "voices/bf_emma.safetensors", size = 522320, sha256 = "8878a75a6661305849eeb1d6293a7177250193616e161b4c3100636434dfe69f" },
   { path = "voices/bm_george.safetensors", size = 522320, sha256 = "a3d9b8995cbbe5536f954b6be2a0f1f312f077118ba0d4d2178fc41dc8306672" },
+  { path = "voices/ff_siwis.safetensors", size = 522320, sha256 = "5c659c9b9e12be28b98a4aa0cd6b1e66f359b6381ba5680264e9072945ac32b8" },
 ]
 
 [[models]]
