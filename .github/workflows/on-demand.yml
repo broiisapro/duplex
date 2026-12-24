@@ -164,7 +164,12 @@ jobs:
           for i in $(seq 1 "$REPEAT"); do
             if [ "$KIND" = eval ]; then
               command=(uv run duplex-eval run --engines fake --transport "$transport" --out "$out/run-$i")
-              if [ "$RUNNER_OS" = macOS ]; then command+=(--slowdown 4); fi
+              if [ "$RUNNER_OS" = macOS ]; then
+                command+=(--slowdown 4)
+                # Keep the model's replies, so the run can be played back without it.
+                export DUPLEX_EVAL_DETERMINISTIC_IDS=1 DUPLEX_LLM_RECORD=1
+                export DUPLEX_LLM_RECORD_PATH="$out/replies-$i.jsonl"
+              fi
               command+=("${words[@]}")
             elif [ "$KIND" = soak ]; then
               command=(uv run duplex-eval soak --out "$out/run-$i" "${words[@]}")
