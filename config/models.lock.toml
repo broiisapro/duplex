@@ -7,9 +7,10 @@
 #   ci    Silero VAD + Smart Turn (~11 MB) — what Linux CI can run for real
 #   local ci + Parakeet + Kokoro + Qwen3-4B (~5.1 GB) — the Phase 1 default
 #   full  local + Whisper turbo + Qwen3-1.7B — the comparison row
+#   s2s   Moshi (~5.2 GB) — the speech-to-speech model we compare with
 #
 # Built and re-checked with `duplex models lock-entry <repo> <revision> [--files ...]`;
-# `duplex models pull --profile ci|local|full` downloads and verifies it into
+# `duplex models pull --profile ci|local|full|s2s` downloads and verifies it into
 # ~/.cache/duplex/models (override with DUPLEX_MODELS_DIR).
 
 version = 1
@@ -18,6 +19,7 @@ version = 1
 ci = ["silero-vad", "smart-turn"]
 local = ["silero-vad", "smart-turn", "parakeet", "kokoro", "qwen3-4b"]
 full = ["silero-vad", "smart-turn", "parakeet", "kokoro", "qwen3-4b", "whisper-turbo", "qwen3-1.7b"]
+s2s = ["moshi"]
 
 [[models]]
 name = "silero-vad"
@@ -116,3 +118,14 @@ files = [
   { path = "vocab.json", size = 2776833, sha256 = "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910" },
 ]
 
+[[models]]
+name = "moshi"
+source = "huggingface"
+repo = "kyutai/moshiko-mlx-q4"
+license = "CC-BY-4.0"
+revision = "18e4df760a34d5977a34517d7d1580e07acbb2f1"
+files = [
+  { path = "model.q4.safetensors", size = 4805545317, sha256 = "7959d590e23c1ebc78cfa3501344a6ff331561aa0cadc4429b733b890bbc919c" },
+  { path = "tokenizer-e351c8d8-checkpoint125.safetensors", size = 384644900, sha256 = "09b782f0629851a271227fb9d36db65c041790365f11bbe5d3d59369cf863f50" },
+  { path = "tokenizer_spm_32k_3.model", size = 552778, sha256 = "78d4336533ddc26f9acf7250d7fb83492152196c6ea4212c841df76933f18d2d" },
+]
