@@ -119,7 +119,8 @@ jobs:
             code=0
             "${command[@]}" > "$out/run-$i.log" 2>&1 || code=$?
             if [ "$code" -eq 0 ]; then
-              echo "run $i of $REPEAT: passed"
+              score=$(grep -E '^SUITE |[0-9]+ passed' "$out/run-$i.log" | tail -n 1 || true)
+              echo "run $i of $REPEAT: passed · $score"
             else
               failed=$((failed + 1))
               echo "run $i of $REPEAT: FAILED (exit $code)"
