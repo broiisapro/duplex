@@ -9,11 +9,15 @@ stops after a genuine interruption.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from duplex.agent.config import SessionConfig
+from duplex.agent.factory import load_engines
 from duplex.core.clock import FakeClock
+from duplex.core.config import Settings
 from duplex.core.types import Done, TextDelta
 from duplex.schemas.scenario import Scenario
 from duplex.testing.fakes import FakeASR, ScriptedProvider
@@ -181,3 +185,33 @@ def test_fake_engines_use_the_scenario_turns_as_transcripts() -> None:
     assert engines.asr.transcript_for(0) == "I'd like to book an appointment."
     assert engines.asr.transcript_for(1) == "Tuesday afternoon would be great."
     assert engines.asr.transcript_for(2) == "Yes, that works."
+
+
+async def test_the_shared_engines_bring_their_session_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that tunes the agent's settings file must also run with them."""
+    overlay = tmp_path / "overlay.toml"
+    overlay.write_text("[session]\nbargein_decide_ms = 555\n", encoding="utf-8")
+    monkeypatch.setenv("DUPLEX_AGENT_CONFIG", str(overlay))
+    monkeypatch.setenv("CLINIC_TODAY", "2026-11-02")
+    engines = await load_engines(Settings.from_env(), "fake")
+    used: list[SessionConfig] = []
+
+    class Stop(Exception):
+        pass
+
+    async def drive(session: Any, *_args: Any) -> None:
+        used.append(session._config)
+        raise Stop
+
+    caller = LoopbackCaller(FakeClock(), engine_profile="real", real_engines=engines)
+    monkeypatch.setattr(caller, "_drive", drive)
+    try:
+        with pytest.raises(Stop):
+            await caller.run_call(booking_scenario(), FakeCallerSynth(), session_id="tuned")
+    finally:
+        await engines.aclose()
+    assert used[0].bargein_decide_ms == 555
+    assert used[0].session_id == "tuned"
+    assert used[0].today_iso == "2026-11-02"
