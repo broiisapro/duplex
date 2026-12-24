@@ -68,6 +68,7 @@ from duplex_eval.loopback_caller import (
     LoopbackCaller,
     LoopbackEngines,
     ReplayLLM,
+    SlowClock,
     fake_engines_for,
     load_live_engines,
 )
@@ -184,6 +185,8 @@ class RunOptions:
     start_clinic: bool = True
     llm_fixtures_dir: Path | None = None
     require_gpu_free: bool = False
+    #: How many times slower than real time a loopback call runs (:class:`SlowClock`).
+    slowdown: float = 1.0
     #: Scenario ids to run; empty runs the whole suite.
     only: tuple[str, ...] = ()
 
@@ -535,6 +538,10 @@ def validate_options(options: RunOptions) -> None:
         )
     if options.caller_hears not in ("audio", "text"):
         raise RunError(f"--caller-hears must be audio or text (got {options.caller_hears!r})")
+    if options.slowdown < 1:
+        raise RunError(f"--slowdown must be at least 1 (got {options.slowdown:g})")
+    if options.slowdown > 1 and options.transport != "loopback":
+        raise RunError("--slowdown needs --transport loopback; a server has its own clock")
     if options.repeat < 1:
         raise RunError(f"--repeat must be at least 1 (got {options.repeat})")
     if not options.sessions or any(level < 1 for level in options.sessions):
@@ -734,7 +741,8 @@ async def ensure_clinic(
 
 def _engine_names(options: RunOptions) -> dict[str, str]:
     asr = "fake" if options.engines == "fake" else os.environ.get("DUPLEX_ASR", "parakeet")
-    return {
+    slow = {"clock": f"{options.slowdown:g}x slower"} if options.slowdown > 1 else {}
+    return slow | {
         "asr": asr,
         "llm": options.llm,
         "tts": "fake" if options.engines == "fake" else "kokoro",
@@ -1069,7 +1077,7 @@ async def run_suite(
     )
     if not plan.scenarios:
         raise RunError(f"suite {plan.name!r} has no scenarios")
-    clock = clock or MonotonicClock()
+    clock = clock or (SlowClock(options.slowdown) if options.slowdown > 1 else MonotonicClock())
     built_synth = synth is None
     synth = synth or build_synth(options)
     agent_url = (options.agent_url or DEFAULT_AGENT_URL).rstrip("/")
@@ -1078,6 +1086,11 @@ async def run_suite(
     loopback_settings = settings.model_copy(update={"llm_provider": options.llm})
 
     warnings: list[str] = []
+    if options.slowdown > 1:
+        warnings.append(
+            f"the calls ran {options.slowdown:g} times slower than real time; "
+            "no time in this result says how fast the agent is"
+        )
     llm_fixtures_dir = options.llm_fixtures_dir
     if options.llm == "recorded" and llm_fixtures_dir is None:
         candidate = REPO_ROOT / "evals" / "fixtures" / "llm" / plan.name
@@ -1367,12 +1380,13 @@ async def _one_call(
         engine_profile=options.engines,
         settings=settings,
     )
+    # The limit for a whole call is the only one that isn't on the call's clock.
     call = await loop_caller.run_call(
         scenario,
         synth,
         turn_source=turn_source,
         hearer=hearer,
-        timeout_s=options.timeout_s,
+        timeout_s=options.timeout_s * options.slowdown,
         session_id=session_id,
     )
     record = call.record
@@ -1619,6 +1633,7 @@ def _write_run_files(
         "engines": options.engines,
         "llm": options.llm,
         "transport": options.transport,
+        "slowdown": options.slowdown,
         "sessions": list(options.sessions),
         "repeat": options.repeat,
         "only": list(options.only),
