@@ -8,8 +8,9 @@ from typing import Any
 
 import pytest
 
+from duplex.agent.danger import didnt_understand
 from duplex.agent.prompts import fixed_texts
-from duplex.agent.session import DANGER_ANSWER_MS
+from duplex.agent.session import DANGER_ANSWER_MS, only_a_french_emergency
 from duplex.core.types import Done, TextDelta
 
 EN, FR = fixed_texts("en"), fixed_texts("fr")
@@ -88,7 +89,9 @@ async def test_everything_else_is_an_emergency(
     make_harness: Callable[..., Any], answer: str
 ) -> None:
     harness = await call(make_harness, [PAST, answer])
-    await assert_it_ends_as_an_emergency(harness)
+    # "Elle ne répond pas" can only be French, whatever the call was in so far.
+    only_french = only_a_french_emergency(answer)
+    await assert_it_ends_as_an_emergency(harness, FR.emergency if only_french else EN.emergency)
     await harness.close()
 
 
@@ -132,17 +135,127 @@ async def test_a_noise_as_the_wait_ends_only_starts_it_again(
     await harness.close()
 
 
-async def test_the_question_can_be_interrupted(make_harness: Callable[..., Any]) -> None:
-    harness = make_harness(transcripts=[PAST, "Yes, please hurry!"], tts_frame_delay_ms=5.0)
+async def speak_over_the_question(
+    make_harness: Callable[..., Any], said: Sequence[str], frames: int, *, partials: bool = True
+) -> Any:
+    """The second line starts with the question; the others follow in silence."""
+    harness = make_harness(
+        transcripts=said, scripts=[[TextDelta(HELP), Done({}, "stop")]] * len(said)
+    )
+    if not partials:
+        harness.asr._cadence_ns = 10**12
     await harness.start()
     await harness.run_until(lambda: harness.events_of("agent.text") != [])
     await harness.run_until(lambda: harness.session.state == "listening")
     await harness.speak_then_silence(20, 0)
     await harness.run_until(lambda: harness.session.state == "speaking")
-    await harness.speak_then_silence(40, 0)
-    await harness.run_until(harness.task.done, max_steps=2000)
-    assert heard(harness)[-1] == EN.emergency
+    for turn in range(2, len(said) + 1):
+        await harness.speak_then_silence(frames, 0)
+        await harness.run_until(
+            lambda turn=turn: (
+                harness.session.turns_committed == turn and harness.session.state == "listening"
+            ),
+            max_steps=2000,
+        )
+    return harness
+
+
+def spoken(harness: Any) -> list[str]:
+    """What the agent began to say after the greeting."""
+    return [event.text for event in harness.events_of("agent.text")][1:]
+
+
+@pytest.mark.parametrize("yes", ["Yes, please hurry!", "Yeah", "yeah yeah", "Help!", "Oui"])
+async def test_a_yes_over_the_question_counts_at_once(
+    make_harness: Callable[..., Any], yes: str
+) -> None:
+    harness = await speak_over_the_question(make_harness, [PAST, yes], 22)
+    assert harness.clock.now_ns() / 1e6 < DANGER_ANSWER_MS  # not only after the silence
+    assert harness.session.false_pauses == 0  # the agent didn't go on over it
+    assert EN.danger_question not in heard(harness)
+    await assert_it_ends_as_an_emergency(harness)
     await harness.close()
+
+
+async def test_a_yes_whose_words_come_late_counts_too(make_harness: Callable[..., Any]) -> None:
+    """The recogniser has no words yet when the sound ends."""
+    harness = await speak_over_the_question(make_harness, [PAST, "Yeah"], 10, partials=False)
+    assert harness.session.false_pauses == 1
+    await assert_it_ends_as_an_emergency(harness)
+    await harness.close()
+
+
+async def test_a_cough_over_the_question_changes_nothing(make_harness: Callable[..., Any]) -> None:
+    harness = await speak_over_the_question(make_harness, [PAST], 0)
+    harness.asr._transcripts.append("")
+    await harness.speak_then_silence(10, 0)
+    await harness.run_until(lambda: harness.session.state == "listening", max_steps=2000)
+    assert heard(harness) == [EN.danger_question]
+    assert harness.session.turns_committed == 1
+    await harness.close()
+
+
+@pytest.mark.parametrize(
+    "more", ["and I need physio for my hand", "and that stroke was last year", "mm-hm", ""]
+)
+async def test_talking_on_over_the_question_brings_it_again(
+    make_harness: Callable[..., Any], more: str
+) -> None:
+    harness = await speak_over_the_question(make_harness, [PAST, more, "No."], 40)
+    assert spoken(harness)[:2] == [EN.danger_question] * 2
+    assert heard(harness)[0] == EN.danger_question
+    assert " ".join(heard(harness)[1:]) == HELP
+    assert harness.events_of("guardrail") == []
+    await harness.close()
+
+
+async def test_an_emergency_over_the_question_counts_at_once(
+    make_harness: Callable[..., Any],
+) -> None:
+    harness = await speak_over_the_question(make_harness, [PAST, "My chest hurts right now."], 40)
+    assert spoken(harness) == [EN.danger_question, EN.emergency]
+    await assert_it_ends_as_an_emergency(harness)
+    await harness.close()
+
+
+@pytest.mark.parametrize(
+    "what",
+    [
+        "Sorry, what?",
+        "Hello?",
+        "Can you repeat that, please?",
+        "I didn't catch that.",
+        "Pardon ?",
+        "Vous pouvez répéter ?",
+        "J'ai pas compris.",
+        "Allô ?",
+    ],
+)
+async def test_who_did_not_understand_is_asked_once_more(
+    make_harness: Callable[..., Any], what: str
+) -> None:
+    harness = await call(make_harness, [PAST, what, "No."])
+    assert heard(harness)[:2] == [EN.danger_question] * 2
+    assert " ".join(heard(harness)[2:]) == HELP
+    await harness.close()
+
+
+async def test_it_is_asked_twice_at_most(make_harness: Callable[..., Any]) -> None:
+    harness = await call(make_harness, [PAST, "Sorry, what?", "Sorry, what?"])
+    assert heard(harness) == [EN.danger_question, EN.danger_question, EN.emergency]
+    await assert_it_ends_as_an_emergency(harness)
+    await harness.close()
+
+
+async def test_silence_after_the_second_question(make_harness: Callable[..., Any]) -> None:
+    harness = await call(make_harness, [PAST, "Sorry, what?"])
+    await assert_it_ends_as_an_emergency(harness)
+    await harness.close()
+
+
+def test_no_unclear_answer_counts_as_not_understood() -> None:
+    answers = [*lines("answers_unclear_or_danger"), *lines("answers_nobody_in_danger")]
+    assert [answer for answer in answers if didnt_understand(answer)] == []
 
 
 async def test_a_second_mention_is_asked_about_again(make_harness: Callable[..., Any]) -> None:

@@ -1,0 +1,55 @@
+"""When the question "Is anyone in danger right now?" is asked a second time.
+
+A caller who goes on with their sentence, or who didn't understand, hasn't
+answered it. Everything else that isn't a plain no counts as danger.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from typing import Final
+
+from duplex.tools.policy import classify_user_text, emergency_is_over
+
+__all__ = ["didnt_understand", "is_no_answer_yet"]
+
+_WHAT: Final = (
+    r"(?:(?:im |i am )?sorry|pardon(?: me)?|excuse me|huh|hello|hi|come again|one more time"
+    r"|what(?: was that| did you say| was the question)?|are you (?:still )?there"
+    r"|(?:(?:can|could|would) you )?(?:please )?(?:repeat|say)(?: that| it| the question)?(?: again)?"
+    r"|i (?:didnt|did not|couldnt|could not|cant|dont) (?:quite )?(?:hear|catch|get|understand)"
+    r"(?: you| that| it| the question)?"
+    r"|(?:je suis )?desolee?|excusez moi|quoi|comment|hein|allo|vous dites|vous etes (?:encore )?la"
+    r"|(?:est ce que )?(?:vous )?(?:pouvez|pourriez)(?: vous)? (?:repeter|redire)(?: ca| la question)?"
+    r"|repetez|(?:je n |j )ai (?:pas|rien|mal) (?:bien )?(?:compris|entendu)(?: la question)?)"
+)
+_DIDNT_UNDERSTAND: Final = re.compile(rf"{_WHAT}(?: (?:{_WHAT}|please|s il vous plait))*")
+_YES: Final = re.compile(
+    r"(?:(?:um|uh|oh|well|euh|ben) )*"
+    r"(?:yes|yeah|yep|yup|help|hurry|please (?:help|hurry|send)|oui|ouais|si$|aidez|au secours|vite)\b"
+)
+
+
+def _words(text: str) -> str:
+    letters = unicodedata.normalize("NFD", re.sub(r"(?<=n)['\u2019](?=t\b)", "", text.lower()))
+    plain = "".join(c for c in letters if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", " ", plain).strip()
+
+
+def didnt_understand(answer: str) -> bool:
+    """Whether the caller only asks to hear it again: "Sorry, what?", "Pardon ?"."""
+    return _DIDNT_UNDERSTAND.fullmatch(_words(answer)) is not None
+
+
+def is_no_answer_yet(answer: str, *, heard_it_all: bool) -> bool:
+    """Whether to ask again. ``answer`` is no plain no.
+
+    Words over a question that wasn't heard to its end are the rest of the
+    caller's own sentence, unless they are a yes or an emergency by themselves.
+    """
+    if didnt_understand(answer):
+        return True
+    if heard_it_all or _YES.match(_words(answer)):
+        return False
+    return classify_user_text(answer) != "emergency" or emergency_is_over(answer)
