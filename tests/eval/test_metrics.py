@@ -22,6 +22,7 @@ from duplex_eval.metrics import (
     compute_metrics,
     first_silent_window_ns,
     measure_call,
+    normalize_fr,
     percentiles,
     window_level_dbfs,
 )
@@ -845,3 +846,32 @@ def test_the_fallback_line_in_place_of_an_answer_is_no_success(chunks: list[str]
     metrics = measure_call(record, _scenario())
     assert metrics.task_success is False
     assert metrics.failure_reasons == ["the agent gave no answer in turn 2"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("L'assurance, c\u2019est réglé !", "l assurance c est réglé"),
+        ("Est-ce que le rendez-vous est là ?", "est ce que le rendez vous est là"),
+        ("\u00c0 BIENT\u00d4T \u00ab Zoe\u0301 \u00bb\u2026", "à bientôt zoé"),
+        ("Ma s\u0153ur", "ma soeur"),
+        ("9 h", "9 heures"),
+        ("9h", "9 heures"),
+        ("9 heures", "9 heures"),
+        ("1 heure", "1 heures"),
+        ("à 9h30", "à 9 heures 30"),
+        ("9 hôtels, 70 km/h", "9 hôtels 70 km h"),
+        ("neuf heures", "neuf heures"),
+        ("5 $", "5 dollars"),
+        ("5$", "5 dollars"),
+        ("$5", "5 dollars"),
+        ("$1,000 et 12 \u20ac", "1000 dollars et 12 euros"),
+        ("20 %", "20 pour cent"),
+        ("10\u00a0000 ans, 30,000 cerfs", "10000 ans 30000 cerfs"),
+        ("6,5 ou 802.11n en 2009", "6 5 ou 802 11n en 2009"),
+        ("", ""),
+    ],
+)
+def test_normalize_fr(text: str, expected: str) -> None:
+    assert normalize_fr(text) == expected
+    assert normalize_fr(expected) == expected
