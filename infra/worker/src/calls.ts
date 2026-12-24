@@ -70,15 +70,18 @@ export class Calls extends DurableObject<Env> {
     `);
   }
 
-  /** Take a place for a new call, or say which limit is in the way. */
-  async reserve(address: string): Promise<{ id: string; now: number } | { refused: Refusal }> {
+  /**
+   * Take a place for a new call, or say which limit is in the way. Without an
+   * address the call doesn't count towards anybody's day.
+   */
+  async reserve(address: string | null): Promise<{ id: string; now: number } | { refused: Refusal }> {
     const now = Date.now();
     const day = new Date(now).toISOString().slice(0, 10);
     const month = day.slice(0, 7);
-    const hash = await this.hash(address, day);
+    const hash = address === null ? "" : await this.hash(address, day);
 
     // No `await` from here until the place is taken.
-    if (this.count("address = ? AND day = ?", hash, day) >= CALLS_PER_ADDRESS_PER_DAY) {
+    if (hash && this.count("address = ? AND day = ?", hash, day) >= CALLS_PER_ADDRESS_PER_DAY) {
       return { refused: "ip_daily" };
     }
     if (this.minutes(month) + MINUTES_PER_CALL > MINUTES_PER_MONTH) return { refused: "monthly" };
