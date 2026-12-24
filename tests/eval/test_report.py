@@ -629,9 +629,10 @@ def test_the_librispeech_row_is_the_only_change_to_the_table(tmp_path: Path) -> 
     added = [line for line in with_row if line not in without]
     assert [line.split(" | ")[0] for line in added] == ["| LibriSpeech WER (200 clips, seed 1234)"]
     assert [line for line in with_row if line not in added] == without
-    assert with_row.index(added[0]) == without.index(
-        next(line for line in without if line.startswith("| Caller WER"))
-    ) + 1
+    assert (
+        with_row.index(added[0])
+        == without.index(next(line for line in without if line.startswith("| Caller WER"))) + 1
+    )
 
 
 @pytest.mark.parametrize(
