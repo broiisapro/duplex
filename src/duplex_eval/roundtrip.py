@@ -4,7 +4,7 @@ This is the check ORCHESTRATOR's "what verified means" asks for: it catches
 sample-rate and format bugs on the agent's outbound path -- chipmunk audio
 (played at the wrong rate), slow audio, clipped or dropped audio.
 
-Two measurements:
+Three measurements:
 
 * **intelligibility** -- the received agent audio is transcribed with an ASR
   and compared with the text the agent says it played (``agent.text``), via
@@ -13,7 +13,14 @@ Two measurements:
   played. For the fake engine the TTS cadence is exactly 60 ms per word; for
   loopback real-engine runs the transport's ``played_samples`` is the exact
   server-side reference; over LiveKit each turn is compared with its
-  ``played_ms`` from the session stats. The tolerance is 2%.
+  ``heard_ms`` from the session stats: the time from its first to its last
+  audible frame, by the same -45 dBFS rule as here. A voice adds silence around
+  its words that ``played_ms`` counts and a caller can't hear. The tolerance is
+  2%.
+
+* **gaps** -- silence in place of voice inside a turn doesn't change its length,
+  so the amount of loud audio is compared as well (``loud_ms``, LiveKit only).
+  More than 5% missing fails the turn.
 
 The command prints exactly one summary line::
 
@@ -28,7 +35,8 @@ import asyncio
 import json
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
@@ -50,6 +58,7 @@ __all__ = [
     "DEFAULT_WER_MAX",
     "DURATION_TOLERANCE",
     "FAKE_TTS_MS_PER_WORD",
+    "LOUD_LOSS_MAX",
     "RoundtripReport",
     "TurnAudio",
     "TurnCheck",
@@ -60,12 +69,16 @@ __all__ = [
     "report_line",
     "run_roundtrip",
     "word_error_rate",
+    "wrong_words",
 ]
 
 #: WER gate (PRD roundtrip check).
 DEFAULT_WER_MAX: Final = 0.10
 #: Duration gate (PRD roundtrip check).
 DURATION_TOLERANCE: Final = 0.02
+#: Largest share of a turn's loud audio that may be missing. Good calls with the
+#: real models lost up to 3.6 %.
+LOUD_LOSS_MAX: Final = 0.05
 #: FakeTTS cadence: 60 ms of audio per word.
 FAKE_TTS_MS_PER_WORD: Final = 60.0
 #: Silence threshold for segmenting the agent's audio into turns.
@@ -96,6 +109,9 @@ class TurnAudio:
     span_ms: float | None = None
     #: Part of the text was never played, because the caller spoke over it.
     interrupted: bool = False
+    #: Audible audio received, and the server's count of what it sent.
+    loud_ms: float | None = None
+    sent_loud_ms: float | None = None
 
     @property
     def duration_ms(self) -> float:
@@ -117,6 +133,10 @@ class TurnCheck:
     duration_error: float | None = None
     ok: bool = True
     reason: str | None = None
+    #: Audible audio without the pauses. A gap inside a turn shows only here,
+    #: since silence in place of voice doesn't change the turn's length.
+    received_loud_ms: float | None = None
+    sent_loud_ms: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,17 +160,32 @@ class RoundtripReport:
         return f"ROUNDTRIP: WER {self.wer * 100:.1f}% duration_err {duration} {state}"
 
     def table(self) -> list[str]:
-        """What was played and heard, in ms, for every turn with a reference."""
-        rows = [f"{'turn':>4} {'played':>8} {'heard':>8} {'diff':>7} {'error':>7}"]
+        """What was sent and heard, in ms, for every turn with a reference."""
+        rows = [
+            f"{'turn':>4} {'sent':>8} {'heard':>8} {'diff':>7} {'error':>7} "
+            f"{'loud sent':>10} {'heard':>6} {'error':>7}"
+        ]
         for turn in self.turns:
             if turn.expected_ms is None or turn.duration_error is None:
                 continue
             name = "-" if turn.turn_id is None else str(turn.turn_id)
+            sent, got = turn.sent_loud_ms, turn.received_loud_ms
+            loud = ""
+            if sent and got is not None:
+                loud = f"{sent:>10.0f} {got:>6.0f} {(got - sent) / sent:>+7.1%}"
             rows.append(
                 f"{name:>4} {turn.expected_ms:>8.0f} {turn.received_ms:>8.0f} "
-                f"{turn.received_ms - turn.expected_ms:>+7.0f} {turn.duration_error:>+7.1%}"
+                f"{turn.received_ms - turn.expected_ms:>+7.0f} {turn.duration_error:>+7.1%} {loud}"
             )
         return rows if len(rows) > 1 else []
+
+    def word_lines(self) -> list[str]:
+        """The wrong words of every turn that has any."""
+        return [
+            f"turn {turn.turn_id}: {'; '.join(words)}"
+            for turn in self.turns
+            if (words := wrong_words(turn.reference, turn.hypothesis))
+        ]
 
 
 def word_error_rate(reference: str, hypothesis: str) -> float:
@@ -165,6 +200,22 @@ def word_error_rate(reference: str, hypothesis: str) -> float:
         return float(jiwer.wer(ref, hyp))
     except ValueError:  # pragma: no cover - jiwer edge case
         return 1.0
+
+
+def wrong_words(reference: str, hypothesis: str) -> list[str]:
+    """The differences behind :func:`word_error_rate`, as readable phrases."""
+    said = normalize_en(reference).split()
+    got = normalize_en(hypothesis).split()
+    found: list[str] = []
+    for tag, a, b, c, d in SequenceMatcher(None, said, got, autojunk=False).get_opcodes():
+        before, after = " ".join(said[a:b]), " ".join(got[c:d])
+        if tag == "replace":
+            found.append(f"'{before}' heard as '{after}'")
+        elif tag == "delete":
+            found.append(f"'{before}' not heard")
+        elif tag == "insert":
+            found.append(f"'{after}' heard, never said")
+    return found
 
 
 def duration_error(expected_ms: float, received_samples: int, sample_rate: int) -> float:
@@ -280,6 +331,12 @@ def agent_turns_from_record(
                 start_ns=group_runs[0][2],
                 span_ms=(group_runs[-1][3] - group_runs[0][2]) / 1_000_000.0,
                 interrupted=any(payload.get("played") is False for payload in chunks),
+                loud_ms=sum(
+                    frame.n_samples * 1000.0 / frame.sample_rate
+                    for frame in frames
+                    if frame.rms_dbfs > silence_dbfs
+                    and any(s_ns <= frame.t_ns < e_ns for _s, _e, s_ns, e_ns in group_runs)
+                ),
             )
         )
     return turns
@@ -323,7 +380,8 @@ async def evaluate(
 
     The report passes only when the length was measured, every measured turn is
     within ``tolerance`` and so is the total: a long turn can't make up for a
-    short one. Interrupted turns are left out, because their text and length
+    short one. No turn may miss more than :data:`LOUD_LOSS_MAX` of its loud
+    audio either. Interrupted turns are left out, because their text and length
     don't say what the caller should have heard.
     """
     if hypotheses is not None and len(hypotheses) != len(turns):
@@ -339,6 +397,7 @@ async def evaluate(
     references: list[str] = []
     measured: list[str] = []
     lengths_ok = True
+    gaps_ok = True
     received_total = 0.0
     expected_total = 0.0
     all_notes = list(notes or [])
@@ -368,6 +427,11 @@ async def evaluate(
             reasons.append(f"WER {wer * 100:.1f}%")
         if error is not None and not length_ok:
             reasons.append(f"duration off by {error * 100:+.1f}%")
+        if turn.sent_loud_ms and turn.loud_ms is not None:
+            lost = (turn.sent_loud_ms - turn.loud_ms) / turn.sent_loud_ms
+            if lost > LOUD_LOSS_MAX:
+                gaps_ok = False
+                reasons.append(f"{lost * 100:.1f}% of the loud audio is missing")
         checks.append(
             TurnCheck(
                 turn_id=turn.turn_id,
@@ -379,6 +443,8 @@ async def evaluate(
                 duration_error=error,
                 ok=not reasons,
                 reason="; ".join(reasons) or None,
+                received_loud_ms=turn.loud_ms,
+                sent_loud_ms=turn.sent_loud_ms,
             )
         )
         references.append(turn.text)
@@ -398,6 +464,7 @@ async def evaluate(
     passed = (
         overall_wer <= wer_max
         and lengths_ok
+        and gaps_ok
         and aggregate_error is not None
         and abs(aggregate_error) <= tolerance
     )
@@ -596,7 +663,10 @@ async def run_roundtrip(
 
             pcm, rate = sf.read(str(path), dtype="int16", always_2d=False)
             played = stats.played_ms_by_turn if stats is not None else {}
-            if played:
+            if stats is not None and stats.heard_ms_by_turn:
+                played = stats.heard_ms_by_turn
+                references.add("audio audible per turn (GET /api/sessions/{id}/stats)")
+            elif played:
                 references.add("audio played per turn (GET /api/sessions/{id}/stats)")
             elif engines == "real":
                 # The server writes the trace during teardown, just after the
@@ -617,15 +687,19 @@ async def run_roundtrip(
                 (utterance.first_sample_ns for utterance in record.utterances),
                 default=None,
             )
+            sent_loud = stats.loud_ms_by_turn if stats is not None else {}
             for turn in call_turns:
-                turns.append(turn)
                 opening = caller_speech_ns is not None and turn.start_ns < caller_speech_ns
+                known = turn.turn_id is not None and not opening
+                loud_ms = sent_loud.get(turn.turn_id or 0) if known else None
+                turns.append(replace(turn, sent_loud_ms=loud_ms))
                 if opening:
                     # The disclosure starts as soon as the server session
                     # exists; the caller may miss its first milliseconds while
-                    # joining. Its WER is still checked, its duration is not.
+                    # joining. Its WER is still checked, its duration and its
+                    # loud audio are not.
                     notes.append(
-                        "opening turn skipped for duration: it can start before the "
+                        "opening turn skipped for duration and gaps: it can start before the "
                         "caller's subscription completes"
                     )
                     expected.append(None)
