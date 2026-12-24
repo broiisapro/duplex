@@ -1,10 +1,11 @@
 """The pre-registered CLI surface: every Phase 1 (sub)command exists.
 
 Registration (every expected (sub)command is listed in ``--help``) is tested
-for both CLIs. ``duplex`` has no stubs left; ``duplex-eval`` still has stubs
-for later epics, which must print ``<command>: not implemented yet (Epic NN)``
-to stderr and exit 2. The CLI must also import without heavy dependencies, so
-``--help`` stays fast.
+for both CLIs. ``duplex`` has no stubs left. Some ``duplex-eval`` commands may
+still be stubs: each of those prints ``<command>: not implemented yet (Epic
+NN)`` to stderr and exits 2 until it is finished, and finishing one needs no
+change here. The CLI must also import without heavy dependencies, so ``--help``
+stays fast.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import typer
 from typer.testing import CliRunner
 
 from duplex.cli import app as duplex_app
+from duplex.cli.stub import stub
 from duplex_eval.cli import app as duplex_eval_app
 
 runner = CliRunner()
@@ -58,20 +60,43 @@ DUPLEX_EVAL_COMMANDS: list[tuple[str, ...]] = [
     ("scenarios", "validate"),
     ("roundtrip",),
     ("compare",),
+    ("soak",),
+    ("ratelimit-probe",),
+    ("official",),
 ]
 
-# (sub)command argv, the stub message command name, and the implementing epic.
-# `models pull` / `models verify` are implemented (Epic 01, model registry), so
-# they are no longer stubs; their behaviour is covered by tests/models.
-DUPLEX_STUBS: list[tuple[tuple[str, ...], str, str]] = [
-    (("recordings", "purge"), "recordings purge", "04"),
+# `duplex-eval` commands that started as stubs: the argv that reaches the stub
+# and the epic it names. A finished command stays listed.
+DUPLEX_EVAL_PLANNED: list[tuple[tuple[str, ...], str]] = [
+    (("compare", "evals/results/a", "evals/results/b"), "08"),
+    (("soak",), "05"),
+    (("ratelimit-probe",), "07"),
+    (("official",), "05"),
 ]
 
-DUPLEX_EVAL_STUBS: list[tuple[tuple[str, ...], str, str]] = [
-    (("compare", "evals/results/a", "evals/results/b"), "compare", "08"),
-]
 
-STUB_HELP = "not implemented yet"
+def is_unfinished(app: typer.Typer, name: str) -> bool:
+    """Whether the command ``name`` still calls ``stub()``.
+
+    Read from the function rather than found out by running it: a finished
+    command run without arguments could start a long evaluation.
+    """
+    (command,) = [info for info in app.registered_commands if info.name == name]
+    assert command.callback is not None
+    return "stub" in command.callback.__code__.co_names
+
+
+def check_planned_command(app: typer.Typer, argv: tuple[str, ...], epic: str) -> None:
+    """A planned command either prints the unfinished message or works."""
+    name = argv[0]
+    if is_unfinished(app, name):
+        result = runner.invoke(app, list(argv))
+        assert result.exit_code == 2, result.output
+        assert f"{name}: not implemented yet (Epic {epic})" in plain(result.stderr)
+    else:
+        result = runner.invoke(app, [name, "--help"])
+        assert result.exit_code == 0, result.output
+        assert "Usage" in plain(result.output)
 
 
 @pytest.mark.parametrize("argv", DUPLEX_COMMANDS, ids=lambda argv: " ".join(argv))
@@ -93,15 +118,33 @@ def test_duplex_eval_commands_registered(argv: tuple[str, ...]) -> None:
 
 
 @pytest.mark.parametrize(
-    ("argv", "name", "epic"),
-    DUPLEX_EVAL_STUBS,
-    ids=[entry[1] for entry in DUPLEX_EVAL_STUBS],
+    ("argv", "epic"),
+    DUPLEX_EVAL_PLANNED,
+    ids=[argv[0] for argv, _ in DUPLEX_EVAL_PLANNED],
 )
-def test_duplex_eval_stubs_exit_2(argv: tuple[str, ...], name: str, epic: str) -> None:
-    """Stubs exit 2 and name their epic on stderr."""
-    result = runner.invoke(duplex_eval_app, list(argv))
-    assert result.exit_code == 2, result.output
-    assert f"{name}: {STUB_HELP} (Epic {epic})" in plain(result.stderr)
+def test_duplex_eval_planned_commands(argv: tuple[str, ...], epic: str) -> None:
+    check_planned_command(duplex_eval_app, argv, epic)
+
+
+def test_a_finished_command_passes_without_touching_the_list() -> None:
+    """Finishing a command means removing its ``stub()`` call, nothing here."""
+    app = typer.Typer()
+    ran: list[str] = []
+
+    def finished() -> None:
+        ran.append("finished")
+
+    def unfinished() -> None:
+        stub("unfinished", "09")
+
+    app.command("finished")(finished)
+    app.command("unfinished")(unfinished)
+
+    assert not is_unfinished(app, "finished")
+    assert is_unfinished(app, "unfinished")
+    check_planned_command(app, ("finished",), "09")
+    check_planned_command(app, ("unfinished",), "09")
+    assert ran == [], "checking a finished command must not run it"
 
 
 def test_duplex_options_match_the_prd() -> None:
