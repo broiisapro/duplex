@@ -76,8 +76,15 @@ max_chunks = 4
 [asr]
 # partial_cadence_ms: streaming partial cadence (> 0).
 # max_turn_seconds: audio buffered per caller turn (> 0).
+# preroll_ms: caller audio from just before a turn opens that the recogniser
+#   hears first (0..1000). Voice detection reports a start only after
+#   [vad] min_speech_ms of speech, so below that the first sound is lost.
+# tail_pad_ms: silence added after a turn before the final decode (0..1000,
+#   Parakeet only).
 partial_cadence_ms = 300
 max_turn_seconds = 15.0
+preroll_ms = 300
+tail_pad_ms = 300
 
 [llm]
 # Registry name of the local model (config/models.lock.toml).
