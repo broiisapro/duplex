@@ -33,8 +33,9 @@ _MONTH_NAMES: Final = {
     "nov": "November",
     "dec": "December",
 }
+#: "may" and "march" are also verbs, so these two need their capital letter.
 _MONTH_PATTERN: Final = (
-    r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Jan(?:uary)?|Feb(?:ruary)?|(?-i:Mar(?:ch)?|MAR(?:CH)?|May|MAY)|Apr(?:il)?|Jun(?:e)?|Jul(?:y)?|"
     r"Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?"
 )
 _SUFFIX_PATTERN: Final = r"(a\.m\.|p\.m\.|am|pm)"
