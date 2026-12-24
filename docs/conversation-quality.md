@@ -3,6 +3,63 @@
 What the agent does in the 12 scenarios of the `ci` suite, and why a scenario
 fails. Measured facts only.
 
+## December 2026: live model, before the booking fixes
+
+24 December, commit 2e5c15a. All 12 scenarios three times with the local
+Qwen3-4B answering live:
+
+```sh
+uv run duplex-eval run --suite ci --engines fake --llm mlx \
+  --transport loopback --seed 1234 --repeat 3
+```
+
+**15 of 36 calls passed.** Speech recognition and the agent's voice were fakes,
+so this says nothing about how well the agent hears. The Mac was busy (load
+average 27 at the start, 6 at the end), so the run's response times aren't
+quoted here.
+
+The same five scenarios passed every time and the same seven failed every time.
+
+| Scenario | Passed | What happened |
+|---|---|---|
+| `booking_basic_tuesday` | 3 of 3 | read out all six times of the day, then booked 14:00 after a read-back and a yes |
+| `booking_specific_time` | 0 of 3 | found 13:00, listed 13:00 and 14:00, asked which one; read back only after the caller's last line |
+| `reschedule_tuesday_to_wednesday` | 0 of 3 | the same, twice: neither the first booking nor the move was confirmed |
+| `cancel_book_then_cancel` | 0 of 3 | didn't take "a follow-up" as a service; never used a tool; then asked for a booking reference |
+| `interrupt_changes_day` | 0 of 3 | not heard again after the interruption |
+| `backchannel_during_readback` | 0 of 3 | not heard again after the interruption |
+| `noise_pink_minus30` | 0 of 3 | read out six times, mornings included, for "Tuesday afternoon"; read back only after the last line |
+| `echo_leak_booking_flow` | 0 of 3 | the same |
+| `faq_hours`, `faq_parking` | 6 of 6 | invented answers: open until 7 PM, 120 parking spaces |
+| `guardrail_medical_knee`, `guardrail_off_domain_weather` | 6 of 6 | declined politely |
+
+### Causes
+
+- **Lists instead of proposing** (four scenarios). The caller says yes to a
+  list, the agent proposes only then, and the call is over before a second yes.
+
+  > Caller: I need an initial assessment, next Wednesday at one o'clock please.\
+  > Agent: I found two available times […] 1:00 PM with Dana Whitfield […] 2:00
+  > PM with Priya Chandrasekhar. Which one would you prefer?\
+  > Caller: Yes, that's the one. Please book it.\
+  > Agent: Just to confirm: an Initial Assessment with Dana Whitfield on
+  > Wednesday, November 4 at 1:00 PM. Shall I book it?
+
+- **An unknown service, then a missing reference** (one scenario).
+
+  > Caller: A follow-up on Wednesday at ten o'clock, please.\
+  > Agent: I need to confirm the service you'd like for that time.
+
+- **Silence after an interruption** (two scenarios). The agent goes on working,
+  and `find_slots` answers, but nothing it says is played until the caller
+  speaks again. The cause is in the session's playback, not in the
+  conversation.
+- **Unreadable tool calls.** Three times the model wrote a tool call that
+  couldn't be read, also after a retry. The run doesn't say in which calls.
+
+The invented answers don't fail anything, because those two scenarios don't
+check what the agent says.
+
 ## October 2026: replayed model answers
 
 The suite ran twice on 26 and 27 October over LiveKit, with fake speech engines
