@@ -9,16 +9,19 @@ stops after a genuine interruption.
 from __future__ import annotations
 
 import asyncio
+from itertools import pairwise
 from typing import Any
 
+import numpy as np
 import pytest
 
 from duplex.core.clock import FakeClock
-from duplex.core.types import Done, TextDelta
+from duplex.core.types import AudioFrame, Done, TextDelta
 from duplex.schemas.scenario import Scenario
-from duplex.testing.fakes import FakeASR, ScriptedProvider
-from duplex_eval.loopback_caller import LoopbackCaller, fake_engines_for
-from duplex_eval.synth import FakeCallerSynth
+from duplex.testing.fakes import ScriptedProvider
+from duplex_eval.driver import PlayedLine, UtteranceKind
+from duplex_eval.loopback_caller import LineASR, LoopbackCaller, fake_engines_for
+from duplex_eval.synth import CallerClip, FakeCallerSynth
 
 THRESHOLD = -45.0
 
@@ -175,9 +178,139 @@ async def test_agent_text_events_reach_the_record() -> None:
     assert record.event_payloads("session.ready")
 
 
-def test_fake_engines_use_the_scenario_turns_as_transcripts() -> None:
-    engines = fake_engines_for(booking_scenario())
-    assert isinstance(engines.asr, FakeASR)
-    assert engines.asr.transcript_for(0) == "I'd like to book an appointment."
-    assert engines.asr.transcript_for(1) == "Tuesday afternoon would be great."
-    assert engines.asr.transcript_for(2) == "Yes, that works."
+async def test_fake_engines_hear_every_line_of_the_scenario() -> None:
+    caller, clock = make_caller(booking_scenario(), booking_scripts())
+    task = asyncio.create_task(caller.run(booking_scenario(), FakeCallerSynth()))
+    record = await pump(clock, task)
+    assert [event["text"] for event in record.event_payloads("transcript.final")] == [
+        "I'd like to book an appointment.",
+        "Tuesday afternoon would be great.",
+        "Yes, that works.",
+    ]
+
+
+# --- the scripted transcript follows the line being played ------------------
+
+SPLIT_LINE = "I need to move it to Wednesday at one. Can you change it?"
+
+
+def _clip(text: str, *parts_ms: tuple[int, bool]) -> CallerClip:
+    """A clip of tone (True) and silence (False) parts, without padding."""
+    pieces = []
+    for ms, voiced in parts_ms:
+        samples = np.arange(ms * 16)
+        tone = 6000 * np.sin(2 * np.pi * 440 * samples / 16_000)
+        pieces.append((tone if voiced else np.zeros(ms * 16)).astype(np.int16))
+    pcm = np.concatenate(pieces)
+    return CallerClip(
+        text=text, voice="am_adam", pcm=pcm, speech_start_sample=0, speech_end_sample=len(pcm)
+    )
+
+
+def _line(clip: CallerClip, start_ms: int, kind: UtteranceKind = "turn") -> PlayedLine:
+    return PlayedLine(text=clip.text, kind=kind, start_ns=start_ms * 1_000_000, clip=clip)
+
+
+async def _hear(stream: Any, start_ms: int, end_ms: int) -> None:
+    for t_ms in range(start_ms, end_ms, 20):
+        await stream.push(
+            AudioFrame(
+                pcm=np.zeros(320, dtype=np.int16),
+                sample_rate=16_000,
+                t_mono_ns=t_ms * 1_000_000,
+                turn_id=None,
+            )
+        )
+
+
+async def test_a_line_cut_at_its_pause_gives_each_half_its_own_words() -> None:
+    asr = LineASR()
+    stream = asr.open("s")
+    asr.line_played(_line(_clip(SPLIT_LINE, (2200, True), (500, False), (800, True)), 0))
+    asr.line_played(_line(_clip("Yes, please.", (600, True)), 5000))
+    await _hear(stream, 140, 2500)
+    assert (await stream.finalize()).text == "I need to move it to Wednesday at one."
+    await _hear(stream, 2820, 3600)
+    assert (await stream.finalize()).text == "Can you change it?"
+    await _hear(stream, 5140, 5700)
+    final = await stream.finalize()
+    assert final.text == "Yes, please."
+    assert final.t_mono_ns == 5680 * 1_000_000
+    assert final.turn_id == 2
+
+
+async def test_sound_that_is_no_line_has_no_words() -> None:
+    asr = LineASR()
+    stream = asr.open("s")
+    asr.line_played(_line(_clip("Hello there.", (600, True)), 5000))
+    await _hear(stream, 0, 900)
+    assert (await stream.finalize()).text == ""
+    await _hear(stream, 5140, 5700)
+    assert (await stream.finalize()).text == "Hello there."
+
+
+async def test_partials_grow_with_the_line() -> None:
+    asr = LineASR()
+    stream = asr.open("s")
+    asr.line_played(_line(_clip(SPLIT_LINE, (2200, True), (500, False), (800, True)), 0))
+    await _hear(stream, 0, 3500)
+    await stream.aclose()
+    partials = [event.text async for event in stream.events() if event.kind == "partial"]
+    assert len(partials) == 3500 // 300
+    assert all(b.startswith(a) for a, b in pairwise(partials))
+    assert partials[0] != ""
+    assert SPLIT_LINE.startswith(partials[-1])
+    assert "Can you" in partials[-1]
+
+
+async def test_an_ignored_backchannel_is_not_part_of_the_next_turn() -> None:
+    asr = LineASR()
+    stream = asr.open("s")
+    asr.line_played(_line(_clip("mm-hm", (400, True)), 0, "backchannel"))
+    await _hear(stream, 100, 500)
+    asr.line_played(_line(_clip("Yes, please.", (600, True)), 3000))
+    await _hear(stream, 3140, 3700)
+    assert (await stream.finalize()).text == "Yes, please."
+
+
+async def test_a_backchannel_that_became_a_turn_says_what_was_said() -> None:
+    asr = LineASR()
+    stream = asr.open("s")
+    asr.line_played(_line(_clip("mm-hm", (400, True)), 0, "backchannel"))
+    await _hear(stream, 100, 500)
+    assert (await stream.finalize()).text == "mm-hm"
+    asr.line_played(_line(_clip("Yes, please.", (600, True)), 3000))
+    await _hear(stream, 3140, 3700)
+    assert (await stream.finalize()).text == "Yes, please."
+
+
+async def test_a_split_line_keeps_the_rest_of_the_call_in_step() -> None:
+    """End to end: the agent commits the line at its long pause."""
+
+    class PausingSynth(FakeCallerSynth):
+        async def synthesize(self, text: str, voice: str, **kwargs: Any) -> CallerClip:
+            if text == SPLIT_LINE:
+                return _clip(text, (2200, True), (1900, False), (800, True), (60, False))
+            return await super().synthesize(text, voice, **kwargs)
+
+    scen = Scenario.model_validate(
+        {
+            "id": "split_line",
+            "family": "booking",
+            "caller_voice": "am_adam",
+            "max_turns": 6,
+            "turns": [
+                {"say": SPLIT_LINE, "after_agent_silence_ms": 200},
+                {"say": "Yes, please.", "after_agent_silence_ms": 200},
+            ],
+        }
+    )
+    answer = [TextDelta(text="Sure."), Done(usage={}, finish_reason="stop")]
+    caller, clock = make_caller(scen, [answer] * 3)
+    record = await pump(clock, asyncio.create_task(caller.run(scen, PausingSynth())))
+    finals = [event["text"] for event in record.event_payloads("transcript.final")]
+    assert finals == [
+        "I need to move it to Wednesday at one.",
+        "Can you change it?",
+        "Yes, please.",
+    ]

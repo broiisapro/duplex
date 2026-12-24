@@ -49,6 +49,7 @@ from duplex.core.events import (
     ServerEvent,
     SessionEndEvent,
     SessionReadyEvent,
+    TranscriptFinalEvent,
 )
 from duplex.core.types import AudioFrame
 from duplex.schemas.scenario import Scenario, ScenarioTurn
@@ -70,6 +71,7 @@ __all__ = [
     "Hearer",
     "InjectedUtterance",
     "PlannedTurn",
+    "PlayedLine",
     "ReceivedFrame",
     "ScenarioDriver",
     "TurnContext",
@@ -177,6 +179,17 @@ class PlannedTurn:
 
 
 @dataclass(frozen=True, slots=True)
+class PlayedLine:
+    """A caller line at the moment it is scheduled, before its first frame."""
+
+    text: str
+    kind: UtteranceKind
+    #: Capture time of the clip's first sample, on the clock of the sent frames.
+    start_ns: int
+    clip: CallerClip
+
+
+@dataclass(frozen=True, slots=True)
 class TurnContext:
     """What a dynamic (persona) turn source knows before producing the next turn."""
 
@@ -270,7 +283,8 @@ class _RunState:
     run_start_frame: int | None = None
     last_voiced_end_ns: int | None = None
     last_voiced_frame: int | None = None
-    agent_runs: int = 0
+    #: Caller turns the agent committed, which is what ``max_turns`` limits.
+    committed_turns: int = 0
 
     def __post_init__(self) -> None:
         self.agent16 = np.zeros(self.agent16_capacity, dtype=np.int16)
@@ -341,6 +355,7 @@ class ScenarioDriver:
         echo: bool | None = None,
         echo_gain_db: float = ECHO_GAIN_DB,
         echo_delay_ms: float = ECHO_DELAY_MS,
+        on_line: Callable[[PlayedLine], None] | None = None,
     ) -> None:
         self._scenario = scenario
         self._synth = synth
@@ -348,6 +363,7 @@ class ScenarioDriver:
         self._timeout_s = timeout_s
         self._turn_source = turn_source
         self._hearer = hearer
+        self._on_line = on_line
         self._tail_ns = int(tail_silence_ms * 1_000_000)
         self._echo = scenario.family == "echo_leak" if echo is None else echo
         self._echo_gain = 10.0 ** (echo_gain_db / 20.0)
@@ -393,9 +409,6 @@ class ScenarioDriver:
                 if state.finished.is_set():
                     return
                 await self._inject(planned, index, state)
-                if state.agent_runs > self._scenario.max_turns:
-                    state.note_end("max_turns", self._clock.now_ns())
-                    return
             await self._wait_tail(state)
             if not state.finished.is_set():
                 state.note_end("turns_exhausted", self._clock.now_ns())
@@ -505,6 +518,15 @@ class ScenarioDriver:
         if clip is None:
             first = last = state.t0_ns + start_frame * FRAME_NS
         else:
+            if self._on_line is not None:
+                self._on_line(
+                    PlayedLine(
+                        text=planned.text,
+                        kind=planned.kind,
+                        start_ns=state.t0_ns + start_frame * FRAME_NS,
+                        clip=clip,
+                    )
+                )
             first = (
                 state.t0_ns
                 + ((start_frame * FRAME_SAMPLES + clip.speech_start_sample) * 1_000_000_000)
@@ -572,7 +594,6 @@ class ScenarioDriver:
                 state.run_start_ns = t_ns
                 state.last_run_start_ns = t_ns
                 state.run_start_frame = frame_index
-                state.agent_runs += 1
             state.last_voiced_end_ns = t_ns + FRAME_NS
             state.last_voiced_frame = frame_index
             return
@@ -622,6 +643,11 @@ class ScenarioDriver:
                 state.chunk_events.append((t_ns, event))
             elif isinstance(event, AgentStateEvent):
                 state.agent_busy = event.state in ("thinking", "speaking")
+            elif isinstance(event, TranscriptFinalEvent):
+                state.committed_turns += 1
+                if state.committed_turns > self._scenario.max_turns:
+                    state.note_end("max_turns", t_ns)
+                    return
             elif isinstance(event, SessionEndEvent):
                 state.note_end(event.reason, t_ns)
                 return
