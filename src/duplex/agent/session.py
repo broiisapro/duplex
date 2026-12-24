@@ -52,6 +52,7 @@ from duplex.agent.bargein import BargeIn, decide_at_speech_end, may_still_be_bac
 from duplex.agent.claims import (
     UNCONFIRMED_CLAIM_TEXT,
     claims_only_confirmed_changes,
+    claims_only_kinds,
     is_completion_claim,
 )
 from duplex.agent.config import SessionConfig, resolve_today_iso
@@ -274,8 +275,8 @@ class AgentSession:
         self._notice_due = False
         #: Turns whose first TTS frame has already been marked (one per turn).
         self._tts_marked: set[int] = set()
-        #: Whether a confirm_* tool succeeded in the current agent turn (K35).
-        self._confirmed_in_turn = False
+        #: What a confirm_* tool did in the current agent turn: "booking", "cancellation".
+        self._confirmed_in_turn: set[str] = set()
         #: Whether the current agent turn has said more than the filler.
         self._answered_in_turn = False
         #: Whether the model has called a tool in the current agent turn.
@@ -859,7 +860,7 @@ class AgentSession:
     ) -> None:
         """Open ``turn_id``: a fresh token, history turn and worker task."""
         self._end_call_requested = end_call_after
-        self._confirmed_in_turn = False
+        self._confirmed_in_turn.clear()
         self._answered_in_turn = False
         self._tool_called_in_turn = False
         self._turn_cancel = CancelToken()
@@ -998,11 +999,12 @@ class AgentSession:
         Runs before the chunk reaches the TTS and before history records it, so
         the caller hears the clarification and the history stores exactly what
         was spoken. A confirm_* tool that succeeded earlier in this same turn
-        unlocks the claim; a model that never called one cannot talk its way
-        past the guard. In a later turn only a claim that names a change the
+        unlocks claims about its own kind of change, a booking or a
+        cancellation; a model that never called one cannot talk its way past
+        the guard. In a later turn only a claim that names a change the
         clinic confirmed in this call is spoken as it is.
         """
-        if self._confirmed_in_turn or not is_completion_claim(text):
+        if not is_completion_claim(text) or claims_only_kinds(text, self._confirmed_in_turn):
             return text
         if claims_only_confirmed_changes(text, self._policy.confirmed):
             return text
@@ -1143,7 +1145,7 @@ class AgentSession:
         )
         self._policy.observe(event.name, args, result)
         if event.name in ("confirm_booking", "confirm_cancellation"):
-            self._confirmed_in_turn = True
+            self._confirmed_in_turn.add(event.name.removeprefix("confirm_"))
         self._emit(
             ToolResultEvent(
                 session_id=self.session_id,
