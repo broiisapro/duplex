@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
-__all__ = ["asked_topics", "faq_question", "spoken_answer"]
+__all__ = ["asked_topics", "asks_about_the_clinic", "faq_question", "spoken_answer"]
 
 _THE_CLINIC: Final = r"(?:you|you guys|the clinic|the place|the office)"
 _IS: Final = r"(?:is|are|'s|'re)"
@@ -96,6 +96,20 @@ _TOPICS: Final[dict[str, tuple[str, str]]] = {
 }
 _PATTERNS: Final = {topic: re.compile(asked) for topic, (_, asked) in _TOPICS.items()}
 
+#: "Do you have a pool?": no known topic, but still a question about the clinic.
+_GENERAL: Final = re.compile(
+    r"\bdo(?:es)? (?:you|the clinic|the place) (?:have|offer|allow|sell|provide|accept|treat|speak)\b"
+    r"|\b(?:is|are) there (?:a|an|any)\b|\bcan i bring\b"
+)
+#: Words that make it a question for the scheduler instead.
+_SCHEDULING: Final = re.compile(
+    r"day\b|days\b|\b(?:any(?:thing|one|body)|something|else|other|another|slots?|times?|openings?"
+    r"|spots?|space|room for|appointments?|booking|availab\w+|free|later|earlier|sooner|next|week"
+    r"|tomorrow|morning|noon|afternoon|evening|tonight|o'clock|half past|quarter|am|pm|at \w+"
+    r"|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+"
+    r"|massages?|acupuncture|assessments?|follow[- ]ups?|dana|priya|marcus|yusuf)\b"
+)
+
 #: Words that name a priced service, as in the clinic's price list.
 _PRICED: Final = ("follow-up", "acupuncture")
 #: "a massage" means every massage, "a sports massage" just that one.
@@ -108,9 +122,20 @@ _DEMO: Final = re.compile(r"\b(?:invented|fictional)\b")
 
 def asked_topics(text: str) -> tuple[str, ...]:
     """The facts about the clinic that ``text`` asks for, in the order they come up."""
-    said = re.sub(r"\s+", " ", text.replace("\N{RIGHT SINGLE QUOTATION MARK}", "'").lower())
+    said = _plain(text)
     found = [(match.start(), topic) for topic, p in _PATTERNS.items() if (match := p.search(said))]
     return tuple(topic for _, topic in sorted(found))
+
+
+def asks_about_the_clinic(text: str) -> bool:
+    """Whether the clinic should be asked, even if it may not know the answer."""
+    said = _plain(text)
+    general = _GENERAL.search(said) is not None and _SCHEDULING.search(said) is None
+    return general or bool(asked_topics(text))
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"\s+", " ", text.replace("\N{RIGHT SINGLE QUOTATION MARK}", "'").lower())
 
 
 def faq_question(topic: str) -> str:

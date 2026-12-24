@@ -389,7 +389,8 @@ class ClinicClient:
             if answers:
                 return {"query": query, "read_out": " ".join(answers), "next_step": _ANSWER_IT}
         faq = await self._request("GET", "/faq", params={"q": query})
-        matches = faq.get("matches") or []
+        # "Can I bring my dog?" isn't answered by what to bring; that topic was ruled out above.
+        matches = [m for m in faq.get("matches") or [] if m.get("id") != "what_to_bring"]
         if not matches or matches[0].get("score", 0.0) < _SURE_FAQ_SCORE:
             return {
                 "query": query,
@@ -400,7 +401,7 @@ class ClinicClient:
             }
         return {
             "query": faq.get("query", query),
-            "answer": faq.get("answer"),
+            "answer": matches[0].get("answer"),
             "matches": matches[:_MAX_FAQ_MATCHES_RETURNED],
         }
 

@@ -18,7 +18,7 @@ from duplex.core.cancel import CancelToken
 from duplex.core.protocols import LLMProvider
 from duplex.core.types import Done, LLMEvent, Message, ToolCallEvent, ToolSpec
 from duplex.llm.mlx_local import _next_call_number
-from duplex.tools.questions import asked_topics
+from duplex.tools.questions import asks_about_the_clinic
 
 __all__ = ["LookUpFirst"]
 
@@ -41,7 +41,7 @@ class LookUpFirst:
             asked is not None
             and asked.role == "user"
             and any(tool.name == _TOOL for tool in tools)
-            and asked_topics(asked.content)
+            and asks_about_the_clinic(asked.content)
         ):
             return _look_up(asked.content, _next_call_number(messages), cancel)
         return self.provider.stream(messages, tools, cancel)

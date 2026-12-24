@@ -259,6 +259,7 @@ async def test_clinic_faq_searches_when_the_question_is_an_unusual_one(
         "Do you offer discounts for students?",
         "Is there a waiting room?",
         "Is Dana there on Fridays?",
+        "Can I bring my dog?",
     ],
 )
 async def test_clinic_faq_says_so_when_the_clinic_has_no_answer(

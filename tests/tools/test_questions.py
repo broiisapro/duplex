@@ -5,7 +5,12 @@ from __future__ import annotations
 import pytest
 
 from clinic.faq import FAQ_ENTRIES, top_answer
-from duplex.tools.questions import asked_topics, faq_question, spoken_answer
+from duplex.tools.questions import (
+    asked_topics,
+    asks_about_the_clinic,
+    faq_question,
+    spoken_answer,
+)
 
 ANSWERS = {entry.id: entry.answer for entry in FAQ_ENTRIES}
 
@@ -47,6 +52,23 @@ ANSWERS = {entry.id: entry.answer for entry in FAQ_ENTRIES}
 )
 def test_a_question_about_the_clinic_is_recognised(said: str, topics: tuple[str, ...]) -> None:
     assert asked_topics(said) == topics
+    assert asks_about_the_clinic(said)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Do you have a swimming pool?",
+        "Okay, and do you offer discounts for students?",
+        "Can I bring my dog?",
+        "Is there a waiting room?",
+        "Does the clinic treat children?",
+        "Do you speak French?",
+    ],
+)
+def test_a_question_without_a_known_topic_is_looked_up_too(said: str) -> None:
+    assert asked_topics(said) == ()
+    assert asks_about_the_clinic(said)
 
 
 @pytest.mark.parametrize(
@@ -70,10 +92,20 @@ def test_a_question_about_the_clinic_is_recognised(said: str, topics: tuple[str,
         "Where were we?",
         "My first appointment was last week.",
         "What's the weather like?",
+        "Do you have anything later?",
+        "Do you have Wednesday at one?",
+        "Do you have a slot in the morning?",
+        "Do you have another time?",
+        "Is there an opening next week?",
+        "Is there anything earlier?",
+        "Do you offer acupuncture on Mondays?",
+        "Do you have my booking?",
+        "Do you have two o'clock?",
     ],
 )
 def test_other_sentences_are_left_to_the_model(said: str) -> None:
     assert asked_topics(said) == ()
+    assert not asks_about_the_clinic(said)
 
 
 def test_every_answer_the_clinic_has_can_be_found() -> None:
