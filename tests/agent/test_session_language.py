@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ from agent.test_conversation_booking import (
 from duplex.agent.config import SessionConfig
 from duplex.agent.ports import Multilingual
 from duplex.agent.prompts import fixed_texts
+from duplex.agent.session import only_a_french_emergency
 from duplex.core.cancel import CancelToken
 from duplex.core.events import ConsentUpdateEvent
 from duplex.core.types import (
@@ -34,7 +36,7 @@ from duplex.core.types import (
 )
 from duplex.testing.fakes import FakeASR, FakeASRStream, FakeToolBackend, FakeTTS
 from duplex.tools.clinic_client import ClinicClient
-from duplex.tools.policy import ToolPolicy
+from duplex.tools.policy import _EMERGENCY_PHRASES, ToolPolicy
 from duplex.tts import voice_for
 
 EN, FR = fixed_texts("en"), fixed_texts("fr")
@@ -227,6 +229,46 @@ async def test_a_french_emergency_is_answered_in_french(make_harness: Callable[.
     await harness.run_until(harness.task.done)
     assert harness.events_of("session.end")[-1].reason == "agent_end_call"
     await harness.close()
+
+
+@pytest.mark.parametrize(
+    "cry",
+    [
+        "Au secours !",
+        "Il respire plus !",
+        "J'étouffe !",
+        "Crise cardiaque !",
+        "Je veux me suicider.",
+    ],
+)
+async def test_a_french_cry_for_help_needs_no_language(
+    make_harness: Callable[..., Any], cry: str
+) -> None:
+    """The recogniser can't name the language of so few words."""
+    harness = await talk(make_harness, [(cry, None)])
+    assert harness.tts.said[-1] == (FRENCH_VOICE, FR.emergency)
+    await harness.close()
+
+
+async def test_words_that_are_the_same_in_both_languages_change_nothing(
+    make_harness: Callable[..., Any],
+) -> None:
+    for said, language, voice, text in (
+        ("Overdose!", None, ENGLISH_VOICE, EN.emergency),
+        ("J'étouffe !", "en", ENGLISH_VOICE, EN.emergency),  # the recogniser knows better
+    ):
+        harness = await talk(make_harness, [(said, language)])
+        assert harness.tts.said[-1] == (voice, text)
+        await harness.close()
+    harness = await talk(make_harness, [("Bonjour, c'est urgent.", "fr"), ("Ambulance !", None)])
+    assert harness.tts.said[-1] == (FRENCH_VOICE, FR.emergency)
+    await harness.close()
+
+
+def test_no_english_emergency_counts_as_only_french() -> None:
+    data = Path(__file__).parents[1] / "tools" / "data" / "emergencies.txt"
+    english = [*data.read_text(encoding="utf-8").splitlines(), *_EMERGENCY_PHRASES]
+    assert [text for text in english if only_a_french_emergency(text)] == []
 
 
 async def test_a_french_hum_does_not_stop_the_agent(make_harness: Callable[..., Any]) -> None:

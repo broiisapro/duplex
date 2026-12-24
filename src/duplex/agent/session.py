@@ -20,7 +20,7 @@ Invariants this module owns:
   TTS and recorded in history, and ``session.ready`` carries it (FR-1.27).
   The disclosure waits for the caller's first inbound frame or
   ``client.hello``: a data message to a room with no caller is lost, so the session never
-  speaks into an empty room and ends with ``caller_never_joined`` after five
+  speaks into an empty room and ends with ``caller_never_joined`` after 20
   seconds when nobody arrives;
 * **``turn.metrics`` for every turn**, complete or interrupted, with only the
   stages the tracer measured (the wire model omits unknown stages) and the
@@ -43,6 +43,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -122,6 +123,7 @@ from duplex.core.types import (
     ToolSpec,
     VADEvent,
 )
+from duplex.tools.guardrails_fr import classify_french
 from duplex.tools.past_emergencies import nobody_in_danger
 from duplex.tools.policy import TurnContext, classify_user_text, emergency_is_over
 from duplex.tools.registry import LOCAL_TOOLS, SLOW_TOOLS, TOOL_SPECS
@@ -145,13 +147,21 @@ INBOUND_FRAME_NS: Final = 20_000_000
 #: A short "sure" over at most this much of the agent's last question answers it.
 ANSWER_OVERLAP_MS: Final = 1_000
 #: How long a session waits for the caller's first frame or ``client.hello``.
-CALLER_JOIN_TIMEOUT_MS: Final = 5_000
+#: It starts before the caller has their token, and LiveKit's browser client
+#: allows itself 15 s to connect. On a network that loses 5 % of all packets,
+#: 5 s were too short for a caller who was already in the room.
+CALLER_JOIN_TIMEOUT_MS: Final = 20_000
 #: Longest wait for the recogniser's final before the caller is asked to say it
 #: again. With several calls at once, a model was waited for up to about 1.1 s.
 FINAL_TRANSCRIPT_TIMEOUT_MS: Final = 5_000
 #: What the agent can speak, and what it opens the call in.
 LANGUAGES: Final = frozenset({"en", "fr"})
 DEFAULT_LANGUAGE: Final = "en"
+#: Emergency words in English that the French rules match too.
+_SAME_IN_BOTH: Final = re.compile(
+    r"\b(?:911|ambulances?|convuls(?:ions?|ing|ed)|epipens?|overdoses?|suicide|suicidal)\b",
+    re.IGNORECASE,
+)
 #: How long nothing may move in an agent turn (no word from the model, no tool
 #: result, no sound) before the session gives it up and says so.
 STUCK_TURN_MS: Final = 10_000
@@ -228,6 +238,14 @@ class _NoAnswer:
 @dataclass(frozen=True, slots=True)
 class _BargeInDeadline:
     """Control event: the decision deadline of the current pause passed."""
+
+
+def only_a_french_emergency(text: str) -> bool:
+    """Whether ``text`` is an emergency that can only be French, like "J'étouffe !".
+
+    Such a cry is often too short for the recogniser to name its language.
+    """
+    return classify_french(_SAME_IN_BOTH.sub(" ", text)) == "emergency"
 
 
 class AgentSession:
@@ -1086,6 +1104,8 @@ class AgentSession:
         self.turns_committed += 1
         if final is not None and final.language is not None:
             self._speak(final.language)
+        elif only_a_french_emergency(text):
+            self._speak("fr")
         self._history.append_user_turn(text, turn_id=turn_id)
         self._emit(
             TranscriptFinalEvent(
