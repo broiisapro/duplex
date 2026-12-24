@@ -81,6 +81,10 @@ def _active() -> int | None:
     return int(health["sessions"]["active"])
 
 
+def _log_has(log: Path, line: str) -> bool:
+    return line in log.read_text()
+
+
 def _wait_for(check: object, limit_s: float) -> None:
     assert callable(check)
     end = time.monotonic() + limit_s
@@ -181,3 +185,27 @@ def test_the_agent_answers_a_phone_call(agent: Path) -> None:
     assert "livekit" in containers
     for output in (log, containers):
         assert CALLER.removeprefix("+") not in output, "the caller's number is in a log"
+
+
+async def test_the_evaluation_can_call_by_phone(agent: Path) -> None:
+    """One scenario over the line, with everything the scoring reads."""
+    from duplex.schemas.scenario import load_scenario_file
+    from duplex.server.tokens import LiveKitCredentials
+    from duplex_eval.metrics import measure_call
+    from duplex_eval.runner import DEFAULT_CACHE_DIR, DEFAULT_EXPORT_DIR
+    from duplex_eval.sip_caller import SipCaller
+    from duplex_eval.synth import CallerSynth
+
+    credentials = LiveKitCredentials(
+        api_key="devkey", api_secret="secret", url=f"ws://127.0.0.1:{PORTS.livekit_signal}"
+    )
+    scenario = load_scenario_file(str(INFRA.parent / "evals/scenarios/faq_hours.yaml"))
+    synth = CallerSynth(None, DEFAULT_CACHE_DIR, export_dir=DEFAULT_EXPORT_DIR)
+    record = await SipCaller(credentials, port=SIP_PORT).run(scenario, synth, timeout_s=60)
+
+    call = measure_call(record, scenario)
+    print("PHONE EVAL", record.ended_reason, record.errors, call)
+    assert not call.session_leak, record.errors
+    assert call.disclosure_seen is True
+    assert _log_has(agent, f"phone: call {record.session_id} started")
+    _wait_for(lambda: _active() == 0, 10)
