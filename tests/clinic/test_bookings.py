@@ -206,7 +206,7 @@ async def test_proposal_expires_after_five_minutes(
     assert response.json()["error"]["code"] == "proposal_expired"
 
 
-async def test_confirming_twice_changes_nothing(client: httpx.AsyncClient) -> None:
+async def test_double_confirm_idempotent(client: httpx.AsyncClient) -> None:
     """PRD section 12 named test: confirming twice yields exactly one booking."""
     proposal, slot_id = await _propose(client)
     first = await client.post("/bookings/confirm", json={"proposal_id": proposal["proposal_id"]})
