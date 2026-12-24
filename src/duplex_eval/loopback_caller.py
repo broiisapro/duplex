@@ -361,7 +361,10 @@ class LoopbackCaller:
             session_id=session_id,
             clock=self._clock,
             tracer=self._tracer,
-            config=self._session_config or default_session_config(session_id),
+            config=self._session_config
+            or replace(
+                engines_set.session_config, session_id=session_id, today_iso=resolve_today()
+            ),
         )
         try:
             outcome = await self._drive(
