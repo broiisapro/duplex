@@ -47,6 +47,7 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     rf"|{_THEY}\b.{{0,25}}\b(?:repond|reagit|bouge|se reveille|reveille|ouvre) {_NOT}(?! (?:bien|son|sa|ses|le|la|au|a)\b)"
     r"|(?:s est|vient de s) effondre\w*|(?:plus|pas) de pouls|reanimation|massage cardiaque|devenu\w* tout\w* mou",
     r"(?:vais|va) (?:m |s )?(?:evanouir|perdre connaissance)",
+    rf"{_THEY} (?:est|git) (?:\w+ )?(?:par terre|au sol)(?! (?:pour|en train|a (?:faire|jouer)|avec|sur (?:son|le) tapis)\b)",
     # Stroke.
     r"(?:visage|bouche|face)\b.{0,30}\b(?:croche|tomb\w+|affaiss\w+|paralys\w+|de travers|engourdi\w*|d un cote)",
     r"(?:parle|parler)\b.{0,15}\b(?:tout croche|plus|bizarre\w*|charabia)|trouve plus ses mots|dit n importe quoi",
@@ -57,6 +58,7 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     r".{0,40}\b(?:voi[st]|sen[st]|parle|bouge) plus",
     rf"(?:{_CANT}|{_NOT} (?:a|de)) (?:bien |plus )?parler(?! (?:a|au|avec|de|d|francais|anglais|plus|longtemps|fort|la bouche)\b)",
     r"(?:sen[st]|bouge\w*) plus\b.{0,25}\b(?:d un coup|tout a coup)",
+    r"sen[st] (?:plus|pas) (?:(?:mon|ma|son|sa|le|la|tout|cote|moitie|du|de) ){1,4}(?:visage|face|bouche)",
     # Pressure on the nerves at the end of the spine.
     r"(?:sen[st] (?:plus|pas)|engourdi\w*)\b.{0,30}\b(?:entre les jambes|cuisses|fesses|aine|selle)"
     r"|(?:cuisses|fesses|aine|entre les jambes)\b.{0,20}\bengourdi\w*|(?:peu[xt]|arrive\w*) (?:plus|pas) (?:a )?uriner"
@@ -91,6 +93,7 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     r"|(?:veux|envie de) (?:plus|disparaitre)(?: vivre)?$|(?:veux|envie) (?:plus|pas) (?:de )?vivre|plus envie de vivre"
     r"|enlever la vie|mettre fin a (?:ma|mes|sa|ses) (?:vie|jours)|(?:va|veut) se (?:tuer|suicider|faire du mal)",
     r"(?<!patron )(?<!boss )(?<!femme )(?<!mari )(?<!mere )(?:va|veut) me (?:tuer|frapper)|me frappe|(?:a|avec) (?:un|son) (?:couteau|fusil|arme|gun)\b|m a battue?\b|peur pour ma vie|poignard\w+|tire dessus"
+    r"|fait tirer dessus|s est pendue?\b(?! (?:a|au)\b)|^(?:au feu ?)+$|au feu (?:vite|aidez|ca brule|appelez|venez)"
     r"|quelqu un (?:est )?(?:entre|rentre) (?:chez|dans)",
     r"(?:accouche|accoucher) (?:la(?! semaine)|maintenant|tout de suite|dans)|bebe (?:arrive|sort)\b.{0,15}\b(?:la|maintenant|tout de"
     r" suite)|voi[st] la tete|perdu les eaux|(?:bebe|enfant|fille|fils|petit|petite|levres|visage|elle|il)\b.{0,25}\b(?:devien\w*|devenu\w*|est|sont|vire\w*) (?:tout\w* )?(?:au )?bleue?s?\b",

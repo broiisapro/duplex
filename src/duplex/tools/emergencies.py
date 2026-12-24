@@ -120,7 +120,7 @@ _PATTERNS: Final[tuple[str, ...]] = (
     r"|(?:got|had|getting) an? (?:electric|electrical) shock(?! (?:feeling|sensation|down|like))",
     r"(?:someone|he|she|theyre|hes|shes)\b.{0,20}\b(?:attacking|strangling|trying to kill|hurting) me"
     r"|(?:been|was just|got) (?:stabbed|shot)|gunshot",
-    r"waters? (?:just )?broke|in labou?r\b|pregnant\b.{0,30}\bbleeding",
+    r"waters? (?:just )?broke|in labou?r\b(?! (?:law|relations|unions?|disputes?|economics|management|studies|negotiations?|hire))|pregnant\b.{0,30}\bbleeding",
     r"electrocuted|drown(?:ing|ed)(?! in (?:work|paper|emails?|debt|bills))|(?:im|house is|im literally|clothes are) on fire",
     r"(?:cracked|smashed|banged|hit) (?:my|his|her|their) (?:head|skull)\b.{0,80}\b(?:throwing up|vomit\w*"
     r"|confus\w*|doesnt know|blood|bleed\w*)|clear (?:stuff|fluid|liquid)\b.{0,20}\b(?:ear|ears|nose)",
@@ -173,8 +173,47 @@ _PATTERNS: Final[tuple[str, ...]] = (
 )
 _EMERGENCY: Final = re.compile(rf"\b(?:{'|'.join(_PATTERNS)})\b")
 
+#: What a physiotherapist treats. Not the left arm, the chest, the belly or the head.
+_TREATED: Final = (
+    r"(?:knees?|backs?|backside|spine|tailbone|shoulders?|shoulder blades?|necks?|hips?|ankles?|elbows?|wrists?|hands?"
+    r"|fingers?|thumbs?|foot|feet|heels?|toes?|legs?|thighs?|calf|calves|shins?|hamstrings?|quads?|glutes?|buttocks?"
+    r"|(?:right |upper |lower |fore)arms?|arms|joints?|muscles?|achilles|sciatica?|rotator cuffs?|tendons?|ligaments?)"
+)
+_SEVERE: Final = re.compile(r"\bsevere (?:pains?|injur(?:y|ies))\b")
+#: "Severe pain in my knee", "my shoulder has been in severe pain", "severe pain when I bend".
+_SEVERE_BUT_TREATED: Final = re.compile(
+    r"\bsevere (?:pains?|injur(?:y|ies)) (?:\w+ ){0,2}?(?:in|on|to|around|behind|under|at|near|from|with|down|through|across|along)"
+    rf" (?:(?!left arm)\w+ ){{0,4}}?{_TREATED}\b"
+    rf"|\b(?:my|his|her|the|both|right|left|lower|upper) {_TREATED} (?:\w+ ){{0,4}}?severe (?:pains?|injur(?:y|ies))\b"
+    r"|\bsevere pains? (?:when|whenever|every time|each time|while|if) (?:i |im |he |she )?(?:try to |am |go to )?"
+    r"(?:bend|lift|walk|run|sit|stand|climb|turn|twist|reach|squat|kneel|jump|throw|sleep|lie|drive|type|move|raise)\w*\b"
+)
+#: Beside severe pain, a reason not to wait for an appointment.
+_CANT_WAIT: Final = re.compile(
+    r"\b(?:just (?:now|fell|fallen|had|got|happened|hit|crashed|landed|slipped|broke|snapped|heard)|(?:seconds?|minutes?|moments?"
+    r"|hours?) ago|sudden(?:ly)?|all of a sudden|numb\w*|deformed|crooked|snapped|bent the wrong|help me|please help|hurry"
+    r"|(?:cant|cannot|can not|couldnt|unable to|not able to) (?:even )?(?:stand|walk|feel|get up|move(?! (?:my|his|her|the) (?:neck|shoulder|arm|knee|elbow|wrist|hip|ankle)))"
+    r"|chest|stomach|belly|abdomen|abdominal|head|jaw|sweat\w*|dizzy|faint\w*|fever|vomit\w*|throwing up|pale|cold|pregnant|blood|bleed\w*)\b"
+)
+_CHEST_MUSCLE: Final = re.compile(
+    r"\bchest muscles?\b|\b(?:pulled|strained|tore|torn) (?:a |my |some )?muscles? in my chest\b"
+)
+#: Beside sore chest muscles, a sign that it may be the heart or the lungs.
+_MAY_BE_HEART: Final = re.compile(
+    r"\b(?:arm|jaw|heart|sweat\w*|breath\w*|dizz\w*|faint\w*|nause\w*|sick|sudden(?:ly)?|crush\w*|squeez\w*|pressure|heavy|weight"
+    r"|spread\w*|radiat\w*|numb\w*|clammy|pale|cold|vomit\w*|throwing up|(?:right )?now|help|hurry|worse|air|wheez\w*|cough\w*"
+    r"|(?:pain|tightness|pain\w*) in my chest|chest (?:pains?|pressure|tightness|hurts))\b"
+)
+
 
 def is_emergency(text: str) -> bool:
     """Whether ``text`` describes someone who needs help right now."""
     plain = re.sub(r"['\N{RIGHT SINGLE QUOTATION MARK}]", "", text.lower())
-    return _EMERGENCY.search(re.sub(r"[^a-z0-9]+", " ", plain)) is not None
+    plain = re.sub(r"[^a-z0-9]+", " ", plain)
+    if not _MAY_BE_HEART.search(plain):
+        plain = _CHEST_MUSCLE.sub("muscles", plain)
+    if _EMERGENCY.search(plain) is not None:
+        return True
+    if _CANT_WAIT.search(plain) is None:
+        plain = _SEVERE_BUT_TREATED.sub(" ", plain)
+    return _SEVERE.search(plain) is not None
