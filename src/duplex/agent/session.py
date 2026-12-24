@@ -149,7 +149,8 @@ ANSWER_OVERLAP_MS: Final = 1_000
 #: How long a session waits for the caller's first frame or ``client.hello``.
 CALLER_JOIN_TIMEOUT_MS: Final = 5_000
 #: Longest wait for the recogniser's final before the caller is asked to say it
-#: again. With several calls at once, a model was waited for up to about 1.1 s.
+#: again. With four calls at once on a very busy machine, 95 % of the waits for
+#: it were at most 2.0 s.
 FINAL_TRANSCRIPT_TIMEOUT_MS: Final = 5_000
 #: Agent audio the echo canceller may hold beyond the playback lookahead.
 ECHO_BACKLOG_SLACK_MS: Final = 200
