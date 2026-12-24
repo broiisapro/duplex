@@ -91,20 +91,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/duplex/models
-          key: models-llm-${{ hashFiles('config/models.lock.toml') }}
+          key: models-local-${{ hashFiles('config/models.lock.toml') }}
       - name: Language model and detection models (about 2.3 GB)
         if: runner.os == 'macOS'
         run: |
-          # The lock's own profiles have either no language model or every model.
-          lock="$RUNNER_TEMP/models.lock.toml"
-          python3 - "$lock" <<'PY'
-          import pathlib, sys
-          text = pathlib.Path("config/models.lock.toml").read_text()
-          names = '"silero-vad", "smart-turn", "qwen3-4b"'
-          assert text.count("[profiles]\n") == 1
-          pathlib.Path(sys.argv[1]).write_text(text.replace("[profiles]\n", f"[profiles]\nllm = [{names}]\n"))
-          PY
-          DUPLEX_MODELS_LOCK="$lock" uv run duplex models pull --profile llm
+          uv run duplex models pull --profile local
       - name: Cache the CI models
         if: runner.os == 'Linux'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -160,6 +151,7 @@ jobs:
             done
           fi
 
+          (while sleep 5; do echo "$(date +%T) $(sysctl -n vm.loadavg kern.memorystatus_vm_pressure_level vm.swapusage | tr '\n' ' ') $(vm_stat | grep -E 'free|File-backed|wired|occupied by comp' | tr -s ' ' | tr '\n' ' ')"; done) > "$out/memory.log" 2>&1 &
           failed=0
           for i in $(seq 1 "$REPEAT"); do
             if [ "$KIND" = eval ]; then
