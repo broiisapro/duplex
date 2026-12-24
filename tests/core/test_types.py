@@ -141,6 +141,13 @@ def test_asr_event_kinds() -> None:
     assert final.turn_id == 1
 
 
+def test_asr_event_language_is_optional() -> None:
+    plain = ASREvent(kind="final", text="hello", t_mono_ns=9, turn_id=1)
+    french = ASREvent(kind="final", text="bonjour", t_mono_ns=9, turn_id=1, language="fr")
+    assert plain.language is None
+    assert french.language == "fr"
+
+
 def test_llm_events() -> None:
     assert TextDelta(text="Hi").text == "Hi"
     call = ToolCallEvent(id="c1", name="clinic_faq", args_json='{"q": "hours"}')

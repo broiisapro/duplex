@@ -221,6 +221,7 @@ def compute_summary(
     return EvalSummary(
         run_id=meta.run_id,
         git_sha=meta.git_sha,
+        agent_config_sha256=meta.agent_config_sha256,
         engines=_engines(meta),
         suite=meta.suite,
         seed=meta.seed,
@@ -581,6 +582,8 @@ def render_markdown(
         "",
         f"- **Suite:** {summary.suite}",
         f"- **Git SHA:** `{summary.git_sha}`",
+        "- **Agent settings:** "
+        + (f"`{summary.agent_config_sha256}`" if summary.agent_config_sha256 else "not recorded"),
         f"- **Seed:** {summary.seed}",
         f"- **Sessions:** {', '.join(str(level) for level in summary.sessions)}",
         f"- **Engines:** "
