@@ -52,6 +52,10 @@ Third-party models used (downloaded at runtime, not vendored):
   https://huggingface.co/mlx-community/whisper-large-v3-turbo
   Licence: MIT
 
+- Moshi, 4-bit MLX weights (speech-to-speech model used for comparison)
+  https://huggingface.co/kyutai/moshiko-mlx-q4
+  Licence: CC-BY-4.0 (Kyutai). Run with moshi-mlx (MIT).
+
 - spaCy English pipeline en_core_web_sm (tokenization for Kokoro's G2P; ships as a
   pinned dependency wheel, not downloaded at runtime)
   https://github.com/explosion/spacy-models
