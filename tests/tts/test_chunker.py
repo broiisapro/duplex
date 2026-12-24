@@ -1,9 +1,11 @@
-"""SentenceChunker tests: the table, split-point invariance and the benchmark."""
+"""SentenceChunker tests: the table, split-point invariance and the cost of a push."""
 
 from __future__ import annotations
 
 import random
-import time
+import sys
+from collections.abc import Callable
+from types import CodeType
 
 import pytest
 
@@ -479,39 +481,60 @@ def test_random_text_split_invariance() -> None:
         assert _push_in_pieces(text, pieces) == expected, text
 
 
+def _work(fn: Callable[[], None], counts: Callable[[CodeType], bool]) -> int:
+    """Count the lines run and the calls made in the code that ``counts`` picks.
+
+    The count is the same on every run and every machine, which a timing isn't.
+    """
+    monitoring = sys.monitoring
+    events = monitoring.events
+    tool_id = next(i for i in range(6) if monitoring.get_tool(i) is None)
+    count = 0
+
+    def on_event(code: CodeType, *_: object) -> None:
+        nonlocal count
+        if counts(code):
+            count += 1
+
+    monitoring.use_tool_id(tool_id, "chunker-work")
+    try:
+        monitoring.register_callback(tool_id, events.LINE, on_event)
+        monitoring.register_callback(tool_id, events.CALL, on_event)
+        monitoring.set_events(tool_id, events.LINE | events.CALL)
+        fn()
+    finally:
+        monitoring.set_events(tool_id, events.NO_EVENTS)
+        monitoring.register_callback(tool_id, events.LINE, None)
+        monitoring.register_callback(tool_id, events.CALL, None)
+        monitoring.free_tool_id(tool_id)
+    return count
+
+
 def test_push_latency_typical_delta() -> None:
     """Pushing a 6-character delta costs a small multiple of scanning it.
 
-    Relative on purpose (decision K32): the old absolute 50 us bound flakes on
-    the loaded single-core runner. Both loops run the same number of
-    Python-level string operations over the same data in one process, so
-    machine load moves both numbers together; a per-character regex or a
-    quadratic scan would blow past the ratio.
+    Both sides are counted in lines and calls, not timed, so a busy machine
+    can't change the result. The ratio is 10 today; reading the buffer from
+    the start on every push makes it 23.
     """
     text = "Sure, I can help you with that. How about Tuesday at three thirty? "
     deltas = [text[i : i + 6] for i in range(0, len(text), 6)]
-    loops = 2_000
 
-    def chunker_ns() -> int:
+    def push_all() -> None:
         chunker = SentenceChunker()
-        started = time.perf_counter_ns()
-        for _ in range(loops):
-            for delta in deltas:
-                chunker.push(delta)
-            chunker.flush()
-        return time.perf_counter_ns() - started
+        for delta in deltas:
+            chunker.push(delta)
+        chunker.flush()
 
-    def baseline_ns() -> int:
-        started = time.perf_counter_ns()
-        for _ in range(loops):
-            for delta in deltas:
-                delta.find(".")
-                delta.find("?")
-                delta.rfind(" ")
-            "".join(deltas)
-        return time.perf_counter_ns() - started
+    def scan_all() -> None:
+        for delta in deltas:
+            delta.find(".")
+            delta.find("?")
+            delta.rfind(" ")
+        "".join(deltas)
 
-    chunker_best = min(chunker_ns() for _ in range(3))
-    baseline_best = min(baseline_ns() for _ in range(3))
-    ratio = chunker_best / baseline_best
+    chunker_file = SentenceChunker.push.__code__.co_filename
+    pushing = _work(push_all, lambda code: code.co_filename == chunker_file)
+    scanning = _work(scan_all, lambda code: code is scan_all.__code__)
+    ratio = pushing / scanning
     assert ratio < 15, f"a chunker push costs {ratio:.1f}x a plain scan of the same text"
