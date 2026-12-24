@@ -92,7 +92,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/duplex/models
-          key: models-llm-${{ hashFiles('config/models.lock.toml') }}
+          key: models-kokoro-${{ hashFiles('config/models.lock.toml') }}
       - name: Language model and detection models (about 2.3 GB)
         if: runner.os == 'macOS'
         run: |
@@ -101,7 +101,7 @@ jobs:
           python3 - "$lock" <<'PY'
           import pathlib, sys
           text = pathlib.Path("config/models.lock.toml").read_text()
-          names = '"silero-vad", "smart-turn", "qwen3-4b"'
+          names = '"kokoro"'
           assert text.count("[profiles]\n") == 1
           pathlib.Path(sys.argv[1]).write_text(text.replace("[profiles]\n", f"[profiles]\nllm = [{names}]\n"))
           PY
@@ -172,7 +172,7 @@ jobs:
             elif [ "$KIND" = netem ]; then
               command=(env "SUITE=$WHAT" "OUT=$out/run-$i" make eval-netem)
             else
-              command=(uv run pytest -q "${words[@]}")
+              command=(uv run duplex-eval synth-cache --suite full --export "$out/full")
             fi
             code=0
             "${command[@]}" > "$out/run-$i.log" 2>&1 || code=$?
