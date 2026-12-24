@@ -741,8 +741,7 @@ async def ensure_clinic(
 
 def _engine_names(options: RunOptions) -> dict[str, str]:
     asr = "fake" if options.engines == "fake" else os.environ.get("DUPLEX_ASR", "parakeet")
-    slow = {"clock": f"{options.slowdown:g}x slower"} if options.slowdown > 1 else {}
-    return slow | {
+    return {
         "asr": asr,
         "llm": options.llm,
         "tts": "fake" if options.engines == "fake" else "kokoro",
@@ -1157,7 +1156,8 @@ async def run_suite(
         if isinstance(health_payload, dict) and isinstance(health_payload.get("engines"), dict):
             engines.update({str(k): str(v) for k, v in health_payload["engines"].items()})
         meta = RunMeta(
-            run_id=f"{plan.name}-s{options.seed}-l{'-'.join(str(level) for level in stats)}",
+            run_id=f"{plan.name}-s{options.seed}-l{'-'.join(str(level) for level in stats)}"
+            + (f"-{options.slowdown:g}x-slower" if options.slowdown > 1 else ""),
             git_sha=_git_sha(),
             engines=engines,
             sessions=list(stats),

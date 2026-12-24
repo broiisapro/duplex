@@ -12,7 +12,11 @@
 #   gh workflow run on-demand.yml -f branch=<branch> -f runner=macos-15 \
 #     -f what="tests/llm -m mlx"
 #   gh workflow run on-demand.yml -f branch=<branch> -f runner=macos-15 -f kind=eval \
-#     -f what="--suite ci --only faq_hours --llm mlx"
+#     -f what="--suite ci --only booking_basic_tuesday --llm mlx"
+#
+# These Macs take four times too long for a live call. So an eval there runs on a
+# clock that is four times slower: what the agent says and does counts, no time
+# does. A call takes about two minutes; start several runs for a whole suite.
 #
 # Every run counts: one failure makes the job red, and nothing is tried again.
 # The output of every run is kept as an artifact for 14 days.
@@ -82,23 +86,6 @@ jobs:
           else
             sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
           fi
-      - name: What this Mac has
-        if: runner.os == 'macOS'
-        run: |
-          sw_vers
-          sysctl hw.model hw.memsize hw.ncpu
-          uv run python - <<'PY'
-          import time
-          import mlx.core as mx
-          print("Metal:", mx.metal.is_available(), mx.device_info())
-          a = mx.random.normal((2048, 2048))
-          mx.eval(a)
-          start = time.perf_counter()
-          for _ in range(20):
-              a = mx.tanh(a @ a / 2048)
-              mx.eval(a)
-          print(f"20 products of 2048 x 2048: {time.perf_counter() - start:.2f} s on {mx.default_device()}")
-          PY
       - name: Cache the language model
         if: runner.os == 'macOS'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -128,7 +115,7 @@ jobs:
         if: runner.os == 'Linux'
         run: uv run duplex models pull --profile ci
       - name: Start LiveKit and Jaeger
-        if: inputs.livekit
+        if: inputs.livekit && runner.os == 'Linux'
         run: make infra-up
       - name: Run it
         run: |
@@ -137,6 +124,10 @@ jobs:
           mkdir -p "$out"
           if ! [[ "$REPEAT" =~ ^[0-9]{1,3}$ ]] || [ "$REPEAT" -lt 1 ] || [ "$REPEAT" -gt 200 ]; then
             echo "repeat must be a number from 1 to 200, not '$REPEAT'" >&2
+            exit 2
+          fi
+          if [ "$RUNNER_OS" = macOS ] && [ "$LIVEKIT" = true ]; then
+            echo "there is no LiveKit on a Mac: it needs Docker" >&2
             exit 2
           fi
           if [ "$KIND" = soak ] && [ "$LIVEKIT" != true ]; then
@@ -172,7 +163,9 @@ jobs:
           failed=0
           for i in $(seq 1 "$REPEAT"); do
             if [ "$KIND" = eval ]; then
-              command=(uv run duplex-eval run --engines fake --transport "$transport" --out "$out/run-$i" "${words[@]}")
+              command=(uv run duplex-eval run --engines fake --transport "$transport" --out "$out/run-$i")
+              if [ "$RUNNER_OS" = macOS ]; then command+=(--slowdown 4); fi
+              command+=("${words[@]}")
             elif [ "$KIND" = soak ]; then
               command=(uv run duplex-eval soak --out "$out/run-$i" "${words[@]}")
             else
@@ -199,5 +192,5 @@ jobs:
           path: ${{ runner.temp }}/on-demand
           retention-days: 14
       - name: Stop LiveKit and Jaeger
-        if: always() && inputs.livekit
+        if: always() && inputs.livekit && runner.os == 'Linux'
         run: make infra-down
