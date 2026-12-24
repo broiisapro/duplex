@@ -3,9 +3,7 @@
 The endpointer consumes the inbound 16 kHz frame stream and the VAD events of
 a session (in order, from the same loop) and resolves exactly one
 :class:`EndOfTurn` per committed user turn through
-:meth:`Endpointer.next_end_of_turn`. The interface, field names and semantics
-are fixed by decision K28 (``.orchestration/waves/wave-03/interfaces.md`` §1)
-and consumed by the session core.
+:meth:`Endpointer.next_end_of_turn`, which the session reads.
 
 All timing comes from the injected :class:`~duplex.core.clock.Clock`, so tests
 drive the whole decision process with a :class:`~duplex.core.clock.FakeClock`:
@@ -97,7 +95,7 @@ class EndOfTurn:
     p_complete: float | None
     reason: EndReason
     #: When the last Smart Turn call of this turn started, or ``None`` when no
-    #: detector ran (``mode="silence"``). Added additively in wave 04 (§5).
+    #: detector ran (``mode="silence"``).
     detector_start_ns: int | None = None
     #: When that call returned (or failed), or ``None`` when no detector ran.
     detector_end_ns: int | None = None

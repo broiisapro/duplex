@@ -1,4 +1,4 @@
-"""K45: the session waits for the caller before it speaks (FR-1.27, FR-1.1).
+"""The session waits for the caller before it speaks (FR-1.27, FR-1.1).
 
 The server creates the session before the caller joins, and a LiveKit data
 message to a room with no caller is dropped. So the session must not send

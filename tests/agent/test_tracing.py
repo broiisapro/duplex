@@ -1,4 +1,4 @@
-"""The session's tracer instrumentation (interfaces.md §1).
+"""The session's tracer instrumentation.
 
 A recording fake tracer captures every call the session makes: one
 ``begin_turn`` per agent turn (disclosure included), the endpointing marks with
@@ -272,7 +272,7 @@ async def test_no_metrics_event_when_the_tracer_returns_none(
 async def test_a_partial_waterfall_is_emitted_for_every_turn(
     make_harness: Callable[..., Any],
 ) -> None:
-    """An interrupted or audio-less turn still reports (K44): no invented stages."""
+    """An interrupted or audio-less turn still reports: no invented stages."""
     tracer = RecordingTracer(stages={}, v2v_server_ms=None)
     harness = make_harness(
         transcripts=["hello there"],
@@ -348,7 +348,7 @@ async def test_an_interrupted_turn_marks_pause_and_cancel(
 async def test_the_real_tracer_turns_the_bargein_marks_into_server_pause_ms(
     make_harness: Callable[..., Any], tmp_path: Path
 ) -> None:
-    """End to end: session marks -> TurnTrace -> the ``turn.metrics`` event (K44)."""
+    """End to end: session marks -> TurnTrace -> the ``turn.metrics`` event."""
     long_response = " ".join(["word"] * 80)
     harness = make_harness(
         transcripts=["hello", "what about tuesday"],

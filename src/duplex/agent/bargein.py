@@ -13,7 +13,7 @@ pure parts:
 * :func:`decide_at_speech_end` — the resume/confirm verdict when the caller's
   speech segment ends, using the shared :class:`BackchannelClassifier`.
 
-The lexicon itself stays in :mod:`duplex.turn.backchannel` (K29); its private
+The lexicon itself stays in :mod:`duplex.turn.backchannel`; its private
 frozensets are imported so the prefix table cannot drift from it.
 """
 

@@ -1,9 +1,7 @@
-"""The session-side structural ports match the real wave-03 implementations.
+"""The session-side structural ports match the real implementations.
 
-``Endpointer`` (agent-a) is on main, so its conformance is a static mypy
-assignment plus a runtime drive. ``ToolPolicy`` (agent-d) lands in the same
-wave; until then the runtime test skips with that reason and the port is
-exercised by the session tests' double.
+For ``Endpointer`` that is a static mypy assignment plus a runtime drive, for
+``ToolPolicy`` a runtime test; the session tests also use a double of it.
 """
 
 from __future__ import annotations
