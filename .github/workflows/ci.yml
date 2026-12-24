@@ -38,7 +38,7 @@ jobs:
         with:
           version: "0.13.1"
       - name: Python workspace
-        run: uv sync --all-packages --frozen
+        run: uv sync --all-packages --frozen && uv pip install jsonschema==4.26.0
       - name: Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -74,7 +74,7 @@ jobs:
         with:
           version: "0.13.1"
       - name: Python workspace
-        run: uv sync --all-packages --frozen
+        run: uv sync --all-packages --frozen && uv pip install jsonschema==4.26.0
       - name: No Apple-only model packages on Linux
         run: |
           uv pip list --format freeze > "$RUNNER_TEMP/packages.txt"
@@ -114,7 +114,7 @@ jobs:
         with:
           version: "0.13.1"
       - name: Python workspace
-        run: uv sync --all-packages --frozen
+        run: uv sync --all-packages --frozen && uv pip install jsonschema==4.26.0
       - name: Cache the CI models
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -169,7 +169,7 @@ jobs:
         with:
           version: "0.13.1"
       - name: Python workspace
-        run: uv sync --all-packages --frozen
+        run: uv sync --all-packages --frozen && uv pip install jsonschema==4.26.0
       # The browser specs talk to a fake-engine agent, which uses the real
       # Silero VAD and Smart Turn models, and to the real clinic backend.
       - name: Cache the CI models
