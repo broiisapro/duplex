@@ -57,6 +57,8 @@ class SessionConfig:
     chunk_queue_max: int = 4
     #: Caller audio kept from before a turn opens and sent to the ASR first.
     preroll_ms: int = 300
+    #: Cancel the agent's echo here for callers whose device doesn't do it.
+    server_aec: bool = False
     #: TTS voice id for the agent.
     voice: str = DEFAULT_VOICE
     #: Session identity used in events and the ASR stream.

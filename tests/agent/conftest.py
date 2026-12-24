@@ -19,7 +19,7 @@ from duplex.agent.config import SessionConfig
 from duplex.agent.ports import ToolPolicyPort
 from duplex.agent.session import AgentSession
 from duplex.core.clock import Clock, FakeClock
-from duplex.core.protocols import LLMProvider, ToolBackend
+from duplex.core.protocols import LLMProvider, ToolBackend, TTSEngine
 from duplex.core.types import LLMEvent, ToolSpec
 from duplex.testing.fakes import (
     FakeASR,
@@ -96,6 +96,7 @@ class Harness:
         token_delay_ms: float = 0.0,
         tts_frame_delay_ms: float = 0.0,
         vad: FakeVAD | None = None,
+        tts: TTSEngine | None = None,
         endpointer_config: EndpointerConfig | None = None,
         provider_wrapper: Callable[[ScriptedProvider, Clock], LLMProvider] | None = None,
         tools: ToolBackend | None = None,
@@ -118,7 +119,9 @@ class Harness:
         self.llm: LLMProvider = (
             provider_wrapper(scripted, self.clock) if provider_wrapper is not None else scripted
         )
-        self.tts = FakeTTS(frame_delay_ms=tts_frame_delay_ms, clock=self.clock)
+        self.tts: TTSEngine = (
+            tts if tts is not None else FakeTTS(frame_delay_ms=tts_frame_delay_ms, clock=self.clock)
+        )
         if tools is not None:
             self.tools = tools
         elif tools_factory is not None:
