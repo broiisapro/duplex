@@ -62,6 +62,15 @@ The interfaces, data flow and states are in [docs/architecture.md](docs/architec
 
 The stages come from the server's clock and the total from the caller's. The difference is the network and the browser's audio buffer, and the two must agree within 15 %.
 
+### Over the internet
+
+**Not measured yet.** These are for calls through the hosted demo, which isn't deployed yet: the four scenarios of the smoke suite, with the limits in [evals/thresholds/phase2.toml](evals/thresholds/phase2.toml).
+
+| Metric | Value | Limit |
+|---|---|---|
+| Smoke scenarios passed | not measured | 4 of 4 |
+| Voice-to-voice p95 | not measured | ≤ 2500 ms |
+
 ## Run it yourself
 
 **You need an Apple Silicon Mac**: the models run on its GPU through MLX. It was tried on an M5 with 32 GB of memory and macOS 27. You also need Docker Desktop running, [uv](https://docs.astral.sh/uv/), [fnm](https://github.com/Schniz/fnm) with its shell setup for Node 22, and about 5 GB of disk for the models, plus the dependencies.

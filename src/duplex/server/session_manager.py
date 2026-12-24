@@ -269,6 +269,26 @@ class SessionManager:
         :class:`~duplex.server.scripts.EvalScriptsRequireFakeEngines` when
         ``scripts`` is given to a real-engine server.
         """
+        session_id = uuid.uuid4().hex[:12]
+        return await self._start(session_id, f"{ROOM_PREFIX}{session_id}", voice, scripts)
+
+    async def join(self, room: str) -> str:
+        """Answer a caller who is already in ``room`` (``<kind>-<session id>``).
+
+        Returns the session id. Raises like :meth:`create`.
+        """
+        session_id = room.partition("-")[2]
+        return (await self._start(session_id, room, None, None)).session_id
+
+    async def wait_ended(self, session_id: str) -> None:
+        """Return once the session has ended (at once for an unknown id)."""
+        record = self._sessions.get(session_id)
+        if record is not None:
+            await record.finished.wait()
+
+    async def _start(
+        self, session_id: str, room: str, voice: str | None, scripts: EvalScript | None
+    ) -> SessionInfo:
         async with self._lock:
             if self._closed:
                 msg = "the session manager is shut down"
@@ -279,8 +299,6 @@ class SessionManager:
             session_engines = self._engines
             if scripts is not None:
                 session_engines = self._scripted_engines(scripts)
-            session_id = uuid.uuid4().hex[:12]
-            room = f"{ROOM_PREFIX}{session_id}"
             agent_identity = f"agent-{session_id}"
             caller_identity = f"caller-{session_id}"
             assignment = RoomAssignment(

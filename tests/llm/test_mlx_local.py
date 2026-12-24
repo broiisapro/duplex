@@ -19,6 +19,7 @@ from duplex.core.types import (
     Done,
     LLMEvent,
     Message,
+    Priority,
     TextDelta,
     ToolCall,
     ToolCallEvent,
@@ -36,6 +37,7 @@ from duplex.llm.mlx_local import (
     _to_chat_tool,
     _TokenBridge,
 )
+from duplex.models.host import ModelHost
 from duplex.tools.registry import TOOL_SPECS
 
 FIND_SLOTS_TOOLS: list[ToolSpec] = [
@@ -461,3 +463,32 @@ async def test_done_carries_usage_and_tool_calls_get_sequential_ids() -> None:
     calls = [event for event in events if isinstance(event, ToolCallEvent)]
     assert len({call.id for call in calls}) == len(calls)  # ids are unique
     assert all(call.id.startswith("call_") for call in calls)
+
+
+# -- leaving the queue ---------------------------------------------------------
+
+
+async def test_a_cancelled_reply_does_not_wait_for_another_calls_reply() -> None:
+    """The caller interrupts while the model is still busy with someone else."""
+    busy, release = threading.Event(), threading.Event()
+
+    def other_call(_model: object) -> None:
+        busy.set()
+        release.wait(5)
+
+    async with ModelHost[Any]("test-queue", lambda: (None, None)) as host:
+        other = asyncio.create_task(host.submit(other_call, priority=Priority.LLM))
+        try:
+            await asyncio.to_thread(busy.wait, 5)
+            provider = MLXLocalProvider(host=host)
+            messages = [Message(role="user", content="hello")]
+            reply = asyncio.create_task(_collect(provider, messages, []))
+            await asyncio.sleep(0.05)  # its request is in the queue now
+            reply.cancel()
+            done, _ = await asyncio.wait({reply}, timeout=1)
+            assert done == {reply}
+            assert reply.cancelled()
+            assert not other.done()
+        finally:
+            release.set()
+            await other

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -147,6 +148,45 @@ async def test_loopback_fake_run_writes_a_complete_run_directory(
     assert all(row["sessions"]["n"] == 1 for row in summary["per_scenario"])
 
 
+async def test_a_stopped_run_keeps_the_levels_that_finished(
+    catalogue: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "stopped"
+    reached = asyncio.Event()
+    one_call = runner_module._one_call
+
+    async def hang_at_two(*args: Any, level: int, **kwargs: Any) -> Any:
+        if level == 2:
+            reached.set()
+            await asyncio.Event().wait()
+        return await one_call(*args, level=level, **kwargs)
+
+    monkeypatch.setattr(runner_module, "_one_call", hang_at_two)
+    options = _options(*catalogue, out, sessions=(1, 2))
+    run = asyncio.create_task(run_suite(options, synth=FakeCallerSynth(), engines_factory=_factory))
+    await asyncio.wait_for(reached.wait(), timeout=30)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+
+    kept = out / "partial"
+    assert len(list((kept / "calls").glob("*.json"))) == 2
+    assert (kept / "report.md").is_file()
+    # It says itself that it isn't the whole run.
+    assert json.loads((kept / "summary.json").read_text())["sessions"] == [1]
+    concurrency = json.loads((kept / "concurrency.json").read_text())
+    assert list(concurrency["levels"]) == ["1"]
+    assert "unfinished: 2 at once had not finished yet" in concurrency["warnings"]
+    # And no gate finds it where a finished run would be.
+    assert not (out / "summary.json").exists()
+
+    monkeypatch.setattr(runner_module, "_one_call", one_call)
+    result = await run_suite(options, synth=FakeCallerSynth(), engines_factory=_factory)
+    assert result.summary.sessions == [1, 2]
+    assert not any("unfinished" in warning for warning in result.warnings)
+    assert not kept.exists()
+
+
 async def test_concurrency_levels_are_reported_per_level(
     catalogue: tuple[Path, Path], tmp_path: Path
 ) -> None:
@@ -193,7 +233,7 @@ def _server_health(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]) -> 
     async def health(_client: httpx.AsyncClient, _agent_url: str) -> dict[str, Any]:
         return payload
 
-    monkeypatch.setattr(runner_module, "_health", health)
+    monkeypatch.setattr(runner_module, "server_health", health)
 
 
 async def test_a_call_keeps_its_own_level(
@@ -266,7 +306,7 @@ def _sessions(monkeypatch: pytest.MonkeyPatch, active: list[int]) -> None:
         count = active.pop(0) if len(active) > 1 else active[0]
         return {"ok": True, "config": {"sha256": "ab" * 32}, "sessions": {"active": count}}
 
-    monkeypatch.setattr(runner_module, "_health", health)
+    monkeypatch.setattr(runner_module, "server_health", health)
     monkeypatch.setattr(runner_module, "SESSION_END_POLL_S", 0.0)
 
 

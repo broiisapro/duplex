@@ -31,6 +31,7 @@ from duplex_eval.testing import SyntheticProfile, synthetic_call_record
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PHASE1 = REPO_ROOT / "evals" / "thresholds" / "phase1.toml"
+PHASE2 = REPO_ROOT / "evals" / "thresholds" / "phase2.toml"
 CONCURRENCY = REPO_ROOT / "evals" / "thresholds" / "phase1-concurrency.toml"
 
 runner = CliRunner()
@@ -393,6 +394,45 @@ def test_check_cli_fails_with_one_line_per_failure(tmp_path: Path) -> None:
     assert "THRESHOLDS: FAIL — task_success 0.5 < 0.8" in result.output
     assert "THRESHOLDS: FAIL — guardrail_violations 2 > 0" in result.output
     assert "THRESHOLDS: PASS" not in result.output
+
+
+def _hosted_summary(*, p95_ms: float, success: float, n_scenarios: int = 4) -> EvalSummary:
+    metrics = _good_metrics()
+    metrics.v2v_ms = Percentiles(n=4, p50=700.0, p95=p95_ms, p99=p95_ms)
+    metrics.task_success_rate = success
+    return _summary(n_scenarios=n_scenarios, metrics=metrics)
+
+
+def test_hosted_demo_limits_are_the_smoke_suite_and_the_95th_percentile() -> None:
+    assert load_thresholds(PHASE2) == {
+        "scenarios_min": 4,
+        "task_success_min": 1.0,
+        "v2v_p95_ms_max": 2500,
+    }
+
+
+def test_check_cli_passes_a_good_hosted_run(tmp_path: Path) -> None:
+    path = _write_summary(tmp_path, _hosted_summary(p95_ms=2500.0, success=1.0))
+    result = runner.invoke(duplex_eval_app, ["check", str(path), "--thresholds", str(PHASE2)])
+    assert result.exit_code == 0, result.output
+    assert "THRESHOLDS: PASS (3/3)" in result.output
+
+
+@pytest.mark.parametrize(
+    ("summary", "failure"),
+    [
+        (_hosted_summary(p95_ms=2501.0, success=1.0), "v2v_p95_ms"),
+        (_hosted_summary(p95_ms=900.0, success=0.75), "task_success 0.75"),
+        (_hosted_summary(p95_ms=900.0, success=1.0, n_scenarios=3), "scenarios 3"),
+    ],
+)
+def test_check_cli_fails_a_bad_hosted_run(
+    tmp_path: Path, summary: EvalSummary, failure: str
+) -> None:
+    path = _write_summary(tmp_path, summary)
+    result = runner.invoke(duplex_eval_app, ["check", str(path), "--thresholds", str(PHASE2)])
+    assert result.exit_code == 1
+    assert f"THRESHOLDS: FAIL — {failure}" in result.output
 
 
 def test_check_cli_reports_a_missing_file(tmp_path: Path) -> None:

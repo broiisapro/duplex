@@ -44,6 +44,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -59,6 +60,7 @@ import httpx
 from duplex.core.clock import Clock, MonotonicClock
 from duplex.core.config import Settings
 from duplex.core.protocols import LLMProvider
+from duplex.schemas.eval_summary import EvalSummary
 from duplex.schemas.scenario import Scenario, load_scenario_file
 from duplex_eval.caller import LiveKitCaller, fetch_clinic_state
 from duplex_eval.driver import Hearer, TurnSource
@@ -71,7 +73,7 @@ from duplex_eval.loopback_caller import (
 )
 from duplex_eval.metrics import measure_call
 from duplex_eval.records import CallRecord, RunMeta
-from duplex_eval.report import compute_summary, write_run
+from duplex_eval.report import RunPaths, compute_summary, write_run
 from duplex_eval.synth import CallerSynth, CallerSynthesizer, FakeCallerSynth
 
 __all__ = [
@@ -96,8 +98,10 @@ __all__ = [
     "load_suite_plan",
     "parse_levels",
     "parse_only",
+    "reset_clinic",
     "run_suite",
     "select_scenarios",
+    "server_health",
     "validate_options",
 ]
 
@@ -565,7 +569,7 @@ def build_synth(options: RunOptions) -> CallerSynthesizer:
 # --- clinic -----------------------------------------------------------------
 
 
-async def _reset_clinic(
+async def reset_clinic(
     client: httpx.AsyncClient, clinic_url: str, *, seed: int, today: str
 ) -> str | None:
     """Reset the clinic calendar; returns an error string when unavailable."""
@@ -765,7 +769,8 @@ def _server_config_sha256(health: Mapping[str, Any]) -> str | None:
     return None
 
 
-async def _health(client: httpx.AsyncClient, agent_url: str) -> dict[str, Any] | None:
+async def server_health(client: httpx.AsyncClient, agent_url: str) -> dict[str, Any] | None:
+    """The body of ``GET /api/health``; ``None`` when the server doesn't answer."""
     try:
         response = await client.get(f"{agent_url}/api/health")
     except httpx.HTTPError:
@@ -795,7 +800,7 @@ async def _wait_until_ended(client: httpx.AsyncClient, agent_url: str, others: i
     """
     deadline = time.monotonic() + SESSION_END_WAIT_S
     while True:
-        left = _open_calls(await _health(client, agent_url)) - others
+        left = _open_calls(await server_health(client, agent_url)) - others
         if left <= 0:
             return 0
         if time.monotonic() >= deadline:
@@ -1048,6 +1053,10 @@ async def run_suite(
 ) -> RunResult:
     """Run one suite at every requested concurrency level and write the results.
 
+    What is finished is also written to ``partial/`` in the output folder after
+    every level but the last, and removed at the end. So a run that is stopped
+    keeps its finished levels, but no gate takes them for the whole run.
+
     ``engines_factory`` replaces the loopback engines. ``live_llm_factory``
     replaces only the local language model of a live run, once per call.
     """
@@ -1109,6 +1118,8 @@ async def run_suite(
             f"CLINIC_TODAY is {pinned} but the suite pins {plan.clinic_today}; "
             "the server's calendar will not match the scenario expectations"
         )
+    out_dir = Path(options.out)
+    partial_dir = out_dir / "partial"
     records: list[CallRecord] = []
     stats: dict[int, LevelStats] = {}
     session_stats_by_id: dict[str, SessionRuntimeStats] = {}
@@ -1124,6 +1135,31 @@ async def run_suite(
                 f"~/.cache/duplex/gpu.lock is held by {who}; "
                 "stop the other model process before a real-engine run"
             )
+
+    def write_results(
+        directory: Path, load_end: list[float], notes: Sequence[str]
+    ) -> tuple[EvalSummary, RunPaths]:
+        """Write everything about the levels that are finished."""
+        engines = _engine_names(options)
+        if isinstance(health_payload, dict) and isinstance(health_payload.get("engines"), dict):
+            engines.update({str(k): str(v) for k, v in health_payload["engines"].items()})
+        meta = RunMeta(
+            run_id=f"{plan.name}-s{options.seed}-l{'-'.join(str(level) for level in stats)}",
+            git_sha=_git_sha(),
+            engines=engines,
+            sessions=list(stats),
+            seed=options.seed,
+            load_avg=[*load_start, *load_end],
+            transport=options.transport,
+            suite=plan.name,
+            agent_config_sha256=agent_config_sha256,
+        )
+        summary = compute_summary(records, meta, list(plan.scenarios))
+        _apply_level_stats(summary, records, stats, session_stats_by_id)
+        paths = write_run(directory, summary, records)
+        _write_run_files(directory, options, plan, stats, notes, load_start, load_end)
+        _append_runtime_section(paths.report, stats, session_stats_by_id, load_start, load_end)
+        return summary, paths
 
     # A livekit run's models belong to the server, which holds the lock itself.
     loads_models = options.transport == "loopback" and (
@@ -1153,7 +1189,7 @@ async def run_suite(
                 warnings.append(f"clinic: {clinic_handle.error}")
         async with httpx.AsyncClient(timeout=10.0) as client:
             if options.transport == "livekit":
-                health_payload = await _health(client, agent_url)
+                health_payload = await server_health(client, agent_url)
                 if health_payload is None:
                     raise RunError(
                         f"no agent server at {agent_url} (GET /api/health failed); "
@@ -1189,7 +1225,7 @@ async def run_suite(
                             )
                             continue
                         if options.reset_clinic:
-                            reset_error = await _reset_clinic(
+                            reset_error = await reset_clinic(
                                 client,
                                 clinic_url,
                                 seed=plan.clinic_seed,
@@ -1247,7 +1283,7 @@ async def run_suite(
                                 warnings.append(f"the run stopped early: {stopped}")
                 level_health = health_payload
                 if options.transport == "livekit":
-                    level_health = await _health(client, agent_url) or health_payload
+                    level_health = await server_health(client, agent_url) or health_payload
                 stats[level] = replace(
                     compute_level_stats(
                         level,
@@ -1260,28 +1296,15 @@ async def run_suite(
                     load_avg=(*load_before, *_load_avg()[:1]),
                 )
                 records.extend(level_records)
+                missing = [str(other) for other in options.sessions if other not in stats]
+                if missing:
+                    unfinished = f"unfinished: {', '.join(missing)} at once had not finished yet"
+                    _remove_partial(partial_dir)
+                    write_results(partial_dir, _load_avg(), [*warnings, unfinished])
             load_end = _load_avg()
 
-    engines = _engine_names(options)
-    if isinstance(health_payload, dict) and isinstance(health_payload.get("engines"), dict):
-        engines.update({str(k): str(v) for k, v in health_payload["engines"].items()})
-    meta = RunMeta(
-        run_id=f"{plan.name}-s{options.seed}-l{'-'.join(str(level) for level in options.sessions)}",
-        git_sha=_git_sha(),
-        engines=engines,
-        sessions=list(options.sessions),
-        seed=options.seed,
-        load_avg=[*load_start, *load_end],
-        transport=options.transport,
-        suite=plan.name,
-        agent_config_sha256=agent_config_sha256,
-    )
-    summary = compute_summary(records, meta, list(plan.scenarios))
-    _apply_level_stats(summary, records, stats, session_stats_by_id)
-    out_dir = Path(options.out)
-    paths = write_run(out_dir, summary, records)
-    _write_run_files(out_dir, options, plan, stats, warnings, load_start, load_end)
-    _append_runtime_section(paths.report, stats, session_stats_by_id, load_start, load_end)
+    summary, paths = write_results(out_dir, load_end, warnings)
+    _remove_partial(partial_dir)
     return RunResult(
         options=options,
         plan=plan,
@@ -1294,6 +1317,12 @@ async def run_suite(
         load_avg_start=list(load_start),
         load_avg_end=list(load_end),
     )
+
+
+def _remove_partial(directory: Path) -> None:
+    """Remove the finished levels of a run, but no folder that isn't one."""
+    if (directory / "concurrency.json").is_file():
+        shutil.rmtree(directory)
 
 
 async def _one_call(

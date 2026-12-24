@@ -26,6 +26,7 @@ import httpx
 
 from duplex.core.types import ToolError
 from duplex.tools.answers import spoken_day, spoken_time
+from duplex.tools.questions import asked_topics, faq_question, spoken_answer
 from duplex.tools.registry import TOOL_NAMES, tool_specs
 
 __all__ = ["TOOL_ROUTES", "ClinicClient"]
@@ -64,6 +65,8 @@ _READ_IT_BACK: Final = (
 )
 _BOOKED: Final = (
     "Say read_out word for word, and again if the caller says yes once more or asks about it. "
+    "But if the caller's last words were a no or a wait, call propose_cancellation with "
+    "booking_id {booking_id} instead, and read that out: the booking is already made. "
     "If the caller wants another day or time after this, they are moving this booking: call "
     "find_slots with the new time and moving_booking_id {booking_id}. If they want to cancel "
     "it, call propose_cancellation with booking_id {booking_id}."
@@ -73,6 +76,13 @@ _FINISH_THE_MOVE: Final = (
     "{booking_id} and proposal_id {old} now, before you say anything."
 )
 _SAY_IT: Final = "Say read_out word for word."
+#: Below this no keyword of an answer was in the question, only a word like "offer".
+_SURE_FAQ_SCORE: Final = 3.0
+_NO_FAQ_ANSWER: Final = "I'm sorry, I don't have any information about that."
+_ANSWER_IT: Final = (
+    "Say read_out word for word, and add no fact of your own. If the caller asked for something "
+    "else too, do that next."
+)
 _ANYTHING_ELSE: Final = "Is there anything else I can help with?"
 #: The new half of a move may already be booked when the old half fails.
 _NOT_CANCELLED: Final = (
@@ -372,11 +382,28 @@ class ClinicClient:
 
     async def _clinic_faq(self, args: dict[str, Any]) -> dict[str, Any]:
         query = _required_string(args, "clinic_faq", "q")
+        if topics := asked_topics(query):
+            answers = []
+            for topic in topics[:_MAX_FAQ_MATCHES_RETURNED]:
+                found = await self._request("GET", "/faq", params={"q": faq_question(topic)})
+                if found.get("answer"):
+                    answers.append(spoken_answer(topic, str(found["answer"]), query))
+            if answers:
+                return {"query": query, "read_out": " ".join(answers), "next_step": _ANSWER_IT}
         faq = await self._request("GET", "/faq", params={"q": query})
-        matches = faq.get("matches") or []
+        # "Can I bring my dog?" isn't answered by what to bring; that topic was ruled out above.
+        matches = [m for m in faq.get("matches") or [] if m.get("id") != "what_to_bring"]
+        if not matches or matches[0].get("score", 0.0) < _SURE_FAQ_SCORE:
+            return {
+                "query": query,
+                "answer": None,
+                "matches": [],
+                "read_out": _NO_FAQ_ANSWER,
+                "next_step": _ANSWER_IT,
+            }
         return {
             "query": faq.get("query", query),
-            "answer": faq.get("answer"),
+            "answer": matches[0].get("answer"),
             "matches": matches[:_MAX_FAQ_MATCHES_RETURNED],
         }
 
