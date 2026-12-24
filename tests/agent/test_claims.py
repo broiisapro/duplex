@@ -262,3 +262,53 @@ def test_booking_a_cancelled_time_again_makes_it_booked(booked: ToolPolicy) -> N
 def test_a_new_session_forgets_confirmed_changes(booked: ToolPolicy) -> None:
     booked.reset()
     assert not claims_only_confirmed_changes(TRUE_CLAIM, booked.confirmed)
+
+
+# -- claims with a day, a time or a name before the verb ----------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your appointment on Tuesday is booked.",
+        "Your appointment on Tuesday at two is cancelled.",
+        "Your appointment with Priya Chandrasekhar has been cancelled.",
+        "Your booking with Dana Whitfield is confirmed.",
+        "Your appointment with Dr. Whitfield is now confirmed.",
+        "Your appointment on Tuesday, November 3 at 2:00 PM is booked.",
+        "Your appointment on Tuesday at 2 p.m. is booked.",
+        "Your Initial Assessment with Dana Whitfield is confirmed.",
+        "Your follow-up on Wednesday has been moved to Friday.",
+        "The booking for Tuesday at two was rescheduled.",
+        "The appointment you made for Tuesday is cancelled.",
+        "Great news! Your appointment with Dana Whitfield is booked. Anything else?",
+        # "p.m." can also end the claim, with a question after it.
+        "Your appointment with Dana Whitfield is booked for Tuesday at 2 p.m. Anything else?",
+        "You're booked for Tuesday at 2 P.M. Shall I send a reminder?",
+        # The first half of the sentence was already spoken as its own chunk.
+        "November 3 at 2:00 PM has been cancelled.",
+        "with Priya Chandrasekhar is confirmed.",
+    ],
+)
+def test_details_before_the_verb_do_not_hide_a_claim(text: str) -> None:
+    assert is_completion_claim(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your appointment with Dana Whitfield is not confirmed yet.",
+        "Your appointment with Dana Whitfield isn't booked yet.",
+        "Is your appointment with Dana Whitfield confirmed?",
+        "Your appointment with Dana Whitfield is on Tuesday at two.",
+        "Your appointment on Tuesday can be moved or cancelled.",
+        "Your appointment with Dana Whitfield is an hour long. Shall I book it?",
+        "Tuesday at two is booked, but I have half past four.",
+        "Your cancellation options are on the website.",
+        "I'd book an Initial Assessment with Dana Whitfield on Tuesday at 2 p.m. Shall I go ahead?",
+        "Cancel the Initial Assessment with Dana Whitfield on Tuesday, November 3 at 2:00 PM. "
+        "Shall I go ahead?",
+    ],
+)
+def test_details_before_the_verb_do_not_make_a_claim(text: str) -> None:
+    assert is_completion_claim(text) is False
