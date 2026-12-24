@@ -18,6 +18,10 @@ ENGLISH = [
     "At two thirty.",
     "It's for my knee.",
     "Je want to book.",
+    "No, thanks.",
+    "Will you be open?",
+    "It's on Rue de la Montagne.",
+    "In English, please.",
 ]
 FRENCH = [
     "Bonjour, je voudrais prendre un rendez-vous mardi.",
@@ -33,10 +37,27 @@ FRENCH = [
     "Combien coûte un massage ?",
     "Merci beaucoup, au revoir.",
     "Le deuxième, s'il vous plait.",
+    "Non merci.",
+    "Vous parlez français ?",
+    "Le genou.",
 ]
 UNCLEAR = ["", "...", "Okay.", "Mm-hmm.", "Dana Whitfield.", "613 555 0142", "Massage.", "14 h 30"]
 #: What English hums and short words were sometimes heard as.
 MISHEARD = ["Maintenant.", "Sempre.", "Mãe.", "Ajá.", "Ja.", "Mon.", "Main", "Me.", "Non."]
+#: A name or one word that both languages use must not change the agent's language.
+SHARED = [
+    "No.",
+    "No merci.",
+    "Stop.",
+    "Cancel.",
+    "Will Tremblay.",
+    "Merci.",
+    "Marie de la Cour.",
+    "Maria de la Cruz.",
+    "Pierre du Pont de Nemours.",
+    "Notre-Dame-de-Grâce.",
+    "Notre Dame de Grace.",
+]
 
 
 @pytest.mark.parametrize("text", ENGLISH)
@@ -49,7 +70,7 @@ def test_french(text: str) -> None:
     assert language_of(text) == "fr"
 
 
-@pytest.mark.parametrize("text", UNCLEAR + MISHEARD)
+@pytest.mark.parametrize("text", UNCLEAR + MISHEARD + SHARED)
 def test_no_language_when_the_words_do_not_show_it(text: str) -> None:
     assert language_of(text) is None
 
