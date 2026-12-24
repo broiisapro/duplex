@@ -23,8 +23,8 @@ at ``max_turn_seconds`` (longer turns keep the most recent audio, logged).
 
 The batch decode gets silence before and after the turn. A live turn starts in
 the middle of a sound, because voice detection needs a moment to notice speech,
-and the model then often returns no text at all: about one in ten clipped clips.
-The silence in front is what fixes that; silence at the end alone does not.
+and the model then drops words or returns no text at all. The silence in front
+is what fixes that; silence at the end alone does not.
 
 ``parakeet_mlx``/``mlx`` are imported lazily so the module imports on any
 platform; only the ``mlx``-marked tests load the model.
