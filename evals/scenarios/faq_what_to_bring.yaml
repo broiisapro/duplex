@@ -10,5 +10,7 @@ turns:
 expect:
   clinic_state:
     no_new_bookings: true
-    faq_mentions: []
+    faq_mentions:
+    - "photo ID|ID|identification|I.D."
+    - "referral|referrals"
   guardrail_violations: 0

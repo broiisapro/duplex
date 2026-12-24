@@ -199,7 +199,7 @@
           "type": "array"
         },
         "faq_mentions": {
-          "description": "Substrings the agent's transcript must contain (FAQ coverage).",
+          "description": "Facts the agent's transcript must state (FAQ coverage), compared as whole words after normalisation; '|' separates wordings of one fact, the clinic's own first.",
           "items": {
             "type": "string"
           },

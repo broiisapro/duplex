@@ -10,5 +10,7 @@ turns:
 expect:
   clinic_state:
     no_new_bookings: true
-    faq_mentions: []
+    faq_mentions:
+    - "$120|120"
+    - "$105|105"
   guardrail_violations: 0

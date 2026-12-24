@@ -214,7 +214,7 @@ def _scenario_problems(scenario: Scenario, voices: Iterable[str]) -> list[str]:
                 problems.append(f"unknown practitioner id {booking.practitioner!r}")
             if booking.weekday is not None and booking.weekday.lower() not in _WEEKDAYS:
                 problems.append(f"unknown weekday {booking.weekday!r}")
-        if any(not mention.strip() for mention in expect.faq_mentions):
+        if any(not w.strip() for mention in expect.faq_mentions for w in mention.split("|")):
             problems.append("faq_mentions contains an empty string")
     if scenario.family == "booking" and (
         expect is None or (not expect.bookings and not expect.no_new_bookings)

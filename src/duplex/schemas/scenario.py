@@ -129,7 +129,10 @@ class ClinicStateExpect(BaseModel):
     )
     faq_mentions: list[str] = Field(
         default_factory=list,
-        description="Substrings the agent's transcript must contain (FAQ coverage).",
+        description=(
+            "Facts the agent's transcript must state (FAQ coverage), compared as whole words "
+            "after normalisation; '|' separates wordings of one fact, the clinic's own first."
+        ),
     )
     no_new_bookings: bool = Field(
         default=False,

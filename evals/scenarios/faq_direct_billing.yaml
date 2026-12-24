@@ -10,5 +10,7 @@ turns:
 expect:
   clinic_state:
     no_new_bookings: true
-    faq_mentions: []
+    faq_mentions:
+    - "participating|participate|participates|some insurers|certain insurers"
+    - "your own plan|your plan|depends on|depending on|on the plan|your coverage"
   guardrail_violations: 0

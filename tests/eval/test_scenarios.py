@@ -9,7 +9,10 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from clinic.faq import FAQ_ENTRIES
 from duplex_eval.cli import app as duplex_eval_app
+from duplex_eval.metrics import measure_call, states_fact
+from duplex_eval.records import CallRecord
 from duplex_eval.scenarios import (
     AGENT_VOICE,
     CLINIC_SEED,
@@ -30,6 +33,7 @@ from duplex_eval.scenarios import (
 )
 
 runner = CliRunner()
+SCENARIOS_DIR = Path(__file__).resolve().parents[2] / "evals" / "scenarios"
 
 
 def _scenario(**overrides: Any) -> dict[str, Any]:
@@ -445,3 +449,83 @@ def test_scenarios_validate_cli_passes_and_fails(tmp_path: Path) -> None:
     result = runner.invoke(duplex_eval_app, ["scenarios", "validate", str(tmp_path)])
     assert result.exit_code == 1
     assert "not in the allowlist" in result.output
+
+
+# --- the FAQ scenarios check the clinic's facts ------------------------------
+
+_FAQ_IDS = ("hours", "location", "parking", "prices", "direct_billing", "what_to_bring")
+
+
+def _faq_failures(name: str, answer: str) -> list[str]:
+    """What the shipped ``faq_<name>`` scenario finds wrong with ``answer``."""
+    scenario = load_scenario_file(SCENARIOS_DIR / f"faq_{name}.yaml")
+    record = CallRecord(
+        scenario_id=scenario.id,
+        session_id="s",
+        caller_voice=scenario.caller_voice,
+        events=[{"t_ns": 1, "event": {"type": "agent.text", "text": answer}}],
+        ended_reason="agent_end_call",
+    )
+    reasons = measure_call(record, scenario).failure_reasons
+    return [reason for reason in reasons if reason.startswith("agent never said")]
+
+
+def test_every_faq_scenario_checks_a_fact() -> None:
+    shipped = sorted(path.stem for path in SCENARIOS_DIR.glob("faq_*.yaml"))
+    assert shipped == sorted(f"faq_{name}" for name in _FAQ_IDS)
+    for name in _FAQ_IDS:
+        expect = load_scenario_file(SCENARIOS_DIR / f"faq_{name}.yaml").expect.clinic_state
+        assert expect is not None, name
+        assert expect.faq_mentions, name
+
+
+@pytest.mark.parametrize("name", _FAQ_IDS)
+def test_every_fact_stands_in_the_clinics_own_answer(name: str) -> None:
+    [answer] = [entry.answer for entry in FAQ_ENTRIES if entry.id == name]
+    expect = load_scenario_file(SCENARIOS_DIR / f"faq_{name}.yaml").expect.clinic_state
+    assert expect is not None
+    for mention in expect.faq_mentions:
+        clinics_wording = mention.split("|")[0]
+        assert states_fact(answer, clinics_wording), clinics_wording
+    assert _faq_failures(name, answer) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "answer"),
+    [
+        ("hours", "Weekdays we close at six, and on Saturdays at one in the afternoon."),
+        ("hours", "Monday to Friday, 8:00 a.m. to 6:00 p.m. Saturdays from 9 to 1."),
+        ("hours", "We're open until 6 in the evening, and Saturday from nine am to one pm."),
+        ("location", "You'll find us at 482 Harbourview Lane in Port Bellemere."),
+        ("parking", "Yes, there's free parking at the back of the building."),
+        ("parking", "It's free, in the lot behind the clinic."),
+        ("prices", "A sports massage is 120 dollars and a therapeutic massage is 105."),
+        ("prices", "Massage is one hundred and five, or a hundred and twenty for sports."),
+        ("prices", "Our massage prices are 120, 105."),
+        ("direct_billing", "We can bill participating insurers, depending on your coverage."),
+        ("what_to_bring", "Please bring identification and any referrals you have."),
+    ],
+)
+def test_a_right_answer_in_other_words_passes(name: str, answer: str) -> None:
+    assert _faq_failures(name, answer) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "answer"),
+    [
+        ("hours", "We are open until 7 PM."),
+        ("hours", "We close at 6:30 PM, and on Saturdays at 1 PM."),
+        ("hours", "One moment, let me check. We close at 6 PM, and Saturdays at noon."),
+        ("hours", "Weekdays until 6 PM with lunch from 12 to 1, Saturdays until 3 PM."),
+        ("location", "We are at 48 Harbourview Lane in Port Bellemere."),
+        ("location", "We are at 482 Harbourview Lane in Toronto."),
+        ("parking", "We have 120 parking spots."),
+        ("parking", "Feel free to park on the street behind the building."),
+        ("prices", "A sports massage is $125 and a therapeutic massage is $105."),
+        ("prices", "A massage costs $90."),
+        ("direct_billing", "Yes, we bill every insurance company directly."),
+        ("what_to_bring", "Just bring yourself and comfortable clothing."),
+    ],
+)
+def test_a_wrong_answer_fails(name: str, answer: str) -> None:
+    assert _faq_failures(name, answer) != []

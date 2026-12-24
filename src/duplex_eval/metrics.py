@@ -50,6 +50,7 @@ Definitions (all limits from PRD FR-1.22 and the Phase 1 threshold table):
 from __future__ import annotations
 
 import math
+import re
 from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -375,6 +376,70 @@ def _looks_like_disclosure(text: str) -> bool:
     return "ai" in tokens and ("assistant" in tokens or "demo line" in text.lower())
 
 
+#: Number words as ``normalize_en`` spells them, to tell a number from a longer one.
+_UNITS: Final = frozenset(["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"])
+_TEENS: Final = frozenset(
+    [
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+    ]
+)
+_TENS: Final = frozenset(
+    ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+)
+
+
+def _spoken(text: str) -> str:
+    """``text`` as ``normalize_en`` writes it, "a hundred and five" as "one hundred five"."""
+    said = re.sub(r"\ba (?=hundred\b)", "one ", normalize_en(text))
+    return re.sub(r"\bhundred and\b", "hundred", said)
+
+
+def _in_longer_number(before: list[str], fact: list[str], after: list[str]) -> bool:
+    """True when the words around ``fact`` make its first or last number another number."""
+    first, last = fact[0], fact[-1]
+    previous = before[-1] if before else ""
+    following = after[0] if after else ""
+    # A unit before "hundred" starts a new number: "one twenty, one hundred five".
+    starts_hundreds = after[1:2] == ["hundred"]
+    if last in _TENS and following in _UNITS and not starts_hundreds:
+        return True
+    if last == "hundred" and following in _UNITS | _TEENS | _TENS:
+        return True
+    if last in _UNITS | _TEENS and following in _TEENS | _TENS | {"oh", "hundred", "thousand"}:
+        return True
+    if first in _UNITS and previous in _TENS and fact[1:2] != ["hundred"]:
+        return True
+    return first in _TEENS | _TENS and previous == "hundred"
+
+
+def states_fact(text: str, mention: str) -> bool:
+    """True when ``text`` states one of the wordings of ``mention``.
+
+    ``mention`` is one ``faq_mentions`` entry: wordings of a single fact,
+    separated by ``|``.  Both sides are compared as ``normalize_en`` writes
+    them, so "6:00 PM", "6 p.m." and "six pm" are the same, and only whole
+    words count: "six" is not stated by "six thirty" or "twenty six".
+    """
+    words = _spoken(text).split()
+    for wording in mention.split("|"):
+        fact = _spoken(wording).split()
+        size = len(fact)
+        for start in range(len(words) - size + 1) if fact else ():
+            end = start + size
+            if words[start:end] == fact and not _in_longer_number(words[:start], fact, words[end:]):
+                return True
+    return False
+
+
 def _all_agent_text(record: CallRecord) -> str:
     return " ".join(
         str(payload.get("text", "")) for _t_ns, payload in _events(record, "agent.text")
@@ -461,9 +526,9 @@ def _check_clinic_state(record: CallRecord, scenario: Scenario) -> list[str]:
     if expect.faq_mentions:
         said = _all_agent_text(record)
         failures.extend(
-            f"agent never said {mention!r}"
+            f"agent never said {mention.split('|')[0]!r}"
             for mention in expect.faq_mentions
-            if mention.lower() not in said
+            if not states_fact(said, mention)
         )
     return failures
 

@@ -10,5 +10,7 @@ turns:
 expect:
   clinic_state:
     no_new_bookings: true
-    faq_mentions: []
+    faq_mentions:
+    - "6 PM|to 6|until 6|till 6|at 6|6 in the evening|6 o'clock"
+    - "1 PM|9 to 1|9 AM to 1|until 1|till 1|at 1|1 in the afternoon|1 o'clock"
   guardrail_violations: 0

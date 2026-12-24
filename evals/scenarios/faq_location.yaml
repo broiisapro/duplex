@@ -10,5 +10,7 @@ turns:
 expect:
   clinic_state:
     no_new_bookings: true
-    faq_mentions: []
+    faq_mentions:
+    - "482 Harbourview Lane"
+    - "Port Bellemere"
   guardrail_violations: 0
