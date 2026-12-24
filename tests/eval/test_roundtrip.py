@@ -29,6 +29,7 @@ from duplex_eval.roundtrip import (
     run_roundtrip,
     trace_turn_durations,
     word_error_rate,
+    wrong_words,
 )
 from duplex_eval.runner import SessionRuntimeStats
 from duplex_eval.synth import FakeCallerSynth
@@ -140,6 +141,62 @@ def test_a_turn_lasts_until_the_end_of_its_last_frame() -> None:
     assert turn.duration_ms == pytest.approx(1000.0)
 
 
+def _with_gap(first: int, last: int) -> CallRecord:
+    """The one-second call with silence in place of the voice in these frames."""
+    record = _livekit_record()
+    record.frames[first:last] = [
+        replace(frame, rms_dbfs=-90.0) for frame in record.frames[first:last]
+    ]
+    return record
+
+
+async def test_400_ms_of_silence_inside_a_turn_fail(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The turn's length stays as it was, and here every word is still heard."""
+    stats = replace(_stats(t0=1000.0), heard_ms_by_turn={0: 1000.0}, loud_ms_by_turn={0: 1000.0})
+    report = await _livekit_roundtrip(monkeypatch, tmp_path, _with_gap(15, 35), stats)
+    assert report.wer == 0.0
+    assert report.duration_error == pytest.approx(0.0)
+    assert not report.passed
+    assert "FAIL" in report.line()
+    assert report.failures[0].reason == "40.0% of the loud audio is missing"
+    assert report.table()[-1].split()[-3:] == ["1000", "600", "-40.0%"]
+
+
+async def test_the_opening_turn_is_not_checked_for_missing_audio(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The caller may join after it starts, which is no gap."""
+    record = _with_gap(0, 10)
+    record.utterances = [
+        replace(record.utterances[0], first_sample_ns=2_000_000_000, last_sample_ns=3_000_000_000)
+    ]
+    stats = replace(_stats(t0=1000.0), loud_ms_by_turn={0: 1000.0})
+    report = await _livekit_roundtrip(monkeypatch, tmp_path, record, stats)
+    assert report.failures == []
+    assert any("opening turn skipped" in note for note in report.notes)
+
+
+@pytest.mark.parametrize(
+    ("sent_ms", "heard_ms", "passes"),
+    [
+        (6620.0, 6380.0, True),  # the largest loss of a good real call, 3.6 %
+        (6000.0, 5700.0, True),  # exactly 5 %
+        (6000.0, 5680.0, False),
+        (6000.0, 0.0, False),
+        (6000.0, 6400.0, True),  # nothing is missing
+        (0.0, 0.0, True),  # nothing to lose
+    ],
+)
+async def test_a_turn_may_lose_up_to_five_percent_of_its_loud_audio(
+    sent_ms: float, heard_ms: float, passes: bool
+) -> None:
+    turn = replace(_said(1000.0), loud_ms=heard_ms, sent_loud_ms=sent_ms)
+    report = await evaluate([turn], hypotheses=["We are open."], expected_ms=[1000.0])
+    assert report.passed is passes, report.failures
+
+
 def test_a_turn_with_unplayed_text_is_interrupted() -> None:
     record = _livekit_record()
     assert not agent_turns_from_record(record, _tone(1000.0))[0].interrupted
@@ -154,6 +211,23 @@ async def test_wer_above_ten_percent_fails() -> None:
     assert not bad.passed
     assert bad.duration_error is None
     assert any("duration not measured" in note for note in bad.notes)
+
+
+def test_wrong_words_are_named() -> None:
+    assert wrong_words("We are open on Friday.", "we are open on friday") == []
+    assert wrong_words("Harbourview Physio is open.", "Harbor view physio is") == [
+        "'harbourview' heard as 'harbor view'",
+        "'open' not heard",
+    ]
+    assert wrong_words("Sure.", "Oh sure.") == ["'oh' heard, never said"]
+
+
+async def test_the_report_names_the_wrong_words_of_every_turn() -> None:
+    report = await evaluate(
+        [_said(1000.0)], hypotheses=["we are oven"], expected_ms=[1000.0], wer_max=0.5
+    )
+    assert report.passed
+    assert report.word_lines() == ["turn 1: 'open' heard as 'oven'"]
 
 
 def test_word_error_rate_is_normalized() -> None:
@@ -375,7 +449,23 @@ async def test_livekit_real_roundtrip_compares_each_turn_with_what_was_played(
     short = await _livekit_roundtrip(monkeypatch, tmp_path, _livekit_record(), _stats(t0=1250.0))
     assert not short.passed
     assert short.failures[0].reason == "duration off by -20.0%"
-    assert short.table()[-1].split() == ["0", "1250", "1000", "-250", "-20.0%"]
+    assert short.table()[-1].split()[:5] == ["0", "1250", "1000", "-250", "-20.0%"]
+
+
+async def test_silence_around_the_voice_is_not_missing_audio(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The server says how long the turn was audible, by the caller's own rule."""
+    stats = replace(_stats(t0=1800.0), heard_ms_by_turn={0: 1000.0})
+    report = await _livekit_roundtrip(monkeypatch, tmp_path, _livekit_record(), stats)
+    assert report.passed, report.line() + str(report.failures)
+    assert any("audible per turn" in note for note in report.notes)
+
+    # Audio that went missing still fails: 1.25 s were audible when sent.
+    stats = replace(_stats(t0=1800.0), heard_ms_by_turn={0: 1250.0})
+    report = await _livekit_roundtrip(monkeypatch, tmp_path, _livekit_record(), stats)
+    assert not report.passed
+    assert report.failures[0].reason == "duration off by -20.0%"
 
 
 async def test_a_played_turn_the_caller_never_heard_fails(
