@@ -64,7 +64,7 @@ _PHONE_RE: Final = re.compile(
     r"(?<![\d-])(\+?1[\s.-]?)?\(?(\d{3})\)?[\s.-]?(\d{3})[\s.-]?(\d{4})(?![\d-])"
 )
 _TIME_RE: Final = re.compile(
-    r"(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])\s*" + _SUFFIX_PATTERN + r"?", re.IGNORECASE
+    r"(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])(?:\s*" + _SUFFIX_PATTERN + r"(?!\w))?", re.IGNORECASE
 )
 _HOUR_SUFFIX_RE: Final = re.compile(
     r"(?<![\d:])(\d{1,2})\s*" + _SUFFIX_PATTERN + r"(?!\w)", re.IGNORECASE
