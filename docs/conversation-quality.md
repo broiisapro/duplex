@@ -56,8 +56,9 @@ What changed since the section below:
 
 What 36 of 36 doesn't show:
 
-- **The model still forgets to book now and then.** In a run of 12 calls on another Mac, with nearly
-  the same code, the caller said "Two o'clock would be perfect.", and the model answered "Yes." without
+- **The model still forgets to book now and then.** The same 36 calls on GitHub's Macs, with main at
+  30d695b plus #331 and #347, gave 35 of 36 (runs 51663681041, 51663684532 and 51663688248). In the one
+  that failed, the caller said "Two o'clock would be perfect.", and the model answered "Yes." without
   booking anything. The caller hung up without an appointment.
 - **`echo_leak_booking_flow` was easier than it looks**, here and in every run below. The test only
   played the agent's greeting back into the call, not its later answers.
