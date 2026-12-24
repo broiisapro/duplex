@@ -193,7 +193,7 @@ def _server_health(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]) -> 
     async def health(_client: httpx.AsyncClient, _agent_url: str) -> dict[str, Any]:
         return payload
 
-    monkeypatch.setattr(runner_module, "_health", health)
+    monkeypatch.setattr(runner_module, "server_health", health)
 
 
 async def test_a_call_keeps_its_own_level(
@@ -266,7 +266,7 @@ def _sessions(monkeypatch: pytest.MonkeyPatch, active: list[int]) -> None:
         count = active.pop(0) if len(active) > 1 else active[0]
         return {"ok": True, "config": {"sha256": "ab" * 32}, "sessions": {"active": count}}
 
-    monkeypatch.setattr(runner_module, "_health", health)
+    monkeypatch.setattr(runner_module, "server_health", health)
     monkeypatch.setattr(runner_module, "SESSION_END_POLL_S", 0.0)
 
 
