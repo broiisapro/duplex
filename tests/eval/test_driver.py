@@ -69,6 +69,7 @@ class ScriptedChannel:
         speak: bool = True,
         max_replies: int | None = None,
         lookup_ms: int | None = None,
+        quiet_state: AgentState = "speaking",
         sentences: int = 1,
         finals_per_line: int = 0,
     ) -> None:
@@ -81,6 +82,7 @@ class ScriptedChannel:
         self.speak = speak
         self.max_replies = max_replies
         self.lookup_ms = lookup_ms
+        self.quiet_state = quiet_state
         self.sentences = sentences
         self.finals_per_line = finals_per_line
         self._finals = 0
@@ -187,7 +189,9 @@ class ScriptedChannel:
         if self.lookup_ms is not None:
             self._state("speaking")
             await self._speak(delay_ms=0, duration_ms=200, text="One moment, let me check.")
+            self._state(self.quiet_state)
             await self.clock.sleep(self.lookup_ms / 1000.0)
+            self._state("speaking")
         await self._speak(
             delay_ms=0,
             duration_ms=self.reply_ms,
@@ -506,6 +510,28 @@ async def test_caller_waits_while_the_agent_looks_something_up() -> None:
     assert outcome.utterances[1].first_sample_ns >= answer + 400_000_000
     assert len(channel.reply_starts_ns) == 5  # the last answer was heard out too
     assert outcome.frames[-1].t_ns > channel.reply_starts_ns[-1]
+    assert not outcome.errors
+
+
+async def test_caller_waits_while_the_agent_is_paused() -> None:
+    """A caller's "mm-hm" pauses the agent, which then goes on with its answer."""
+    clock = FakeClock()
+    channel = ScriptedChannel(
+        clock,
+        reply_delay_ms=300,
+        reply_ms=400,
+        disclose_ms=200,
+        lookup_ms=800,
+        quiet_state="paused",
+    )
+    scen = scenario(
+        {"say": "Read it back, please.", "after_agent_silence_ms": 100},
+        {"say": "Yes, that's it.", "after_agent_silence_ms": 100},
+    )
+    outcome = await run_call(scen, channel, clock)
+
+    _disclosure, _first_part, rest, *_ = channel.reply_starts_ns
+    assert outcome.utterances[1].first_sample_ns >= rest + 400_000_000
     assert not outcome.errors
 
 
