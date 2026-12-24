@@ -1,4 +1,4 @@
-"""``duplex models bench``: real-engine latency numbers for the orchestrator.
+"""``duplex models bench``: real-engine latency numbers.
 
 Loads the engines it is asked for (Kokoro, Parakeet, optionally the local MLX
 LLM provider) under the GPU lock, and prints median/p95 for:

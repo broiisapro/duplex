@@ -1,6 +1,6 @@
 """Parakeet streaming ASR on MLX (the Phase 1 default engine).
 
-Decision K19: partials come from ``parakeet-mlx``'s streaming decoder (a small
+Partials come from ``parakeet-mlx``'s streaming decoder (a small
 right context -- the model's local attention cannot finalize a normal-length
 turn cheaply), and the **one final per turn** comes from a fresh batch decode
 of the turn's buffered audio (WER 0.0 on the fixtures; a batch decode costs
@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
+from duplex.asr._tdt import greedy_text
 from duplex.core.clock import Clock, MonotonicClock
 from duplex.core.types import ASREvent, AudioFrame, Priority
 from duplex.models.host import ModelHost
@@ -59,7 +60,7 @@ DEFAULT_CONTEXT: Final[tuple[int, int]] = (256, 16)
 DEFAULT_CHUNK_MS: Final = 100
 #: A partial is emitted every this many ms of pushed audio.
 DEFAULT_PARTIAL_CADENCE_MS: Final = 300
-#: The batch finalize decodes at most this much of the turn (PRD/decision K19).
+#: The batch finalize decodes at most this much of the turn (PRD).
 DEFAULT_MAX_TURN_SECONDS: Final = 15.0
 #: Silence decoded before and after a turn. 200 ms in front was enough for every
 #: clip tried and 100 ms was not.
@@ -75,11 +76,14 @@ _EVENT_QUEUE_MAX: Final = 64
 class _AttentionState:
     """The encoder's current attention mode, tracked on the host thread.
 
-    ``set_attention_model`` rebuilds the attention modules, so the engine only
-    calls it when the streaming and batch paths hand the model over.
+    ``set_attention_model`` rebuilds the attention modules of every layer, so
+    each mode is built once and swapped in when the streaming and batch paths
+    hand the model over. The modules share their weights.
     """
 
-    mode: tuple[str, tuple[int, int]] | None = None
+    def __init__(self) -> None:
+        self.mode: tuple[str, tuple[int, int]] | None = None
+        self.built: dict[tuple[str, tuple[int, int]], tuple[Any, list[Any]]] = {}
 
 
 class ParakeetASR:
@@ -149,7 +153,18 @@ class ParakeetASR:
         state = (mode, context or (0, 0))
         if self._attention.mode == state:
             return
-        model.encoder.set_attention_model(mode, context)
+        encoder = model.encoder
+        built = self._attention.built.get(state)
+        if built is None:
+            encoder.set_attention_model(mode, context)
+            self._attention.built[state] = (
+                encoder.pos_enc,
+                [layer.self_attn for layer in encoder.layers],
+            )
+        else:
+            encoder.pos_enc, attentions = built
+            for layer, attention in zip(encoder.layers, attentions, strict=True):
+                layer.self_attn = attention
         self._attention.mode = state
 
     def _new_decoder_blocking(self, model: Any) -> Any:
@@ -171,7 +186,9 @@ class ParakeetASR:
         self._ensure_attention(model, "rel_pos")
         audio = mx.array(pcm.astype(np.float32) / 32768.0)
         mel = get_logmel(audio, model.preprocessor_config)
-        return str(model.generate(mel)[0].text).strip()
+        features, lengths = model.encoder(mel)
+        mx.eval(features, lengths)
+        return greedy_text(model, features, int(lengths[0]))
 
     async def _submit[U](self, fn: Any, cancel: Any = None) -> U:
         return await self._host.submit(fn, priority=Priority.ASR, cancel=cancel)
@@ -292,6 +309,7 @@ class _ParakeetStream:
             chunk = await self._chunks.get()
             if chunk is None:
                 return
+            chunk = self._take_waiting(chunk)
             turn = self._turn_id
             if self._decoder_turn != turn:
                 # A new turn starts with a fresh streaming decoder: the old one
@@ -308,6 +326,19 @@ class _ParakeetStream:
             )
             if self._decoder_turn == turn:
                 self._last_text = text
+
+    def _take_waiting(self, chunk: np.ndarray) -> np.ndarray:
+        """``chunk`` and all audio that arrived while the last step was running.
+
+        A step costs about the same for 100 ms of audio as for 300 ms, so taking
+        what piled up lets the decoder catch up instead of losing audio.
+        """
+        waiting = [chunk]
+        while not self._chunks.empty():
+            following = self._chunks.get_nowait()
+            if following is not None:
+                waiting.append(following)
+        return np.concatenate(waiting) if len(waiting) > 1 else chunk
 
     def _enqueue_chunk(self, chunk: np.ndarray) -> None:
         try:

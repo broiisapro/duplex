@@ -1,7 +1,7 @@
 """Audio utilities.
 
-Wave 02 ships the numpy-level primitives: sample-rate conversion, level
-measurement and exact frame construction; ``frames`` adds the ``AudioFrame``
+The numpy-level primitives are sample-rate conversion, level measurement and
+exact frame construction; ``frames`` adds the ``AudioFrame``
 adapters (frame construction with exact timestamps, buffers from frames,
 streaming frame resampling and per-frame levels).
 """

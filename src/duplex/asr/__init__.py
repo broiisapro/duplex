@@ -1,8 +1,8 @@
 """Automatic speech recognition utilities.
 
-Wave 02 ships the English text normalizer used by the ASR contract test and the
-evaluation harness' word-error-rate metric.  The streaming engines arrive with
-the MLX work in a later wave.
+This exports the English text normalizer used by the ASR contract test and the
+word error rate. Import the engines from their own modules
+(``duplex.asr.parakeet``, ``duplex.asr.whisper``).
 """
 
 from duplex.asr.normalize import normalize_en

@@ -90,7 +90,7 @@ async def test_partials_re_transcribe_at_most_every_600ms() -> None:
     600 ms cadence window, waits for that partial to arrive (an event, not a
     timer), pushes the next window, and waits again. The worker cannot start
     the second transcription before the second window is pushed, so the
-    buffer lengths are deterministic at any machine load (decision K32).
+    buffer lengths are deterministic at any machine load.
     """
     engine = StubWhisperASR()
     stream = engine.open("cadence")

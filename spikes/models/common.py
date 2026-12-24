@@ -1,8 +1,8 @@
-"""Shared helpers for the MLX model spike (wave 02, issue #20).
+"""Shared helpers for the MLX model spike (issue #20).
 
 Throwaway code. Every script prints a final ``RESULT: {json}`` line that
-includes the machine load and (where relevant) RSS, so the orchestrator can
-re-measure on an idle machine. Real-model runs happen under ``gpu_lock``.
+includes the machine load and (where relevant) RSS, so a number taken on a
+busy machine can be measured again. Real-model runs happen under ``gpu_lock``.
 """
 
 from __future__ import annotations
