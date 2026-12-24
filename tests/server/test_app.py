@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from duplex.core.config import Settings
 from duplex.models.registry import Registry
 from duplex.server.app import create_app, default_model_status
+from duplex.server.engines import EngineProfile
 from duplex.server.session_manager import SessionManager
 from duplex.server.tokens import LiveKitCredentials
 
@@ -114,6 +115,24 @@ async def test_health_is_not_ok_when_a_model_is_missing(
     await manager.aclose()
 
 
+@pytest.mark.parametrize("profile", ["fake", "real"])
+async def test_health_names_the_engine_profile_and_adds_nothing_else(
+    make_manager: Callable[..., SessionManager],
+    settings: Settings,
+    engines: Any,
+    profile: EngineProfile,
+) -> None:
+    engines.profile = profile
+    manager = make_manager()
+    app = create_app(manager, settings, model_status=lambda e, c: {"kokoro": "loaded"})
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://agent") as client:
+        body = (await client.get("/api/health")).json()
+    await manager.aclose()
+    assert body["profile"] == profile
+    assert set(body) == {"ok", "profile", "models", "sessions", "runtime", "config"}
+
+
 async def test_cors_allows_the_web_dev_origin(
     api: tuple[httpx.AsyncClient, SessionManager], settings: Settings
 ) -> None:
@@ -200,7 +219,7 @@ def test_default_model_status_treats_unknown_engines_as_loaded(
 class _Engines:
     """Minimal EngineSetLike for the model-status unit tests."""
 
-    profile = "fake"
+    profile: EngineProfile = "fake"
 
     def __init__(self, names: dict[str, str]) -> None:
         self.names = names
