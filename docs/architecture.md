@@ -113,7 +113,7 @@ HTTP API: `POST /api/session {voice?} → {session_id, room, token, livekit_url}
 - `ok` is false while a model is missing; `models` gives each one's state.
 - `profile` is the engine profile, `fake` or `real`.
 - `sessions` counts active, created, completed and failed sessions.
-- `runtime` is `{rss_mb, loop_lag_p99_ms, sessions_active}`.
+- `runtime` is `{rss_mb, open_files, tasks, loop_lag_p99_ms, sessions_active}`. `open_files` counts open files, sockets and pipes, and `tasks` unfinished asyncio tasks, both for the whole server process.
 - `config` is the active agent configuration: its path and overlay, the effective values and their SHA-256. It is `null` for an engine set without one.
 
 `GET /api/sessions/{id}/stats` answers while a session runs and for ten minutes after it ends (404 `{error:"unknown_session"}` otherwise):
@@ -121,7 +121,7 @@ HTTP API: `POST /api/session {voice?} → {session_id, room, token, livekit_url}
 - `session_id`, `ended`
 - `outbound_frames`, `late_frames`, `late_frame_rate`, `dropped_frames`, `cleared_frames`
 - `host_queue_wait_p95_ms`, the model queue wait per role (`asr`, `llm`, `tts`)
-- `loop_lag_p99_ms`, `rss_mb`
+- `loop_lag_p99_ms`, `rss_mb`, and `open_files` and `tasks` as in `runtime`, for the whole server process
 - `turns`, one entry per turn with audio: `turn_id`, `frames_out`, `played_ms` (without what an interruption cleared), `heard_ms` (also without the silence before the first and after the last audible frame) and `loud_ms` (also without the silence in between)
 
 ## Shared interfaces
