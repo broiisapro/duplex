@@ -23,10 +23,12 @@ setup:
 
 # Lint and type-check the Python workspace and the web app, and fail when the
 # committed JSON schemas or generated web types have drifted from the models.
+# mypy checks for macOS everywhere, because that is where the agent runs: on
+# Linux it would call the Apple-only branches unreachable.
 lint:
 	$(UV) run ruff check .
 	$(UV) run ruff format --check .
-	$(UV) run mypy
+	$(UV) run mypy --platform darwin
 	@if [ ! -d web/node_modules ]; then echo "lint: web dependencies are missing - run 'make setup' first"; exit 1; fi
 	cd web && $(PNPM) typecheck
 	cd web && $(PNPM) lint
