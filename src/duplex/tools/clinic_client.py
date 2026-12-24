@@ -88,8 +88,9 @@ _BOOKED: Final = (
 )
 #: The new half of a move may already be booked when the old half fails.
 _NOT_CANCELLED: Final = (
-    "The old appointment still stands: it was not cancelled and not moved. Tell the caller "
-    "exactly that. If a new one was booked just now, say that both stand."
+    "The old appointment still stands: it was not cancelled and not moved. If a new one was "
+    "booked just now, say read_out_if_cancelling_fails from the search word for word. Otherwise "
+    "tell the caller that the appointment still stands."
 )
 _MAYBE_CANCELLED: Final = (
     "It is not known whether the old appointment was cancelled. Tell the caller exactly that. "
@@ -268,6 +269,10 @@ class ClinicClient:
             **proposal,
             "cancellation": {**old, "booking_id": booking_id},
             "read_out": f"I'd book {proposal['summary']}, and {old['summary']}. Shall I go ahead?",
+            "read_out_if_cancelling_fails": (
+                f"You now have both: {proposal['summary']}, and "
+                f"{str(old['summary']).removeprefix('cancel ')}. I couldn't cancel the old one."
+            ),
             "next_step": _READ_THE_MOVE.format(
                 new=proposal["proposal_id"], booking_id=booking_id, old=old["proposal_id"]
             ),

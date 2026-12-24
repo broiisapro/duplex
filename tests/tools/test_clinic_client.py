@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from clinic.app import create_app
+from duplex.agent.claims import is_completion_claim
 from duplex.core.types import ToolError
 from duplex.tools.clinic_client import ClinicClient, _about, _mask_phone, _two_of
 
@@ -325,6 +326,12 @@ async def test_a_search_for_a_move_proposes_both_halves(clinic: ClinicClient) ->
     assert found["read_out"] == (
         f"I'd book {found['summary']}, and {old['summary']}. Shall I go ahead?"
     )
+    new, before = found["summary"], old["summary"].removeprefix("cancel ")
+    assert found["read_out_if_cancelling_fails"] == (
+        f"You now have both: {new}, and {before}. I couldn't cancel the old one."
+    )
+    # The claim guard must let that sentence through when only the booking worked.
+    assert not is_completion_claim(found["read_out_if_cancelling_fails"])
     for id_ in (found["proposal_id"], old["proposal_id"], booking_id):
         assert id_ in found["next_step"]
     # Nothing has changed yet, and both proposals can be confirmed.
@@ -478,6 +485,7 @@ async def test_a_cancellation_that_fails_says_what_still_stands(clinic: ClinicCl
         )
     assert "still stands" in failed.value.message
     assert "not moved" in failed.value.message
+    assert "read_out_if_cancelling_fails" in failed.value.message
     assert (await clinic.call("get_booking", {"booking_id": booking_id}))["status"] != "cancelled"
 
 
