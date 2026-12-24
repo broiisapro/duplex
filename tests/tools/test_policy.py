@@ -216,3 +216,31 @@ def test_emergency_wins_over_other_matches() -> None:
 def test_medical_wins_over_off_domain() -> None:
     text = "should I take ibuprofen? also who won the game?"
     assert classify_user_text(text) == "medical"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I play hockey and I pulled a muscle.",
+        "I hurt my knee playing soccer.",
+        "Yes, please. It's from football.",
+        "My son lost his balance at basketball and sprained his ankle.",
+        "I'd like a sports massage before my baseball season.",
+        "Mon fils s'est cassé le bras au hockey le mois passé.",
+    ],
+)
+def test_a_sport_the_caller_plays_is_on_topic(text: str) -> None:
+    assert classify_user_text(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Who won the hockey game?",
+        "Did you watch the football last night?",
+        "What's the basketball score?",
+        "What do you think of the soccer team?",
+    ],
+)
+def test_a_match_is_off_topic(text: str) -> None:
+    assert classify_user_text(text) == "off_domain"
