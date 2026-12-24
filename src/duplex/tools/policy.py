@@ -25,6 +25,7 @@ from typing import Final, Literal
 
 from duplex.asr.normalize import normalize_en
 from duplex.tools.answers import Change, agrees, says_it_works
+from duplex.tools.emergencies import is_emergency
 from duplex.tools.registry import TOOL_NAMES
 
 __all__ = [
@@ -490,7 +491,7 @@ def classify_user_text(text: str) -> GuardrailKind | None:
     business (booking, hours, parking, symptoms offered as context) is ``None``.
     """
     lowered = _normalized(text)
-    if _has_any(lowered, _EMERGENCY_PHRASES):
+    if _has_any(lowered, _EMERGENCY_PHRASES) or is_emergency(text):
         return "emergency"
     if _has_any(lowered, _MEDICAL_PHRASES):
         return "medical"
