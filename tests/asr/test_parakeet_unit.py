@@ -1,6 +1,6 @@
 """ParakeetASR buffering, cadence and reset logic with a stub model (no MLX).
 
-The stub engine replaces the three host-thread model calls, so these tests run
+The stub engine replaces the one host-thread model call, so these tests run
 on any platform and never touch the GPU lock.
 """
 
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from collections.abc import Callable
 
@@ -21,28 +22,32 @@ from duplex.testing.fixtures import drain, frames_from_pcm, silence_frames
 
 
 class StubParakeetASR(ParakeetASR):
-    """ParakeetASR with the MLX calls stubbed out and recorded."""
+    """ParakeetASR with the MLX call stubbed out and recorded.
+
+    Clear ``gate`` to hold the model thread inside a decode until the test sets
+    it again, or until the engine asks the decode to stop.
+    """
 
     def __init__(self, **kwargs: object) -> None:
         kwargs.setdefault("host", ModelHost("stub-parakeet", lambda: object()))
         super().__init__(**kwargs)  # type: ignore[arg-type]
-        self.decoded_chunks: list[int] = []
         self.decoded_batches: list[np.ndarray] = []
-        self.decoders_created = 0
-        self.decoder_delay_s = 0.0
+        self.stopped = 0
+        self.gate = threading.Event()
+        self.gate.set()
 
-    def _new_decoder_blocking(self, model: object) -> object:
-        time.sleep(self.decoder_delay_s)
-        self.decoders_created += 1
-        return object()
-
-    def _decode_blocking(self, decoder: object, model: object, chunk: np.ndarray) -> str:
-        self.decoded_chunks.append(len(chunk))
-        return f"chunk {len(self.decoded_chunks)}"
-
-    def _transcribe_blocking(self, model: object, pcm: np.ndarray) -> str:
+    def _transcribe_blocking(
+        self, model: object, pcm: np.ndarray, stop: Callable[[], bool] | None = None
+    ) -> str:
         self.decoded_batches.append(pcm.copy())
-        return "stub final"
+        text = f"decode {len(self.decoded_batches)}"
+        deadline = time.monotonic() + 10.0
+        while not self.gate.wait(0.001):
+            if stop is not None and stop():
+                self.stopped += 1
+                return "stopped early"
+            assert time.monotonic() < deadline, "the test never released the model thread"
+        return text
 
 
 async def start_consumer(stream: object) -> tuple[asyncio.Task[None], list[ASREvent]]:
@@ -56,30 +61,10 @@ async def start_consumer(stream: object) -> tuple[asyncio.Task[None], list[ASREv
     return task, received
 
 
-async def test_partials_follow_the_300ms_cadence() -> None:
-    engine = StubParakeetASR()
-    stream = engine.open("s1")
-    task, received = await start_consumer(stream)
-
-    frames = silence_frames(30, start_ns=1_000)
-    for frame in frames:
-        await stream.push(frame)
-    await asyncio.sleep(0)
-
-    partials = [event for event in received if event.kind == "partial"]
-    assert len(partials) == 2
-    assert [event.turn_id for event in partials] == [0, 0]
-    assert partials[0].t_mono_ns == frames[14].t_mono_ns
-    assert partials[1].t_mono_ns == frames[29].t_mono_ns
-
-    await stream.aclose()
-    await asyncio.wait_for(task, timeout=1.0)
-
-
 async def settle_until(predicate: Callable[[], bool], *, timeout_s: float = 10.0) -> None:
     """Wait until ``predicate()`` is true.
 
-    The decoder runs on a real thread, so a number of event loop turns says
+    The model runs on a real thread, so a number of event loop turns says
     nothing about whether it has finished.
     """
     deadline = time.monotonic() + timeout_s
@@ -88,42 +73,126 @@ async def settle_until(predicate: Callable[[], bool], *, timeout_s: float = 10.0
         await asyncio.sleep(0.001)
 
 
-@pytest.mark.parametrize("decoder_delay_s", [0.0, 0.05], ids=["fast", "slow-model-thread"])
-async def test_finalize_returns_one_final_and_resets_for_the_next_turn(
-    decoder_delay_s: float,
-) -> None:
-    engine = StubParakeetASR()
-    engine.decoder_delay_s = decoder_delay_s
+def partials(events: list[ASREvent]) -> list[ASREvent]:
+    return [event for event in events if event.kind == "partial"]
+
+
+async def test_each_300ms_of_audio_gives_a_partial_of_the_whole_turn() -> None:
+    engine = StubParakeetASR(lead_pad_ms=0, tail_pad_ms=0)
     stream = engine.open("s1")
     task, received = await start_consumer(stream)
 
-    frames = silence_frames(20, start_ns=0)
-    for frame in frames:
+    frames = silence_frames(30, start_ns=1_000)
+    for frame in frames[:15]:
         await stream.push(frame)
-    await settle_until(lambda: stream._decoder_turn == 0)
-    decoder_turn_zero = stream._decoder
-    assert decoder_turn_zero is not None
-
-    first = await stream.finalize()
-    assert first.kind == "final"
-    assert first.text == "stub final"
-    assert first.turn_id == 0
-    assert first.t_mono_ns == frames[-1].t_mono_ns
-    assert stream._decoder is None, "finalize resets the streaming decoder"
-
-    later = silence_frames(20, start_ns=1_000_000_000)
-    for frame in later:
+    await settle_until(lambda: len(received) == 1)
+    for frame in frames[15:]:
         await stream.push(frame)
-    await settle_until(lambda: stream._decoder_turn == 1)
-    assert stream._decoder is not decoder_turn_zero, "the next turn decodes on a fresh stream"
+    await settle_until(lambda: len(received) == 2)
 
-    second = await stream.finalize()
-    assert second.kind == "final"
-    assert second.turn_id == 1
-    assert second.t_mono_ns == later[-1].t_mono_ns
-    await settle_until(lambda: len([event for event in received if event.kind == "final"]) == 2)
-    finals = [event for event in received if event.kind == "final"]
-    assert finals == [first, second]
+    assert [len(batch) for batch in engine.decoded_batches] == [15 * 320, 30 * 320]
+    assert [event.text for event in partials(received)] == ["decode 1", "decode 2"]
+    assert [event.turn_id for event in received] == [0, 0]
+    assert [event.t_mono_ns for event in received] == [frames[14].t_mono_ns, frames[29].t_mono_ns]
+
+    await stream.aclose()
+    await asyncio.wait_for(task, timeout=1.0)
+
+
+async def test_only_one_partial_is_decoded_at_a_time() -> None:
+    engine = StubParakeetASR(lead_pad_ms=0, tail_pad_ms=0)
+    engine.gate.clear()
+    stream = engine.open("s1")
+    task, received = await start_consumer(stream)
+
+    frames = silence_frames(60)
+    for frame in frames[:15]:
+        await stream.push(frame)
+    await settle_until(lambda: len(engine.decoded_batches) == 1)
+    for frame in frames[15:]:  # three more are due while the first one runs
+        await stream.push(frame)
+        await asyncio.sleep(0)
+    assert engine._host.stats().queue_depth == 0
+
+    engine.gate.set()
+    await settle_until(lambda: len(received) == 5)
+    assert [len(batch) for batch in engine.decoded_batches] == [15 * 320, 60 * 320]
+    # Still an event for each 300 ms: the latest text, until a decode has news.
+    assert [event.text for event in received] == ["", "", "", "decode 1", "decode 2"]
+    times = [event.t_mono_ns for event in received]
+    assert times[:3] == [frames[index].t_mono_ns for index in (29, 44, 59)]
+    assert times == sorted(times)
+
+    await stream.aclose()
+    await asyncio.wait_for(task, timeout=1.0)
+
+
+async def test_a_final_goes_before_another_callers_waiting_partial() -> None:
+    engine = StubParakeetASR(lead_pad_ms=0, tail_pad_ms=0)
+    engine.gate.clear()
+    first, speaking, finishing = (engine.open(name) for name in ("s1", "s2", "s3"))
+    for frame in silence_frames(15):
+        await first.push(frame)
+    await settle_until(lambda: len(engine.decoded_batches) == 1)
+    for frame in silence_frames(15):
+        await speaking.push(frame)
+    await settle_until(lambda: engine._host.stats().queue_depth == 1)
+    for frame in silence_frames(3):
+        await finishing.push(frame)
+    final = asyncio.create_task(finishing.finalize())
+    await settle_until(lambda: engine._host.stats().queue_depth == 2)
+
+    engine.gate.set()
+    await final
+    await settle_until(lambda: len(engine.decoded_batches) == 3)
+    assert [len(batch) // 320 for batch in engine.decoded_batches] == [15, 3, 15]
+
+    for stream in (first, speaking, finishing):
+        await stream.aclose()
+
+
+async def test_finalize_stops_the_partial_that_is_running() -> None:
+    engine = StubParakeetASR()
+    engine.gate.clear()
+    stream = engine.open("s1")
+    task, received = await start_consumer(stream)
+    for frame in silence_frames(15):
+        await stream.push(frame)
+    await settle_until(lambda: len(engine.decoded_batches) == 1)
+
+    finalizing = asyncio.create_task(stream.finalize())
+    await settle_until(lambda: engine.stopped == 1)
+    engine.gate.set()
+    final = await finalizing
+
+    assert final.text == "decode 2"
+    await settle_until(lambda: len(received) == 1)
+    assert received == [final], "the partial that was stopped must not be reported"
+
+    await stream.aclose()
+    await asyncio.wait_for(task, timeout=1.0)
+
+
+async def test_audio_pushed_during_the_final_belongs_to_the_next_turn() -> None:
+    engine = StubParakeetASR(lead_pad_ms=0, tail_pad_ms=0)
+    stream = engine.open("s1")
+    task, received = await start_consumer(stream)
+    first_turn, next_turn = silence_frames(5), silence_frames(8, start_ns=1_000_000_000)
+    for frame in first_turn:
+        await stream.push(frame)
+
+    engine.gate.clear()
+    finalizing = asyncio.create_task(stream.finalize())
+    await settle_until(lambda: len(engine.decoded_batches) == 1)
+    for frame in next_turn:
+        await stream.push(frame)
+    engine.gate.set()
+
+    first, second = await finalizing, await stream.finalize()
+    assert [len(batch) // 320 for batch in engine.decoded_batches] == [5, 8]
+    assert (first.turn_id, first.t_mono_ns) == (0, first_turn[-1].t_mono_ns)
+    assert (second.turn_id, second.t_mono_ns) == (1, next_turn[-1].t_mono_ns)
+    await settle_until(lambda: received == [first, second])
 
     await stream.aclose()
     await asyncio.wait_for(task, timeout=1.0)
@@ -221,13 +290,13 @@ async def test_partials_after_finalize_carry_the_next_turn_id() -> None:
 
     for frame in silence_frames(15, start_ns=0):
         await stream.push(frame)
+    await settle_until(lambda: len(partials(received)) == 1)
     await stream.finalize()
     for frame in silence_frames(15, start_ns=1_000_000_000):
         await stream.push(frame)
-    await asyncio.sleep(0)
+    await settle_until(lambda: len(partials(received)) == 2)
 
-    partials = [event for event in received if event.kind == "partial"]
-    assert {event.turn_id for event in partials} == {0, 1}
+    assert [event.turn_id for event in partials(received)] == [0, 1]
 
     await stream.aclose()
     await asyncio.wait_for(task, timeout=1.0)
@@ -251,33 +320,6 @@ async def test_aclose_ends_the_event_iterator_and_is_idempotent() -> None:
     await stream.aclose()
     await stream.aclose()
     await asyncio.wait_for(task, timeout=1.0)
-
-
-async def test_chunk_queue_is_bounded_and_drops_the_oldest() -> None:
-    engine = StubParakeetASR()
-    stream = engine.open("s1")
-    for index in range(6):
-        stream._enqueue_chunk(np.full(1600, index, dtype=np.int16))
-    assert stream.dropped_chunks == 2
-    queued = [stream._chunks.get_nowait() for _ in range(4)]
-    assert all(chunk is not None for chunk in queued)
-    assert [int(chunk[0] * 32768) for chunk in queued if chunk is not None] == [2, 3, 4, 5]
-
-
-async def test_audio_that_piled_up_is_decoded_in_one_step() -> None:
-    engine = StubParakeetASR()
-    stream = engine.open("s1")
-    for index in range(1, 4):
-        stream._enqueue_chunk(np.full(1600, index, dtype=np.int16))
-
-    first = stream._chunks.get_nowait()
-    assert first is not None
-    merged = stream._take_waiting(first)
-
-    assert [int(merged[at] * 32768) for at in (0, 1600, 3200)] == [1, 2, 3]
-    assert len(merged) == 4800
-    assert stream._chunks.empty()
-    await stream.aclose()
 
 
 async def test_open_records_the_session_id() -> None:

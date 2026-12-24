@@ -12,6 +12,7 @@ import soundfile as sf
 
 from duplex.asr._tdt import GreedyWalk, greedy_text
 from duplex.asr.parakeet import ParakeetASR
+from duplex.core.types import Priority
 
 BLANK = 5
 DURATIONS = [0, 1, 2, 3, 4]
@@ -83,7 +84,6 @@ async def test_the_real_model_gives_the_library_text() -> None:
         import mlx.core as mx
         from parakeet_mlx.audio import get_logmel
 
-        engine._ensure_attention(model, "rel_pos")
         texts = {}
         for path in sorted(FIXTURES.glob("*.wav")):
             pcm, _ = sf.read(path, dtype="float32")
@@ -95,7 +95,9 @@ async def test_the_real_model_gives_the_library_text() -> None:
         return texts
 
     try:
-        texts: dict[str, tuple[str, str]] = await engine._submit(compare)
+        texts: dict[str, tuple[str, str]] = await engine._host.submit(
+            compare, priority=Priority.ASR
+        )
     finally:
         await engine.aclose()
     assert any(expected for _, expected in texts.values())
