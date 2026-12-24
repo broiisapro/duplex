@@ -42,6 +42,11 @@ CLAIMS = [
     "The appointment's been processed.",
     "You're good to go for Tuesday.",
     "I just booked it.",
+    "It's moved to Wednesday at one.",
+    "I've moved your appointment.",
+    "Your appointment has been rescheduled.",
+    "I moved it to Wednesday.",
+    "Your booking is now changed.",
 ]
 
 NON_CLAIMS = [
@@ -58,6 +63,10 @@ NON_CLAIMS = [
     "There is a slot at two with Dana.",
     "Would that work for you?",
     "I couldn't confirm that.",
+    "I can move it to Wednesday.",
+    "Shall I move it?",
+    "I haven't moved anything yet.",
+    "I'll reschedule that for you.",
     "Is your appointment confirmed?",
     "Let me check the schedule.",
     "I can offer Tuesday at ten or two.",
@@ -104,6 +113,10 @@ def test_a_chunk_with_only_a_proposal_and_a_readback_is_not_a_claim() -> None:
 
 def test_the_clarification_itself_is_not_a_claim() -> None:
     assert is_completion_claim(UNCONFIRMED_CLAIM_TEXT) is False
+
+
+def test_the_clarification_is_true_of_a_cancellation_too() -> None:
+    assert "book" not in UNCONFIRMED_CLAIM_TEXT.lower()
 
 
 def test_curly_apostrophes_are_normalised() -> None:
