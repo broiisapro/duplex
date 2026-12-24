@@ -304,15 +304,12 @@ def test_compute_summary_assigns_concurrency_levels_per_session() -> None:
         booking=False,
     )
     records.append(third)
+    for record, level in zip(records, (4, 4, 8), strict=True):
+        record.level = level
     meta = _meta()
     meta.sessions = [4, 8]
 
-    summary = compute_summary(
-        records,
-        meta,
-        _scenarios(),
-        levels={"sess-1": 4, "sess-2": 4, "sess-3": 8},
-    )
+    summary = compute_summary(records, meta, _scenarios())
 
     assert [result.level for result in summary.per_scenario] == [4, 4, 8]
     assert [result.sessions.n for result in summary.per_scenario] == [4, 4, 8]
@@ -320,21 +317,13 @@ def test_compute_summary_assigns_concurrency_levels_per_session() -> None:
     assert summary.sessions == [4, 8]
 
 
-def test_a_record_level_wins_over_the_transitional_mapping() -> None:
+def test_a_call_without_a_level_counts_as_level_1() -> None:
     records = _records()
-    for record in records:
-        record.level = 8
-    meta = _meta()
-    meta.sessions = [4, 8]
+    assert all(record.level is None for record in records)
 
-    summary = compute_summary(
-        records,
-        meta,
-        _scenarios(),
-        levels={"sess-1": 4, "sess-2": 4},
-    )
+    summary = compute_summary(records, _meta(), _scenarios())
 
-    assert [result.level for result in summary.per_scenario] == [8, 8]
+    assert [result.level for result in summary.per_scenario] == [1, 1]
 
 
 # --- README table -----------------------------------------------------------
