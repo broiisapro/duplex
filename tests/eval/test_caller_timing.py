@@ -3,8 +3,8 @@
 The pacing test is the PRD's named regression test: injected frames must follow
 one fixed 20 ms grid with p95 jitter at most 5 ms over 10 s. It is a real-time
 measurement (a starved machine would fail it), so it is marked ``realtime`` and
-``slow`` and skipped when ``CI`` is set; the orchestrator runs it on an idle
-machine (decision K32).
+``slow`` and skipped when ``CI`` is set. Run it on an idle
+machine.
 
 The HTTP tests use ``httpx.MockTransport``: no server, no sockets.
 """

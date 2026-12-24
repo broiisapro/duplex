@@ -14,12 +14,14 @@ from typing import Any
 
 import pytest
 
+from duplex.agent import factory
 from duplex.agent.factory import EngineSet, build_session, load_engines
 from duplex.agent.ports import NullTracer
 from duplex.core.clock import FakeClock
 from duplex.core.config import Settings
+from duplex.core.types import ASREvent
 from duplex.llm.recorded import RecordedProvider
-from duplex.testing.fakes import FakeASR, FakeTransport, FakeTTS
+from duplex.testing.fakes import FakeASR, FakeASRStream, FakeTransport, FakeTTS
 from duplex.testing.fixtures import silence_frames
 from duplex.transport.loopback import loopback_pair
 
@@ -117,6 +119,43 @@ async def test_build_session_applies_the_config_override() -> None:
         await session.close("test")
     finally:
         await engines.aclose()
+
+
+async def test_the_real_profile_has_used_every_model_before_the_first_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Models load on first use, which must not happen while a caller waits."""
+    used: list[str] = []
+
+    class Recogniser(FakeASR):
+        def open(self, session_id: str) -> FakeASRStream:
+            stream = super().open(session_id)
+            finalize = stream.finalize
+
+            async def noted() -> ASREvent:
+                assert stream._pushed_ns > 0  # without audio there is nothing to decode
+                used.append("asr")
+                return await finalize()
+
+            monkeypatch.setattr(stream, "finalize", noted)
+            return stream
+
+    class Voice(FakeTTS):
+        async def warm_up(self) -> None:
+            used.append("tts")
+
+        async def aclose(self) -> None:
+            pass
+
+    async def warm_up_llm(*_args: Any) -> None:
+        used.append("llm")
+
+    monkeypatch.setattr(factory, "_real_asr", lambda *_args: Recogniser())
+    monkeypatch.setattr(factory, "KokoroTTS", Voice)
+    monkeypatch.setattr(factory, "_warm_up_llm", warm_up_llm)
+    engines = await load_engines(Settings(), "real", env={})
+    await engines.aclose()
+    assert sorted(used) == ["asr", "llm", "tts"]
 
 
 @pytest.mark.mlx

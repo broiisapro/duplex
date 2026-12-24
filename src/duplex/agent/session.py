@@ -148,6 +148,9 @@ INBOUND_FRAME_NS: Final = 20_000_000
 ANSWER_OVERLAP_MS: Final = 1_000
 #: How long a session waits for the caller's first frame or ``client.hello``.
 CALLER_JOIN_TIMEOUT_MS: Final = 5_000
+#: Longest wait for the recogniser's final before the caller is asked to say it
+#: again. With several calls at once, a model was waited for up to about 1.1 s.
+FINAL_TRANSCRIPT_TIMEOUT_MS: Final = 5_000
 #: Agent audio the echo canceller may hold beyond the playback lookahead.
 ECHO_BACKLOG_SLACK_MS: Final = 200
 #: Every stage of the ``StagesMs`` model; only stages the tracer measured are sent.
@@ -903,7 +906,36 @@ class AgentSession:
         pass for the yes that confirms a booking.
         """
         if self._asr_stream is not None:
-            await self._asr_stream.finalize()
+            await self._final_transcript(self._asr_stream)
+
+    async def _final_transcript(self, stream: ASRStream) -> ASREvent | None:
+        """The recogniser's final, or ``None`` when it fails or takes too long.
+
+        The main loop waits here, so a recogniser that never answers would leave
+        the caller in silence, and nobody would notice when they hang up.
+        """
+        try:
+            async with asyncio.timeout(None) as limit:
+                watch = asyncio.create_task(self._end_the_wait(limit))
+                try:
+                    return await stream.finalize()
+                finally:
+                    watch.cancel()
+        except Exception:
+            if not self._closing_event.is_set():
+                logger.exception("session %s: no final transcript", self.session_id)
+        return None
+
+    async def _end_the_wait(self, limit: asyncio.Timeout) -> None:
+        """Let ``limit`` expire when the final takes too long or the session closes."""
+        late = asyncio.ensure_future(self._clock.sleep(FINAL_TRANSCRIPT_TIMEOUT_MS / 1000))
+        closing = asyncio.ensure_future(self._closing_event.wait())
+        try:
+            await asyncio.wait({late, closing}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            late.cancel()
+            closing.cancel()
+        limit.reschedule(asyncio.get_running_loop().time())
 
     def _mark_end_of_turn(self, turn_id: int, eot: EndOfTurnPort) -> None:
         """Record the endpointing marks of a committed turn.
@@ -924,22 +956,25 @@ class AgentSession:
         self._machine.handle("user_turn_committed", eot.decided_ns)
         assert self._machine.turn_id == turn_id
         assert self._asr_stream is not None
-        final = await self._asr_stream.finalize()
+        final = await self._final_transcript(self._asr_stream)
+        if final is None and self._closing_event.is_set():
+            return
+        text = final.text if final is not None else ""
         asr_final_ns = self._clock.now_ns()
         self.turns_committed += 1
-        self._history.append_user_turn(final.text, turn_id=turn_id)
+        self._history.append_user_turn(text, turn_id=turn_id)
         self._emit(
             TranscriptFinalEvent(
                 session_id=self.session_id,
                 seq=self._next_seq(),
                 turn_id=turn_id,
-                text=final.text,
+                text=text,
             )
         )
-        self._tracer.begin_turn(turn_id, user_text=final.text, engines=self._engines)
+        self._tracer.begin_turn(turn_id, user_text=text, engines=self._engines)
         self._mark_end_of_turn(turn_id, eot)
         self._tracer.mark("asr_final", turn_id, asr_final_ns)
-        kind = classify_user_text(final.text)
+        kind = classify_user_text(text)
         if kind is not None:
             self._emit(
                 GuardrailEvent(
@@ -953,7 +988,7 @@ class AgentSession:
             # No LLM: the emergency script is spoken verbatim and the call ends.
             await self._start_turn(turn_id, fixed_text=EMERGENCY_TEXT, end_call_after=True)
             return
-        await self._start_turn(turn_id, fixed_text=None)
+        await self._start_turn(turn_id, fixed_text=NO_REPLY_TEXT if final is None else None)
 
     async def _start_opening_turn(self) -> None:
         """Speak the AI disclosure as turn 0 (FR-1.27)."""

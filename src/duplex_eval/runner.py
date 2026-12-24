@@ -1,7 +1,7 @@
-"""Run orchestration: suites, concurrency levels, clinic resets and results.
+"""Running suites: concurrency levels, clinic resets and results.
 
 ``duplex-eval run`` executes a named suite through simulated callers and writes
-one run directory via agent j's ``write_run``: ``summary.json``,
+one run directory via :func:`duplex_eval.report.write_run`: ``summary.json``,
 ``report.md`` and one compact JSON record per call.
 
 Transports:
@@ -96,8 +96,10 @@ __all__ = [
     "load_suite_plan",
     "parse_levels",
     "parse_only",
+    "reset_clinic",
     "run_suite",
     "select_scenarios",
+    "server_health",
     "validate_options",
 ]
 
@@ -205,7 +207,7 @@ class RunOptions:
 
 @dataclass(frozen=True, slots=True)
 class SessionRuntimeStats:
-    """One session's server-side runtime counters (wave-05 interfaces section 2).
+    """One session's server-side runtime counters.
 
     Fetched from ``GET /api/sessions/{id}/stats`` after the call. ``outbound``
     counts frames handed to the transport; ``late`` those handed over more than
@@ -436,7 +438,7 @@ def load_suite_plan(
 ) -> SuitePlan:
     """Load a suite by name (or YAML path) and resolve its scenarios.
 
-    Uses agent j's loader when it is on main (``duplex_eval.scenarios``);
+    Uses the loader in :mod:`duplex_eval.scenarios` when it can be imported;
     otherwise a minimal reader understands the same suite file shape. A
     ``name`` that is an existing YAML path is accepted (tests and ad-hoc
     suites), and its scenarios resolve from ``scenarios_dir``.
@@ -565,7 +567,7 @@ def build_synth(options: RunOptions) -> CallerSynthesizer:
 # --- clinic -----------------------------------------------------------------
 
 
-async def _reset_clinic(
+async def reset_clinic(
     client: httpx.AsyncClient, clinic_url: str, *, seed: int, today: str
 ) -> str | None:
     """Reset the clinic calendar; returns an error string when unavailable."""
@@ -591,8 +593,8 @@ class ClinicProcess:
     """A clinic the runner may have started for this run.
 
     ``started`` is true only when this process launched the clinic; a clinic
-    that was already healthy is never stopped by the runner (decision K31:
-    never signal a process you did not start).
+    that was already healthy is never stopped by the runner, because
+    somebody else may be using it.
     """
 
     url: str
@@ -765,7 +767,8 @@ def _server_config_sha256(health: Mapping[str, Any]) -> str | None:
     return None
 
 
-async def _health(client: httpx.AsyncClient, agent_url: str) -> dict[str, Any] | None:
+async def server_health(client: httpx.AsyncClient, agent_url: str) -> dict[str, Any] | None:
+    """The body of ``GET /api/health``; ``None`` when the server doesn't answer."""
     try:
         response = await client.get(f"{agent_url}/api/health")
     except httpx.HTTPError:
@@ -795,7 +798,7 @@ async def _wait_until_ended(client: httpx.AsyncClient, agent_url: str, others: i
     """
     deadline = time.monotonic() + SESSION_END_WAIT_S
     while True:
-        left = _open_calls(await _health(client, agent_url)) - others
+        left = _open_calls(await server_health(client, agent_url)) - others
         if left <= 0:
             return 0
         if time.monotonic() >= deadline:
@@ -1153,7 +1156,7 @@ async def run_suite(
                 warnings.append(f"clinic: {clinic_handle.error}")
         async with httpx.AsyncClient(timeout=10.0) as client:
             if options.transport == "livekit":
-                health_payload = await _health(client, agent_url)
+                health_payload = await server_health(client, agent_url)
                 if health_payload is None:
                     raise RunError(
                         f"no agent server at {agent_url} (GET /api/health failed); "
@@ -1189,7 +1192,7 @@ async def run_suite(
                             )
                             continue
                         if options.reset_clinic:
-                            reset_error = await _reset_clinic(
+                            reset_error = await reset_clinic(
                                 client,
                                 clinic_url,
                                 seed=plan.clinic_seed,
@@ -1247,7 +1250,7 @@ async def run_suite(
                                 warnings.append(f"the run stopped early: {stopped}")
                 level_health = health_payload
                 if options.transport == "livekit":
-                    level_health = await _health(client, agent_url) or health_payload
+                    level_health = await server_health(client, agent_url) or health_payload
                 stats[level] = replace(
                     compute_level_stats(
                         level,

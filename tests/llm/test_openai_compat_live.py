@@ -1,7 +1,7 @@
 """Opt-in live smoke test for the remote OpenAI-compatible endpoint.
 
 Never runs in CI: every test skips unless ``LLM_BASE_URL``, ``LLM_API_KEY``
-and ``LLM_MODEL`` are all set in the environment (decision S5 — the default
+and ``LLM_MODEL`` are all set in the environment (the default
 everywhere is the local model; this exercises the optional comparison path).
 
 Run explicitly with, for example::

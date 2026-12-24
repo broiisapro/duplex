@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import subprocess
+import sys
 from collections.abc import Callable
 from functools import partial
 from typing import Any, cast
@@ -466,3 +468,17 @@ async def test_a_consented_session_writes_the_three_files(
         assert len(mix) == 480
     finally:
         await manager.aclose()
+
+
+def test_the_livekit_library_is_loaded_before_the_first_call() -> None:
+    """Loading it takes 0.1 s or more, and blocks the sound of every other call."""
+    script = (
+        "from livekit.rtc._ffi_client import FfiClient\n"
+        "from duplex.core.config import Settings\n"
+        "from duplex.server.session_manager import SessionManager\n"
+        "assert FfiClient._instance is None\n"
+        "SessionManager(None, Settings())\n"
+        "assert FfiClient._instance is not None, 'the first call has to load it'\n"
+    )
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

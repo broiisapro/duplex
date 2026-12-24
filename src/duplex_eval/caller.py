@@ -80,7 +80,7 @@ class SessionOffer:
 
 @dataclass(frozen=True, slots=True)
 class EvalScript:
-    """The per-session fake-engine script (wave-05 interfaces section 1).
+    """The per-session script for a server with fake engines.
 
     A fake-engine server has no scenario context, so the caller supplies the
     committed user turns the session's ``FakeASR`` should return, plus the
@@ -234,8 +234,8 @@ class LiveKitChannel:
         """Join the room and subscribe to the agent track (the caller track is not published yet).
 
         Publishing the caller's microphone track makes the SDK send its initial
-        silent frames, which is the server's signal to start the disclosure
-        (K45). A caller must finish subscribing to the agent's audio first, or
+        silent frames, which is the server's signal to start the disclosure.
+        A caller must finish subscribing to the agent's audio first, or
         it loses the start of the disclosure; :meth:`publish` is therefore a
         separate step after :meth:`wait_for_agent_audio`.
         """
@@ -322,7 +322,7 @@ class LiveKitChannel:
 
         LiveKit sends nothing to a participant that has not subscribed yet, so
         the caller must be listening before it starts publishing speech. The
-        session starts its disclosure on the caller's first frame (K45); a
+        session starts its disclosure on the caller's first frame; a
         caller that publishes before subscribing loses the start of it.
         """
         try:
