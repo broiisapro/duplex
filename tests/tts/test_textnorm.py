@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from duplex.agent.prompts import EMERGENCY_TEXT
 from duplex.tts.textnorm import normalize_for_tts
 
 CASES: list[tuple[str, str, str]] = [
@@ -113,6 +114,26 @@ CASES: list[tuple[str, str, str]] = [
 )
 def test_normalize_for_tts_table(text: str, expected: str) -> None:
     assert normalize_for_tts(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Please hang up and call 911 now.", "Please hang up and call nine one one now."),
+        ("Call 911.", "Call nine one one."),
+        ("Call or text 988, any time.", "Call or text nine eight eight, any time."),
+        ("For advice, call 811.", "For advice, call eight one one."),
+        ("That is $911.", "That is nine hundred eleven dollars."),
+        ("911.5", "nine hundred eleven point five"),
+        ("1911", "one thousand nine hundred eleven"),
+    ],
+)
+def test_emergency_numbers_are_read_digit_by_digit(text: str, expected: str) -> None:
+    assert normalize_for_tts(text) == expected
+
+
+def test_the_emergency_reply_says_nine_one_one() -> None:
+    assert "call nine one one" in normalize_for_tts(EMERGENCY_TEXT)
 
 
 def test_normalize_for_tts_is_deterministic() -> None:
