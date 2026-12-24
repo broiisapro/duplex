@@ -29,6 +29,7 @@ lint:
 	$(UV) run ruff check .
 	$(UV) run ruff format --check .
 	$(UV) run mypy --platform darwin
+	$(UV) run python scripts/source_rules.py
 	@if [ ! -d web/node_modules ]; then echo "lint: web dependencies are missing - run 'make setup' first"; exit 1; fi
 	cd web && $(PNPM) typecheck
 	cd web && $(PNPM) lint
