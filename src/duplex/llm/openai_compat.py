@@ -1,4 +1,4 @@
-"""The optional remote OpenAI-compatible provider (PRD FR-1.7; decision S5).
+"""The optional remote OpenAI-compatible provider (PRD FR-1.7).
 
 Streams ``POST {LLM_BASE_URL}/chat/completions`` with SSE and maps the wire
 format to the frozen :class:`~duplex.core.protocols.LLMProvider` semantics.

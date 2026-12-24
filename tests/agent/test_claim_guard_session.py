@@ -1,4 +1,4 @@
-"""The session's unconfirmed-claim guard (K35).
+"""The session's unconfirmed-claim guard.
 
 A scripted provider that announces a completed booking without calling
 ``confirm_booking`` must not be heard saying so: the chunk is replaced by the

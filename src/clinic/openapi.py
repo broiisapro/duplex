@@ -1,7 +1,7 @@
 """The committed OpenAPI document for the fictional clinic API.
 
 ``schemas/clinic.openapi.json`` is the frozen contract between the clinic app
-and its clients (the ``ClinicClient`` tool backend in wave 03). It is built
+and its clients (the agent's ``ClinicClient``). It is built
 from ``create_app(admin=True).openapi()`` so the admin routes are documented
 (their descriptions say they only exist when ``CLINIC_ADMIN=1``), serialised
 with sorted keys and a trailing newline so the document is byte-identical on
