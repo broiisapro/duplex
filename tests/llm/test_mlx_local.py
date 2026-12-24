@@ -32,6 +32,7 @@ from duplex.llm.mlx_local import (
     _to_chat_tool,
     _TokenBridge,
 )
+from duplex.tools.registry import TOOL_SPECS
 
 FIND_SLOTS_TOOLS: list[ToolSpec] = [
     ToolSpec(
@@ -263,6 +264,31 @@ async def test_find_slots_tool_call_from_a_real_prompt() -> None:
     for call in calls:
         assert isinstance(json.loads(call.args_json), dict)
     assert isinstance(events[-1], Done)
+
+
+@pytest.mark.mlx
+@pytest.mark.parametrize(
+    ("said", "first_tool"),
+    [
+        ("Hi, I'd like an initial assessment on Tuesday. What times are free?", "find_slots"),
+        ("I'd like to book an initial assessment for next Tuesday afternoon.", "find_slots"),
+        ("Do you have a sports massage on Friday morning?", "find_slots"),
+        ("How much is a sports massage?", "get_services"),
+        ("What services do you have?", "get_services"),
+    ],
+)
+async def test_the_services_are_only_looked_up_when_the_caller_asks_about_them(
+    said: str, first_tool: str
+) -> None:
+    """Looking them up before every search costs the caller a whole extra reply."""
+    provider = MLXLocalProvider(max_tokens=128)
+    messages = [
+        Message(role="system", content=system_prompt("2026-10-18")),
+        Message(role="user", content=said),
+    ]
+    events = await _collect(provider, messages, list(TOOL_SPECS))
+    calls = [event.name for event in events if isinstance(event, ToolCallEvent)]
+    assert calls == [first_tool]
 
 
 @pytest.mark.mlx

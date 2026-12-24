@@ -1,8 +1,7 @@
 # Duplex agent configuration.
 #
-# Single owner from wave 04 onward: the session workstream
-# (src/duplex/agent/settings_file.py). One validated file for the whole
-# pipeline; `DUPLEX_CONFIG` overrides this path, and `DUPLEX_AGENT_CONFIG`
+# One file for the whole pipeline, read and checked by
+# src/duplex/agent/settings_file.py. `DUPLEX_CONFIG` overrides this path, and `DUPLEX_AGENT_CONFIG`
 # (or `duplex serve --config <toml>`) overlays a second file whose keys win,
 # so a tuning run names only the parameter it is sweeping:
 #

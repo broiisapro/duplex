@@ -1,4 +1,4 @@
-"""The engine set and session factory (interfaces §2; K26).
+"""The engine set and session factory.
 
 The fake profile runs everywhere (real Silero + Smart Turn over ONNX, the rest
 in-memory) and is exercised end to end on an in-memory transport; the real
@@ -30,7 +30,7 @@ async def drive_disclosure(session: Any, caller: Any, clock: FakeClock) -> None:
     """Run the session until its first ``agent.text`` (the disclosure) landed.
 
     The caller sends one silent frame first: the session only opens after the
-    caller is present (K45).
+    caller is present.
     """
     caller.send_audio_nowait(silence_frames(1, start_ns=clock.now_ns())[0])
     task = asyncio.create_task(session.run())

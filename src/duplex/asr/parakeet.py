@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any, Final
 import numpy as np
 
 from duplex.asr._tdt import greedy_text, latin_tokens
+from duplex.audio.levels import windowed_dbfs
 from duplex.core.cancel import CancelToken
 from duplex.core.clock import Clock, MonotonicClock
 from duplex.core.types import ASREvent, AudioFrame, Priority
@@ -59,6 +60,10 @@ DEFAULT_MAX_TURN_SECONDS: Final = 15.0
 #: clip tried and 100 ms was not.
 DEFAULT_LEAD_PAD_MS: Final = 300
 DEFAULT_TAIL_PAD_MS: Final = 300
+#: Silence behind the last sound for a second try, before the tail pad. Of 180
+#: clips of one or two words, 2 came out empty with this much, 10 with none and
+#: 16 with 1500 ms.
+_SILENCE_AFTER_SHORT_WORD_MS: Final = 1000
 #: Samples per second of inbound audio.
 _SAMPLE_RATE: Final = 16000
 _EVENT_QUEUE_MAX: Final = 64
@@ -150,6 +155,23 @@ class ParakeetASR:
         )
 
 
+def _with_silence_after(pcm: np.ndarray, silence_ms: int) -> np.ndarray | None:
+    """The turn with ``silence_ms`` after its last sound: cut, or made longer.
+
+    A sound is a 20 ms window louder than halfway (in dB) between the quietest
+    and the loudest part of the turn. None if there is no sound, or if the
+    silence already has that length.
+    """
+    levels = windowed_dbfs(pcm, _SAMPLE_RATE, 20)
+    if levels.size == 0 or levels.max() == levels.min():
+        return None
+    sounds = np.flatnonzero(levels > (levels.max() + levels.min()) / 2)
+    length = (int(sounds[-1]) + 1) * _SAMPLE_RATE // 50 + _SAMPLE_RATE * silence_ms // 1000
+    if length == len(pcm):
+        return None
+    return np.pad(pcm[:length], (0, max(0, length - len(pcm))))
+
+
 class _ParakeetStream:
     """One caller turn at a time of recognition on one model host."""
 
@@ -213,10 +235,18 @@ class _ParakeetStream:
 
         The final carries the time of the last frame pushed; the silence added
         around the audio doesn't count.
+
+        After a short word, the length of the silence behind it decides whether
+        the model returns the word or nothing. So an empty final is decoded once
+        more, with as much silence as short words need.
         """
         turn_id, frames, t_mono_ns = self._turn_id, self._turn_arrays, self._last_frame_ns
         self._start_next_turn()
         text = await self._engine._decode(frames, partial=False) if frames else ""
+        if frames and not text:
+            retimed = _with_silence_after(np.concatenate(frames), _SILENCE_AFTER_SHORT_WORD_MS)
+            if retimed is not None:
+                text = await self._engine._decode([retimed], partial=False)
         final = ASREvent(kind="final", text=text, t_mono_ns=t_mono_ns, turn_id=turn_id)
         await self._events.put(final)
         return final

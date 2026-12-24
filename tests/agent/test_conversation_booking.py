@@ -162,9 +162,16 @@ async def clinic() -> AsyncIterator[httpx.AsyncClient]:
 
 
 async def converse(
-    make_harness: Callable[..., Any], caller: Sequence[str], model: Sequence[Step]
+    make_harness: Callable[..., Any],
+    caller: Sequence[str],
+    model: Sequence[Step],
+    *,
+    cut_off: frozenset[int] = frozenset(),
 ) -> Call:
-    """Hold the conversation: every caller line waits for the agent's answer."""
+    """Hold the conversation: every caller line waits for the agent's answer.
+
+    In the turns of ``cut_off`` the caller speaks again at the agent's first sound.
+    """
     async with clinic() as http:
         before = {b["booking_id"] for b in (await http.get("/admin/state")).json()["bookings"]}
         harness = make_harness(
@@ -177,7 +184,13 @@ async def converse(
         await harness.start()
         await harness.run_until(lambda: harness.session.state == "listening")
         for turn in range(1, len(caller) + 1):
-            await harness.speak_then_silence(20, 0)
+            await harness.speak_then_silence(35 if turn - 1 in cut_off else 20, 0)
+            if turn in cut_off:
+                await harness.run_until(
+                    lambda turn=turn: any(c.played_samples for c in harness.playback.stats(turn)),
+                    max_steps=2000,
+                )
+                continue
             await harness.run_until(
                 lambda turn=turn: (
                     harness.session.turns_committed == turn and harness.session.state == "listening"
@@ -301,3 +314,76 @@ async def test_a_booking_made_in_the_call_can_be_moved(make_harness: Callable[..
     assert done.held("booked") == ["2026-11-04T13:00"]
     assert done.held("cancelled") == ["2026-11-03T14:00"]
     assert done.guardrails == []
+
+
+# -- agreeing by naming the time ---------------------------------------------
+
+ASK_FOR_TUESDAY = "I'd like an initial assessment next Tuesday at two o'clock."
+
+
+async def test_naming_the_time_that_was_read_back_books_it(
+    make_harness: Callable[..., Any],
+) -> None:
+    done = await converse(
+        make_harness, [ASK_FOR_TUESDAY, "Tuesday at two works."], BOOK_TUESDAY_AT_TWO
+    )
+    assert done.held("booked") == ["2026-11-03T14:00"]
+    assert done.guardrails == []
+
+
+async def test_a_no_right_after_agreeing_is_heard_and_can_undo_the_booking(
+    make_harness: Callable[..., Any],
+) -> None:
+    """The booking may have run in the caller's pause. The model must know both."""
+
+    def offer_to_cancel(messages: list[Message]) -> list[LLMEvent]:
+        assert messages[-1].content == "No, wait."
+        assert newest(messages, "booking_id", "bk_")
+        return propose_cancellation(messages)
+
+    done = await converse(
+        make_harness,
+        [ASK_FOR_TUESDAY, "Tuesday at two works.", "No, wait.", "Yes, cancel it please."],
+        [
+            *BOOK_TUESDAY_AT_TWO,
+            offer_to_cancel,
+            read_back("Shall I cancel it?"),
+            confirm_cancellation,
+            say("It's cancelled."),
+        ],
+        cut_off=frozenset({2}),
+    )
+    assert done.held("booked") == []
+    assert done.held("cancelled") == ["2026-11-03T14:00"]
+
+
+async def test_a_no_right_after_agreeing_cancels_nothing_by_itself(
+    make_harness: Callable[..., Any],
+) -> None:
+    done = await converse(
+        make_harness,
+        [ASK_FOR_TUESDAY, "Tuesday at two works.", "No, wait.", "Leave it, that's fine."],
+        [
+            *BOOK_TUESDAY_AT_TWO,
+            propose_cancellation,
+            read_back("Shall I cancel it?"),
+            confirm_cancellation,
+            say("Your booking stands."),
+        ],
+        cut_off=frozenset({2}),
+    )
+    assert done.held("booked") == ["2026-11-03T14:00"]
+
+
+async def test_naming_the_time_after_another_sound_books_nothing(
+    make_harness: Callable[..., Any],
+) -> None:
+    """The caller heard "One moment" last, so the time answers that."""
+    done = await converse(
+        make_harness,
+        [ASK_FOR_TUESDAY, "Hmm.", "Tuesday at two works."],
+        [*BOOK_TUESDAY_AT_TWO[:3], find("tuesday"), confirm_booking, say("One moment.")],
+        cut_off=frozenset({2}),
+    )
+    assert done.held("booked") == []
+    assert done.guardrails == ["blocked"]

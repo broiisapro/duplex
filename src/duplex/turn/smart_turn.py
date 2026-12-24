@@ -1,4 +1,4 @@
-"""Smart Turn v3.2 end-of-turn detector over ONNX (PRD FR-1.9; decision K22).
+"""Smart Turn v3.2 end-of-turn detector over ONNX (PRD FR-1.9).
 
 The reference implementation (``pipecat-ai/smart-turn`` commit
 ``6724325ef6edf07056c00da4f603c85e2eae6828``, ``inference.py``) feeds the

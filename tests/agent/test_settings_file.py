@@ -1,4 +1,4 @@
-"""The validated ``config/agent.toml`` load path (K26)."""
+"""The validated ``config/agent.toml`` load path."""
 
 from __future__ import annotations
 

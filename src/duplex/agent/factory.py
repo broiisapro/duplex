@@ -1,4 +1,4 @@
-"""One shared engine set per process and one pipeline per session (K26, §2).
+"""One shared engine set per process and one pipeline per session.
 
 ``load_engines(settings, profile)`` resolves the process-level choice once:
 which ASR engine, which LLM provider and whether the real MLX models or the
@@ -10,7 +10,7 @@ endpointer over the shared detector, the LLM provider instance (the prompt
 cache is per session), the :class:`~duplex.tools.policy.ToolPolicy`, and the
 :class:`~duplex.agent.session.AgentSession` itself.
 
-Profiles (interfaces §2):
+Profiles:
 
 * ``real``: Silero VAD + Smart Turn + Parakeet (or Whisper via
   ``DUPLEX_ASR``) + Kokoro (warmed up) + the provider from
@@ -22,7 +22,7 @@ Profiles (interfaces §2):
 Component tuning (VAD thresholds, endpointing, budgets, sampling, voice) comes
 from ``config/agent.toml`` through :mod:`duplex.agent.settings_file`.
 
-Eval scripts (decision K43): a fake-profile set can produce a per-session copy
+Eval scripts: a fake-profile set can produce a per-session copy
 through :meth:`EngineSet.with_fake_scripts`, which swaps only the ASR (a fresh
 ``FakeASR`` over that call's scripted turns) and, when one is given, the LLM
 (a ``RecordedProvider`` over that call's fixture directory). Everything else —
@@ -87,7 +87,7 @@ DEFAULT_LLM_MODEL: Final = "qwen3-4b"
 
 @dataclass(frozen=True, slots=True)
 class FakeScripts:
-    """One session's eval script for the fake engine profile (decision K43).
+    """One session's eval script for the fake engine profile.
 
     ``asr_turns`` become that session's ``FakeASR`` transcripts, one per
     committed caller turn (empty once the script is exhausted).
@@ -102,7 +102,7 @@ class FakeScripts:
 
 @dataclass
 class EngineSet:
-    """The process-wide engines shared by every session (interfaces §2)."""
+    """The process-wide engines shared by every session."""
 
     profile: EngineProfile
     names: Mapping[str, str]
@@ -242,7 +242,7 @@ def build_session(
     config: SessionConfig | None = None,
     on_recording_changed: Callable[[bool], None] | None = None,
 ) -> AgentSession:
-    """Build one session over the shared engines (interfaces §2)."""
+    """Build one session over the shared engines."""
     session_config = config if config is not None else engines.session_config
     if session_config.session_id != session_id:
         session_config = replace(session_config, session_id=session_id)

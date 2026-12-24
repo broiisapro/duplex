@@ -1,4 +1,4 @@
-"""The agent's single TOML configuration file (K26; PRD section 5).
+"""The agent's single TOML configuration file (PRD section 5).
 
 ``config/agent.toml`` is the one file a human edits to tune the pipeline. Every
 section maps onto an existing typed configuration object:
@@ -30,8 +30,6 @@ by the explicit checks below for the frozen ``SessionConfig``, which has no
 :meth:`AgentFileConfig.fingerprint` is the SHA-256 of the effective values
 (base plus overlay), which is what the server reports in ``/api/health`` and
 what identifies a tuning point in a run record.
-
-From wave 04 the session workstream owns this file (recorded in its header).
 """
 
 from __future__ import annotations
