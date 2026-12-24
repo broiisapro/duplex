@@ -8,7 +8,8 @@ can't know what was asked, which goes wrong in two ways:
   back, a clause that only repeats it is left out before the rest is judged.
   The rest must still be a clear yes: "Cancel it." alone is not.
 * "Four thirty works. Yes." sounds like a yes, but not to two o'clock. An answer
-  that names another day, time or practitioner never counts.
+  that names another service, date, day, time or practitioner never counts, and
+  neither does one that asks for "next week" or "the other one".
 """
 
 from __future__ import annotations
@@ -59,6 +60,36 @@ _NUMBERS: Final = {
     )
 } | {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50}
 _FIRST_MORNING_HOUR: Final = 7
+_MONTH: Final = (
+    r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
+)
+_NTH: Final = r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)"
+_DAY_OF_MONTH: Final = (
+    rf"(?:(?:twenty|thirty) {_NTH}|{_NTH}|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth"
+    r"|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|thirtieth)"
+)
+#: Spoken dates. A day without its month counts only after "on" or a weekday, or
+#: when it can't be the place in a list: "the first one works" is no date.
+_DATES: Final = tuple(
+    re.compile(pattern)
+    for pattern in (
+        rf"\b(?P<month>{_MONTH}) (?:the )?(?P<day>{_DAY_OF_MONTH})\b",
+        rf"\b(?:the )?(?P<day>{_DAY_OF_MONTH}) of (?P<month>{_MONTH})\b",
+        rf"\b(?:on|{_WEEKDAY}) the (?P<day>{_DAY_OF_MONTH})\b",
+        rf"\bthe (?P<day>(?!(?:first|second|third)\b){_DAY_OF_MONTH})\b",
+    )
+)
+_FIRST_EVENING_HOUR: Final = 5
+#: What callers call the clinic's services.
+_SERVICES: Final = re.compile(
+    r"\b(?:(?:(?:initial|vestibular) )?assessment|(?:(?:sports|therapeutic) )?massage"
+    r"|follow up|acupuncture)\b"
+)
+#: Asking for something else without naming a day or a time.
+_SOMETHING_ELSE: Final = re.compile(
+    r"\b(?:(?:next|following) week|week after|tomorrow|earlier|sooner"
+    r"|other (?:one|day|time|slot|week)|forget (?:it|that|about))\b"
+)
 #: "with me" is about the caller, not about a practitioner.
 _NOT_A_NAME: Final = frozenset(
     {"me", "that", "this", "it", "you", "us", "the", "my", "a", "an", "pleasure"}
@@ -78,18 +109,28 @@ _TARGET_WORDS: Final = frozenset({"on", "at", "next", "this"})
 
 @dataclass(frozen=True, slots=True)
 class Change:
-    """The day, time and practitioner of one appointment, as normalised words."""
+    """The day, time and practitioner of one appointment, as normalised words.
+
+    ``date`` is its month and day ("november third"). It and ``service`` are ""
+    when they aren't known.
+    """
 
     weekday: str
     time: str
     practitioner: str
+    date: str = ""
+    service: str = ""
 
     def differs(self, said: str) -> bool:
-        """Whether ``said`` names a day, time or practitioner that isn't this one."""
+        """Whether ``said`` names something about the appointment that isn't this one."""
         if any(day != self.weekday for day in re.findall(rf"\b{_WEEKDAY}\b", said)):
             return True
         own = next(_times(self.time), None)
         if any(own is None or not _same_time(time, own) for time in _times(said)):
+            return True
+        if self.service and any(name not in self.service for name in _SERVICES.findall(said)):
+            return True
+        if _another_date(self.date, said) or (own is not None and _in_another_part(own, said)):
             return True
         names = {*self.practitioner.split(), *_NOT_A_NAME}
         return any(name not in names for name in re.findall(r"\bwith (?:dr )?(\w+)", said))
@@ -116,7 +157,7 @@ def agrees(answer: str, change: Change, *, cancels: bool, moves_from: Change | N
             if echo["yes"]:
                 kept.append(echo["yes"].strip())
             continue
-        if change.differs(clause):
+        if change.differs(clause) or _SOMETHING_ELSE.search(clause):
             return False
         kept.append(clause)
     if repeated:
@@ -160,15 +201,15 @@ def _is_yes(text: str) -> bool:
 
 
 def _is_this_move(echo: re.Match[str], new: Change, old: Change) -> bool:
-    if echo["origin"] and old.differs(echo["origin"]):
+    if echo["origin"] and old.differs(f"on {echo['origin']}"):
         return False
     target = echo["target"]
     if not target:
         return True
-    if new.differs(f"at {target}" if target in _HOURS else target):
+    if new.differs(f"at {target}" if target in _HOURS else f"on {target}"):
         return False
     rest = re.sub(rf"\b{_WEEKDAY}\b", " ", target)
-    for pattern in _TIMES:
+    for pattern in (*_DATES, *_TIMES):
         rest = pattern.sub(" ", rest)
     return set(rest.split()) <= _TARGET_WORDS | set(new.practitioner.split()) | {"with"}
 
@@ -194,6 +235,27 @@ def _times(text: str) -> Iterator[_Time]:
                     minute = "forty five"
             yield hour, minute, groups.get("half") or ""
         rest = pattern.sub(" . ", rest)
+
+
+def _another_date(own: str, said: str) -> bool:
+    """Whether ``said`` names a date that isn't ``own``; never when that isn't known."""
+    month, _, day = own.partition(" ")
+    return bool(own) and any(
+        match["day"] != day or match.groupdict().get("month", month) != month
+        for pattern in _DATES
+        for match in pattern.finditer(said)
+    )
+
+
+def _in_another_part(own: _Time, said: str) -> bool:
+    """Whether ``said`` names a part of the day that ``own`` isn't in."""
+    hour, _, half = own
+    evening = half == "pm" and _FIRST_EVENING_HOUR <= _HOURS.index(hour) + 1 < len(_HOURS)
+    return (
+        (half == "pm" and re.search(r"\bmorning\b", said) is not None)
+        or (half == "am" and re.search(r"\bafternoon\b", said) is not None)
+        or (not evening and re.search(r"\b(?:evening|tonight)\b", said) is not None)
+    )
 
 
 def _same_time(said: _Time, own: _Time) -> bool:

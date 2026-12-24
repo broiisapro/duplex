@@ -146,6 +146,82 @@ def test_a_yes_may_repeat_the_booking(answer: str) -> None:
     assert ask("old", BOOK_OLD, answer).allowed
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Next week would be better. Yes, please.",
+        "The week after works. Yes, please.",
+        "Yes, tomorrow is fine.",
+        "I'd prefer the morning. Yes, please.",
+        "Yes, in the evening please.",
+        "Yes, something earlier.",
+        "The other one works. Yes, please.",
+        "Yes, the other day is fine.",
+        "Tuesday the tenth works. Yes, please.",
+        "Yes, on the 10th.",
+        "Yes, November 10th.",
+        "Yes, the tenth of November.",
+        "Yes, October third.",
+        "Yes, November twenty third.",
+        "Forget it. Yes, bye.",
+    ],
+)
+def test_a_yes_to_another_date_or_part_of_the_day_never_books(answer: str) -> None:
+    assert ask("old", BOOK_OLD, answer).code == "not_affirmative"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "A sports massage, actually. Yes, please.",
+        "Yes, for acupuncture.",
+        "It's a follow-up. Yes, book it.",
+        "Yes, the vestibular assessment.",
+    ],
+)
+def test_a_yes_to_another_service_never_books(answer: str) -> None:
+    assert ask("old", BOOK_OLD, answer).code == "not_affirmative"
+
+
+@pytest.mark.parametrize(
+    "answer", ["Yes, the initial assessment please.", "Yes, book the assessment."]
+)
+def test_a_yes_may_repeat_the_service(answer: str) -> None:
+    assert ask("old", BOOK_OLD, answer).allowed
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Yes, Tuesday the third at two.",
+        "November third works. Yes, please.",
+        "Yes, the 3rd of November is fine.",
+        "Yes, Tuesday afternoon is perfect.",
+        "Let me check my calendar. Yes, that works.",
+        "One second. Yes, please.",
+        "The first option is fine. Yes, please.",
+    ],
+)
+def test_a_yes_may_repeat_the_date_or_take_a_moment(answer: str) -> None:
+    assert ask("old", BOOK_OLD, answer).allowed
+
+
+def test_a_move_may_name_the_dates_of_both_appointments_but_no_other() -> None:
+    assert ask("new", MOVE, "Yes, move it to November 4th.").allowed
+    assert ask("new", MOVE, "Yes, move it from November 3rd to November 4th.").allowed
+    for answer in ("Yes, move it to November 11th.", "Yes, move it from the 2nd to the 4th."):
+        assert ask("new", MOVE, answer).code == "not_affirmative"
+        assert ask("cancel", MOVE, answer).code == "not_affirmative"
+
+
+@pytest.mark.parametrize(
+    "answer", ["My chest hurts. Yes, please.", "What's the weather. Yes, please."]
+)
+def test_a_yes_with_something_that_needs_its_own_reply_confirms_nothing(answer: str) -> None:
+    for tool, heard in (("old", BOOK_OLD), ("cancel", CANCEL_OLD), ("new", MOVE)):
+        assert ask(tool, heard, answer).code == "not_affirmative"
+
+
 def test_each_half_of_a_move_must_be_read_back_as_one() -> None:
     crossed = (
         "I'd book an Initial Assessment with Dana Whitfield on Tuesday, November 3 at 2:00 PM, and "

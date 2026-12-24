@@ -132,15 +132,20 @@ class ToolPolicy:
                 "not_affirmative",
                 "the caller heard several proposals at once; read back one and ask again",
             )
-        new, old = essentials, None
+        if classify_user_text(ctx.last_user_text) is not None:
+            return PolicyDecision(
+                False,
+                "not_affirmative",
+                "the caller also said something that needs a reply of its own; answer that first",
+            )
+        own = _change(essentials, _summary_date(observed[1]))
+        new, old = own, None
         if others:  # a booking and a cancellation together: the caller is moving one
-            other = others[0][1]
-            new, old = (essentials, other) if expected_kind == "booking" else (other, essentials)
+            kind, parts = others[0]
+            other = _change(parts, self._heard_date(kind, parts, played))
+            new, old = (own, other) if expected_kind == "booking" else (other, own)
         if not agrees(
-            ctx.last_user_text,
-            _change(new),
-            cancels=expected_kind == "cancellation",
-            moves_from=None if old is None else _change(old),
+            ctx.last_user_text, new, cancels=expected_kind == "cancellation", moves_from=old
         ):
             return PolicyDecision(
                 False,
@@ -193,6 +198,19 @@ class ToolPolicy:
         }
         return len(same_time) == 1 and _SPOKEN_DATE_RE.search(text) is None
 
+    def _heard_date(self, kind: str, essentials: _Essentials, played: str) -> str:
+        """The date that ``played`` gave for this proposal, or "" if that isn't certain."""
+        text = normalize_en(played)
+        dates = {
+            date
+            for other_kind, summary in self._proposals.values()
+            if other_kind == kind
+            and _summary_essentials(summary) == essentials
+            and (date := _summary_date(summary))
+            and re.search(rf"\b{re.escape(date)}\b", text)
+        }
+        return dates.pop() if len(dates) == 1 else ""
+
     def observe(
         self,
         name: str,
@@ -243,9 +261,9 @@ def _summary_date(summary: str) -> str:
     return match[1] if match else ""
 
 
-def _change(essentials: _Essentials) -> Change:
-    _, practitioner, weekday, time = essentials
-    return Change(weekday=weekday, time=time, practitioner=practitioner)
+def _change(essentials: _Essentials, date: str = "") -> Change:
+    service, practitioner, weekday, time = essentials
+    return Change(weekday=weekday, time=time, practitioner=practitioner, date=date, service=service)
 
 
 def _was_read_back(essentials: _Essentials, heard: str, *, whole: bool = False) -> bool:
