@@ -69,6 +69,9 @@ class NullPolicy:
     def reset(self) -> None:
         self.resets += 1
 
+    def agreed(self, ctx: object) -> str | None:
+        return None
+
     @property
     def confirmed(self) -> tuple[ConfirmedChange, ...]:
         return ()
@@ -161,7 +164,7 @@ class Harness:
         """Start the session; by default a caller frame joins it.
 
         ``join=False`` leaves the room empty: the session must not speak its
-        disclosure and must end with ``caller_never_joined`` after 5 s.
+        disclosure and must end with ``caller_never_joined`` after 20 s.
         """
         self.task = asyncio.create_task(self.session.run())
         if join:
