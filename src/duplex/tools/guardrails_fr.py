@@ -102,23 +102,9 @@ _EMERGENCY: Final[tuple[str, ...]] = (
 )
 
 #: Illnesses that callers of this clinic often had long ago. They count as an
-#: emergency unless the turn says so: "il a fait une crise cardiaque" may be now.
+#: emergency here; ``past_emergencies`` tells which ones are over.
 _MAY_BE_OVER: Final = re.compile(
     r"\b(?:crise (?:cardiaque|de coeur)|infarctus|avc|perdu (?:connaissance|conscience)|fai\w+ un malaise)\b"
-)
-_MONTH: Final = (
-    r"(?:janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)"
-)
-_LONG_AGO: Final = re.compile(
-    r"\b(?:il y a (?:\w+ ){0,3}(?:semaines?|mois|ans?|annees?|longtemps)|(?:l an|l annee|l ete|l hiver|l automne"
-    r"|le mois|le printemps) (?:dernier|derniere|passe|passee)|en (?:(?:19|20)\d\d|"
-    rf"{_MONTH})|quand (?:j etais|il etait|elle etait)|une fois|dans (?:mon|son) enfance|antecedents?"
-    r"|(?:mort\w*|decede\w*) d une?|sequelles d|depuis (?:19|20)\d\d|(?:depuis|apres|suite a) (?:un|mon|son|l) (?:avc|infarctus)"
-    r"|(?:depuis|apres|suite a) (?:une|ma|sa) crise|post avc|remet\w* d un|recuper\w+ d un)\b"
-)
-_JUST_NOW: Final = re.compile(
-    r"\b(?:il y a (?:\w+ ){0,3}(?:secondes?|minutes?|heures?|jours?)|a l instant|maintenant|en ce moment|vient de"
-    r"|par terre|au sol|aujourd hui|ce (?:matin|soir)|cette nuit|hier|tantot|encore une|refai\w*)\b"
 )
 
 _MEDICAL: Final[tuple[str, ...]] = (
@@ -160,6 +146,6 @@ def classify_french(text: str) -> _Kind | None:
     )
     plain = "".join(c for c in letters if not unicodedata.combining(c))
     plain = re.sub(r"[^a-z0-9]+", " ", plain).strip()
-    if _MAY_BE_OVER.search(plain) and (_JUST_NOW.search(plain) or not _LONG_AGO.search(plain)):
+    if _MAY_BE_OVER.search(plain):
         return "emergency"
     return next((kind for kind, pattern in _TABLE if pattern.search(plain)), None)
