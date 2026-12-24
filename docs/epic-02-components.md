@@ -158,7 +158,7 @@ transcript, timeline and trace.
 | K23 | Silero VAD with 64 samples of context prepended to each 512-sample window | Without the context the model silently returns ~0 probability. |
 | K24 | The playback pacer, not the transport, owns the stale-audio guarantee | The transport's epoch only drops frames older than the newest turn, so the pacer must stop forwarding a cancelled turn's frames itself. |
 | K28 | Frozen cross-agent interfaces for Endpointer, ToolPolicy, prompts | Three workstreams build on them in parallel; a structural port and a mypy conformance check keep the shapes aligned. |
-| K32 | No absolute wall-clock latency assertions in unit tests | The CI runner is loaded and capped at one core; latency is an eval result, not a unit-test assertion. |
+| K32 | No absolute wall-clock latency assertions in unit tests | Timings depend on the machine and its load; latency is an eval result, not a unit-test assertion. |
 | K33 | Contract suites split into invariants and per-implementation expectations | Appending an engine is a list edit again; fake-specific scripted values live in the expectation rows. |
 | K34 | VAD end tolerance −40…+150 ms on the fixtures | Kokoro's soft tail is still speech to Silero and ends are never early; the eval never uses VAD output as ground truth. |
 | K35 | Output guard for unconfirmed completion claims | ToolPolicy cannot block a call the model never makes. |
@@ -189,10 +189,11 @@ transcript, timeline and trace.
 - **Contract suites** (K33): the shared contract modules were split into
   protocol invariants and per-implementation expectation rows in wave 04,
   because wave-03 had accumulated fake-specific guards.
-- **CI shape** (K25, K31, K32): one self-hosted runner, one core per job, four
-  serial jobs. Timing-sensitive tests were rewritten to injected clocks or
-  relative measurements; the full real-model suite runs only in
-  `models-smoke`.
+- **CI shape** (K25, K31, K32): at the time, one self-hosted runner, one core
+  per job, four serial jobs; CI has since moved to GitHub's hosted runners.
+  Timing-sensitive tests were rewritten to injected clocks or relative
+  measurements; the full real-model suite runs by hand with
+  `make models-smoke`.
 - **Playback ownership** (K24): the transport's playback epoch was insufficient
   for the stale-audio guarantee; the pacer took ownership.
 

@@ -4,8 +4,8 @@ import { defineConfig, devices } from "@playwright/test";
 
 import { resolveWebPort } from "./src/ports.ts";
 
-// CI runs on a single CPU-capped runner (decision K25): one browser worker,
-// and longer timeouts because everything on the machine is slower there.
+// In CI: one browser worker, because the specs share one agent and clinic, and
+// longer timeouts because a hosted runner is slower than a development Mac.
 const ci = !!process.env.CI;
 
 const webPort = resolveWebPort(process.env.DUPLEX_PORT_BASE);
