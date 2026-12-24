@@ -10,8 +10,8 @@ the small ci model profile) never selects it; the real-model jobs
 The test starts the same engine set ``duplex serve --engines real`` builds —
 Silero, Smart Turn, Parakeet, Qwen3-4B and Kokoro, every lazy model warmed up
 first — in process on a private HTTP port, then places one call: the caller
-joins the room, sends ``client.hello``, plays ``fixtures/audio/hours.wav`` and
-waits at most 15 s for the disclosure event, agent audio above -45 dBFS and a
+joins the room, sends ``client.hello``, plays ``fixtures/audio/hours.wav`` once
+and waits at most 15 s for the disclosure event, agent audio above -45 dBFS and a
 ``transcript.final`` mentioning hours. The measured first-audio latency is
 printed, never gated (the machine may be loaded).
 """
@@ -50,9 +50,6 @@ FIXTURES = REPO_ROOT / "fixtures" / "audio"
 TURN_BUDGET_S = 15.0
 #: ASR audio floor for the agent's speech (the disclosure is loud Kokoro audio).
 LOUD_RMS_DBFS = -45.0
-#: ``fixtures/audio/hours.wav``'s speech bounds (``labels.json``), in ms.
-HOURS_SPEECH_START_MS = 920
-HOURS_SPEECH_END_MS = 2_320
 #: LiveKit does not buffer media for a not-yet-subscribed track, so the caller
 #: stays silent for a moment after publishing its microphone: the agent has
 #: subscribed by the time the fixture's speech starts.
@@ -261,22 +258,6 @@ def _listening(caller: Caller) -> bool:
     )
 
 
-def hours_with_repeat(pcm: np.ndarray, sample_rate: int) -> np.ndarray:
-    """The hours fixture with its speech restated once.
-
-    ``fixtures/audio/hours.wav`` is 1.4 s of speech between silence on either
-    side; a real turn is 1.7 s of audio ending ~0.3 s after the speech, and
-    Parakeet's batch decoder can return an empty transcript for exactly that
-    trailing-silence length (the same clip padded with 0.3 s of silence decodes
-    correctly). Restating the question keeps the fixture's audio and makes the
-    turn long enough for a stable transcript.
-    """
-    per_ms = sample_rate // 1000
-    start = HOURS_SPEECH_START_MS * per_ms
-    end = HOURS_SPEECH_END_MS * per_ms
-    return np.ascontiguousarray(np.concatenate([pcm[:end], pcm[start:end], pcm[end:]]))
-
-
 async def wait_for(predicate: Callable[[], bool], *, timeout_s: float) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -318,7 +299,7 @@ async def test_a_real_call_produces_audio_and_a_transcript(require_livekit: None
 
         pcm, rate = read_wav(FIXTURES / "hours.wav")
         spoken_at = time.monotonic()
-        await caller.send_wav(hours_with_repeat(pcm, rate), rate)
+        await caller.send_wav(pcm, rate)
         deadline = spoken_at + TURN_BUDGET_S
 
         finals: list[TranscriptFinalEvent] = []
