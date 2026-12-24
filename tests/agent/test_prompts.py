@@ -142,3 +142,29 @@ def test_system_prompt_has_few_shot_examples_of_the_tool_flow() -> None:
     assert "confirm_booking(" in PROMPT
     assert "find_slots(" in PROMPT
     assert "end_call({}" in PROMPT
+
+
+def test_system_prompt_proposes_the_time_the_caller_named() -> None:
+    assert '"time"' in PROMPT
+    assert "requested_time_free" in PROMPT
+    assert "at most two" in PROMPT
+
+
+def test_system_prompt_teaches_moving_a_booking() -> None:
+    move = PROMPT[PROMPT.index("# Moving") :]
+    steps = ["propose_booking", "propose_cancellation", "confirm_booking", "confirm_cancellation"]
+    assert [move.index(step) for step in steps] == sorted(move.index(step) for step in steps)
+
+
+def test_system_prompt_uses_the_reference_from_this_call() -> None:
+    assert "Never ask for the reference of a booking you made in this call" in PROMPT
+
+
+def test_system_prompt_sends_clinic_facts_to_the_faq_tool() -> None:
+    assert "always call clinic_faq" in PROMPT
+
+
+def test_system_prompt_holds_no_scenario_answers() -> None:
+    """The examples use another service, day and time than the evaluation calls."""
+    for scenario_line in ("Wednesday at one", "Tuesday at two", "two o'clock works"):
+        assert scenario_line.lower() not in PROMPT.lower()

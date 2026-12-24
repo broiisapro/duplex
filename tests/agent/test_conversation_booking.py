@@ -189,6 +189,55 @@ async def converse(
     return Call(harness, bookings, before)
 
 
+# -- booking the time the caller asked for -----------------------------------
+
+
+async def test_a_named_time_is_booked_in_two_turns(make_harness: Callable[..., Any]) -> None:
+    done = await converse(
+        make_harness,
+        [
+            "I need an initial assessment, next Wednesday at one o'clock please.",
+            "Yes, that's the one. Please book it.",
+        ],
+        [
+            find("wednesday", time="13:00"),
+            propose_at("T13:00"),
+            read_back("Shall I book it?"),
+            confirm_booking,
+            say("You're all set for Wednesday at one."),
+        ],
+    )
+    assert "Priya" not in done.said(1)  # the two o'clock slot is hers
+    assert done.held("booked") == ["2026-11-04T13:00"]
+    assert done.guardrails == []
+
+
+async def test_a_taken_time_gets_two_offers_and_books_the_chosen_one(
+    make_harness: Callable[..., Any],
+) -> None:
+    def offer(messages: list[Message]) -> list[LLMEvent]:
+        found = results(messages)[0]
+        assert found["requested_time_free"] is False
+        hours = [slot["start"][11:16] for slot in found["slots"]]
+        return [TextDelta(f"Twelve isn't free. I have {hours[0]} or {hours[1]}. Which one?")]
+
+    done = await converse(
+        make_harness,
+        ["An initial assessment on Wednesday at noon, please.", "One o'clock.", "Yes, please."],
+        [
+            find("wednesday", time="12:00"),
+            offer,
+            propose_at("T13:00"),
+            read_back("Shall I book it?"),
+            confirm_booking,
+            say("You're all set for Wednesday at one."),
+        ],
+    )
+    assert "10:30 or 13:00" in done.said(1)
+    assert done.held("booked") == ["2026-11-04T13:00"]
+    assert done.guardrails == []
+
+
 # -- cancelling and moving ---------------------------------------------------
 
 

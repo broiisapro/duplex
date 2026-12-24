@@ -63,9 +63,14 @@ _WEEKDAYS: Final[dict[str, int]] = {
     "sun": 6,
 }
 
-_TIME_RE: Final[re.Pattern[str]] = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+_TIME_RE: Final[re.Pattern[str]] = re.compile(
+    r"^([01]?\d|2[0-3])(?::([0-5]\d))?\s*(?:([ap])\.?m\.?)?$", re.IGNORECASE
+)
+#: The clinic opens at eight: an earlier hour without "am" is an afternoon one.
+_FIRST_MORNING_HOUR: Final[int] = 7
 _PHONE_RE: Final[re.Pattern[str]] = re.compile(r"\+?\(?\d[\d\s().-]{7,}\d")
 _MAX_SLOTS_RETURNED: Final[int] = 10
+_MAX_NEARBY_SLOTS: Final[int] = 2
 _MAX_FAQ_MATCHES_RETURNED: Final[int] = 3
 
 
@@ -179,6 +184,8 @@ class ClinicClient:
         day = _required_string(args, "find_slots", "day")
         practitioner = _optional_string(args, "practitioner")
         after = _optional_string(args, "after")
+        time = _optional_string(args, "time")
+        wanted = _validated_time(time, "time") if time else None
         start_day = await self._resolve_day(day)
         params: dict[str, str] = {
             "service": service,
@@ -187,9 +194,11 @@ class ClinicClient:
         }
         if practitioner:
             params["practitioner"] = practitioner
-        if after:
-            params["from"] = f"{start_day.isoformat()}T{_validated_time(after)}"
+        if after and not wanted:
+            params["from"] = f"{start_day.isoformat()}T{_validated_time(after, 'after')}"
         slots = await self._request("GET", "/slots", params=params)
+        if wanted:
+            return _slots_at(slots, wanted)
         return {"slots": slots[:_MAX_SLOTS_RETURNED]}
 
     async def _resolve_day(self, day: str) -> date:
@@ -302,8 +311,34 @@ def _optional_string(args: Mapping[str, Any], key: str) -> str | None:
     return None
 
 
-def _validated_time(value: str) -> str:
-    if _TIME_RE.match(value.strip()):
-        return value.strip()
-    msg = f"after must be a 24-hour time like '13:00', got {value!r}"
-    raise ToolError("invalid_arguments", msg)
+def _validated_time(value: str, key: str) -> str:
+    """``value`` as HH:MM; also takes "1 PM", and reads 01:00 as one in the afternoon."""
+    match = _TIME_RE.match(value.strip())
+    if match is None or (match[2] is None and match[3] is None):
+        msg = f"{key} must be a 24-hour time like '13:00', got {value!r}"
+        raise ToolError("invalid_arguments", msg)
+    hour, minute, half = int(match[1]), match[2] or "00", (match[3] or "").lower()
+    if half == "a":
+        hour %= 12
+    elif hour < 12 and (half == "p" or 0 < hour < _FIRST_MORNING_HOUR):
+        hour += 12
+    return f"{hour:02d}:{minute}"
+
+
+def _slots_at(slots: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
+    """The first slot that starts at ``wanted`` (HH:MM), or the nearest two."""
+
+    def minutes(clock: str) -> int:
+        return int(clock[:2]) * 60 + int(clock[3:5])
+
+    def distance(slot: dict[str, Any]) -> int:
+        return abs(minutes(str(slot["start"])[11:16]) - minutes(wanted))
+
+    exact = [slot for slot in slots if distance(slot) == 0]
+    if exact:
+        return {"requested_time_free": True, "slots": exact[:1]}
+    nearby = sorted(slots, key=distance)[:_MAX_NEARBY_SLOTS]
+    return {
+        "requested_time_free": False,
+        "slots": sorted(nearby, key=lambda slot: str(slot["start"])),
+    }
