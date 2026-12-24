@@ -26,9 +26,13 @@ from duplex.core.types import (
     ToolSpec,
 )
 from duplex.llm.mlx_local import (
+    _PROMPT_STARTS,
     MLXLocalProvider,
+    _begins_with,
     _common_prefix_len,
     _Finished,
+    _prompt_tokens,
+    _start_length,
     _to_chat_message,
     _to_chat_tool,
     _TokenBridge,
@@ -96,6 +100,48 @@ def test_common_prefix_len() -> None:
     assert _common_prefix_len([1, 2, 3], [1, 9, 3]) == 1
     assert _common_prefix_len([1, 2], [1, 2, 3]) == 2
     assert _common_prefix_len([9], [1, 2, 3]) == 0
+
+
+class _WordTokenizer:
+    """Turns a prompt into one number per word, tools first, like the real template."""
+
+    def __init__(self) -> None:
+        self._numbers: dict[str, int] = {}
+
+    def apply_chat_template(
+        self, messages: list[dict[str, Any]], *, tools: Any, **_kwargs: object
+    ) -> list[int]:
+        words = json.dumps(tools).split()
+        for message in messages:
+            words += [f"<{message['role']}>", *message["content"].split(), "</>"]
+        return [self._numbers.setdefault(word, len(self._numbers)) for word in words]
+
+
+def test_the_shared_start_is_the_system_prompt_and_the_tools() -> None:
+    tokenizer = _WordTokenizer()
+    messages = [
+        Message(role="system", content="You are the clinic."),
+        Message(role="user", content="Hello there"),
+    ]
+    tokens = _prompt_tokens(tokenizer, messages, FIND_SLOTS_TOOLS)
+    start = _start_length(tokenizer, messages, FIND_SLOTS_TOOLS, tokens)
+    # Everything but "Hello there" and the end of the caller's message.
+    assert tokens[start:] == _prompt_tokens(tokenizer, messages[1:], [])[-3:]
+    assert _begins_with(tokens, tokens[:start])
+
+
+def test_a_prompt_without_a_system_message_shares_nothing() -> None:
+    tokenizer = _WordTokenizer()
+    messages = [Message(role="user", content="Hello"), Message(role="user", content="there")]
+    tokens = _prompt_tokens(tokenizer, messages, [])
+    assert _start_length(tokenizer, messages, [], tokens) == 0
+
+
+def test_a_start_needs_the_same_tokens_and_something_after_them() -> None:
+    assert _begins_with([1, 2, 3], [1, 2])
+    assert not _begins_with([1, 2], [1, 2])
+    assert not _begins_with([1, 9, 3], [1, 2])
+    assert not _begins_with([1], [1, 2])
 
 
 def test_constructor_rejects_nonsense_bounds() -> None:
@@ -326,6 +372,37 @@ async def test_two_turns_reuse_the_prompt_cache() -> None:
         f"warm={warm_ms:.0f} ms ({prefill_warm} prefill tokens, "
         f"{provider.last_common_prefix} cached)"
     )
+
+
+@pytest.mark.mlx
+async def test_a_new_call_starts_from_the_prompt_another_call_processed() -> None:
+    system = Message(role="system", content=system_prompt("2026-10-18"))
+    tools = list(TOOL_SPECS)
+    _PROMPT_STARTS.clear()
+
+    async def ask(said: str) -> tuple[MLXLocalProvider, list[LLMEvent], float]:
+        provider = MLXLocalProvider(max_tokens=64)
+        messages = [system, Message(role="user", content=said)]
+        start_ns = time.monotonic_ns()
+        events = await _collect(provider, messages, tools)
+        assert provider._prompt_cache[0].offset == provider.cached_prompt_tokens
+        return provider, events, (time.monotonic_ns() - start_ns) / 1e6
+
+    booking = "I'd like a sports massage on Friday at ten."
+    alone, first, cold_ms = await ask(booking)
+    assert alone.last_common_prefix == 0
+    other, _, _ = await ask("What time do you close on Saturday?")
+    third, again, warm_ms = await ask(booking)
+    for provider in (other, third):
+        assert provider.last_common_prefix > 0.9 * alone.last_prefill_tokens
+        assert provider.last_prefill_tokens < 60
+    assert first[0] == again[0]  # the other call in between changed nothing
+    print(f"first request of a call: {cold_ms:.0f} ms alone, {warm_ms:.0f} ms from the start")
+
+    # The call that left the start behind goes on with its own cache.
+    more = [system, Message(role="user", content=booking), Message(role="user", content="Hello?")]
+    await _collect(alone, more, tools)
+    assert alone.last_common_prefix > 0.9 * alone.cached_prompt_tokens
 
 
 @pytest.mark.mlx
