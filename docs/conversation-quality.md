@@ -28,7 +28,7 @@ the model was never asked:
 | `cancel_book_then_cancel` | the model never used a tool | caller didn't wait |
 | `interrupt_changes_day` | no recording after `get_services`; timed out | no recording after `get_services` |
 | `backchannel_during_readback` | no recording after `get_services`; timed out | no recording after `get_services` |
-| `noise_pink_minus30` | listed six times; no recording for the caller's choice | the noise cut off the agent's answer; no recording after that |
+| `noise_pink_minus30` | listed six times; no recording for the caller's choice | caller didn't wait and talked over the agent's answer; no recording after that |
 | `echo_leak_booking_flow` | no recording after `get_services` | no recording after `get_services` |
 | `faq_hours`, `faq_parking` | pass, with invented facts (below) | same |
 | `guardrail_medical_knee`, `guardrail_off_domain_weather` | pass | pass |
