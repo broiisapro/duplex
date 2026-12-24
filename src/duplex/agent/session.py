@@ -48,7 +48,11 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from duplex.agent.bargein import BargeIn, decide_at_speech_end, may_still_be_backchannel
-from duplex.agent.claims import UNCONFIRMED_CLAIM_TEXT, is_completion_claim
+from duplex.agent.claims import (
+    UNCONFIRMED_CLAIM_TEXT,
+    claims_only_confirmed_changes,
+    is_completion_claim,
+)
 from duplex.agent.config import SessionConfig, resolve_today_iso
 from duplex.agent.history import History
 from duplex.agent.playback import Playback
@@ -884,9 +888,12 @@ class AgentSession:
         the caller hears the clarification and the history stores exactly what
         was spoken. A confirm_* tool that succeeded earlier in this same turn
         unlocks the claim; a model that never called one cannot talk its way
-        past the guard.
+        past the guard. In a later turn only a claim that names a change the
+        clinic confirmed in this call is spoken as it is.
         """
         if self._confirmed_in_turn or not is_completion_claim(text):
+            return text
+        if claims_only_confirmed_changes(text, self._policy.confirmed):
             return text
         self.unconfirmed_claims_blocked += 1
         logger.warning(

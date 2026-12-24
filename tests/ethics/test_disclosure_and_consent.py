@@ -20,6 +20,7 @@ from duplex.testing.fakes import (
     ScriptedProvider,
 )
 from duplex.testing.fixtures import silence_frames
+from duplex.tools.policy import ConfirmedChange
 from duplex.turn.endpointer import Endpointer
 
 
@@ -32,6 +33,10 @@ class _AllowPolicy:
 
     def reset(self) -> None:
         return None
+
+    @property
+    def confirmed(self) -> tuple[ConfirmedChange, ...]:
+        return ()
 
 
 class _Allowed:

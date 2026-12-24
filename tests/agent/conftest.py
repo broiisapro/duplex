@@ -31,6 +31,7 @@ from duplex.testing.fakes import (
     ScriptedProvider,
 )
 from duplex.testing.fixtures import silence_frames, tone_frames
+from duplex.tools.policy import ConfirmedChange
 from duplex.turn.endpointer import Endpointer, EndpointerConfig
 
 DEFAULT_SEEDS = 1000
@@ -67,6 +68,10 @@ class NullPolicy:
 
     def reset(self) -> None:
         self.resets += 1
+
+    @property
+    def confirmed(self) -> tuple[ConfirmedChange, ...]:
+        return ()
 
 
 class SimpleDecision:
