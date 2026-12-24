@@ -205,7 +205,7 @@ async def test_livekit_fake_run_requests_an_eval_script_per_call(
         return {"ok": True, "engines": {"asr": "fake"}}
 
     monkeypatch.setattr("duplex_eval.runner.LiveKitCaller", RecordingCaller)
-    monkeypatch.setattr("duplex_eval.runner._health", healthy)
+    monkeypatch.setattr("duplex_eval.runner.server_health", healthy)
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()
 
