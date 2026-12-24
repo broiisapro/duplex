@@ -43,6 +43,7 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -242,6 +243,9 @@ class AgentSession:
         self._closing_event = asyncio.Event()
         self._group: asyncio.TaskGroup | None = None
         self._asr_stream: ASRStream | None = None
+        #: The newest caller audio from while no turn was open, oldest first.
+        self._preroll: deque[AudioFrame] = deque()
+        self._preroll_held_ms = 0.0
         self._turn_task: asyncio.Task[None] | None = None
         self._turn_group: asyncio.TaskGroup | None = None
         self._turn_cancel: CancelToken | None = None
@@ -555,8 +559,25 @@ class AgentSession:
                 self._open_turn_start_ns = event.t_mono_ns
             self._endpointer.on_vad(event)
             await self._on_vad(event)
-        if self._endpointer.in_turn and self._asr_stream is not None:
+        if not self._endpointer.in_turn:
+            self._keep_for_next_turn(frame)
+        elif self._asr_stream is not None:
+            while self._preroll:
+                await self._asr_stream.push(self._preroll.popleft())
+            self._preroll_held_ms = 0.0
             await self._asr_stream.push(frame)
+
+    def _keep_for_next_turn(self, frame: AudioFrame) -> None:
+        """Hold the last ``preroll_ms`` of audio in case a turn is starting.
+
+        Voice detection reports a start only after a stretch of speech, so by
+        then the first sound has gone by. Only audio from between turns is
+        held, so no frame reaches the recogniser twice.
+        """
+        self._preroll.append(frame)
+        self._preroll_held_ms += frame.duration_ms
+        while self._preroll_held_ms > self._config.preroll_ms:
+            self._preroll_held_ms -= self._preroll.popleft().duration_ms
 
     async def _on_vad(self, event: VADEvent) -> None:
         """Pause on caller speech while speaking; decide when the segment ends."""
