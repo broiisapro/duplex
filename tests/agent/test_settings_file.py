@@ -80,7 +80,8 @@ def test_the_committed_file_carries_the_prd_defaults() -> None:
     assert config.endpointer.max_detector_audio_s == 8.0
     assert config.endpointer.mode == "semantic"
     session = config.session
-    assert session.bargein_decide_ms == 400
+    assert session.bargein_decide_ms == 600
+    assert session.bargein_words_after_ms == 400
     assert session.backchannel_max_s == pytest.approx(1.2)
     assert session.filler_threshold_ms == 300
     assert session.clause_min_words == 4
@@ -182,6 +183,7 @@ def test_a_bool_is_not_an_int(tmp_path: Path) -> None:
         ("[endpointer]\np_complete_threshold = 2.0\n", "p_complete_threshold"),
         ("[session]\nbargein_decide_ms = 0\n", "bargein_decide_ms"),
         ("[audio]\nserver_aec = 1\n", "server_aec"),
+        ("[session]\nbargein_words_after_ms = -1\n", "bargein_words_after_ms"),
         ("[session]\ncancel_budget_ms = -5\n", "cancel_budget_ms"),
         ("[playback]\nmax_chunks = 0\n", "max_chunks"),
         ("[llm]\nmax_tokens = 0\n", "max_tokens"),

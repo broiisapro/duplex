@@ -195,6 +195,7 @@ class AgentFileConfig:
             "endpointer": asdict(self.endpointer),
             "session": {
                 "bargein_decide_ms": session.bargein_decide_ms,
+                "bargein_words_after_ms": session.bargein_words_after_ms,
                 "backchannel_max_s": session.backchannel_max_s,
                 "filler_threshold_ms": session.filler_threshold_ms,
                 "clause_min_words": session.clause_min_words,
@@ -252,6 +253,7 @@ _SECTION_KEYS: Final[Mapping[str, frozenset[str]]] = {
     "session": frozenset(
         {
             "bargein_decide_ms",
+            "bargein_words_after_ms",
             "backchannel_max_s",
             "filler_threshold_ms",
             "cancel_budget_ms",
@@ -363,6 +365,7 @@ def load_agent_config(
         session_values,
         {
             "bargein_decide_ms": int,
+            "bargein_words_after_ms": int,
             "backchannel_max_s": float,
             "filler_threshold_ms": int,
             "cancel_budget_ms": int,
@@ -566,6 +569,9 @@ def _build_session(
             raise ConfigFileError(msg) from exc
     session = SessionConfig(
         bargein_decide_ms=values.get("bargein_decide_ms", _DEFAULT_SESSION.bargein_decide_ms),
+        bargein_words_after_ms=values.get(
+            "bargein_words_after_ms", _DEFAULT_SESSION.bargein_words_after_ms
+        ),
         backchannel_max_s=values.get("backchannel_max_s", _DEFAULT_SESSION.backchannel_max_s),
         filler_threshold_ms=values.get("filler_threshold_ms", _DEFAULT_SESSION.filler_threshold_ms),
         clause_min_words=tts.clause_min_words,
@@ -586,6 +592,7 @@ def _build_session(
 
 def _validate_session(session: SessionConfig, path: Path) -> None:
     non_negative = {
+        "bargein_words_after_ms": session.bargein_words_after_ms,
         "filler_threshold_ms": session.filler_threshold_ms,
         "pause_budget_ms": session.pause_budget_ms,
     }
