@@ -473,6 +473,8 @@ async def test_a_closed_transport_keeps_no_files_open(require_livekit: None) -> 
                 clock=MonotonicClock(),
             )
             await transport.start()
+            # Closed while it still connects, the library takes seconds longer.
+            await asyncio.sleep(0.5)
             await transport.close()
             closed.append(transport)
 
