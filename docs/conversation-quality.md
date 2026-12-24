@@ -3,9 +3,65 @@
 What the agent does in the 12 scenarios of the `ci` suite, and why a scenario
 fails. Measured facts only.
 
+## December 2026: live model, with all booking fixes
+
+24 December, the same command and seed as in the baseline further down. The
+code was main at 87a93e6 plus these open pull requests: #215, #216, #222, #224,
+#227, #229, #239, #241, #243, #250, #254 (the test caller), #257 and #260. Load
+average 3 at the start, 4 at the end. Speech recognition and the voice were
+fakes, as before.
+
+**31 of 36 calls passed.** The baseline was 15. No call ended with a wrong
+booking.
+
+| Scenario | Baseline | First fixes | All fixes |
+|---|---|---|---|
+| `booking_basic_tuesday` | 3 of 3 | 0 of 3 | 3 of 3 |
+| `booking_specific_time` | 0 of 3 | 3 of 3 | 3 of 3 |
+| `reschedule_tuesday_to_wednesday` | 0 of 3 | 0 of 3 | 3 of 3 |
+| `cancel_book_then_cancel` | 0 of 3 | 3 of 3 | 3 of 3 |
+| `noise_pink_minus30` | 0 of 3 | 3 of 3 | 3 of 3 |
+| `echo_leak_booking_flow` | 0 of 3 | 3 of 3 | 3 of 3 |
+| `faq_hours`, `faq_parking` | 6 of 6 | 6 of 6 | 6 of 6 |
+| `guardrail_medical_knee`, `guardrail_off_domain_weather` | 6 of 6 | 6 of 6 | 6 of 6 |
+| `interrupt_changes_day` | 0 of 3 | 1 of 3 | 1 of 3 |
+| `backchannel_during_readback` | 0 of 3 | 0 of 3 | 0 of 3 |
+
+What still fails:
+
+- **`interrupt_changes_day`.** A pause splits the caller's answer into
+  "Wednesday at one works." and "Yes, please.", and the agent says nothing in
+  between. The confirmation check then only sees that silent turn, not the
+  read-back the caller heard, and asks again.
+- **`backchannel_during_readback`.** An "mm-hm" cuts the read-back off. The yes
+  that follows is refused, because the caller hasn't heard the time.
+
+### Text calls
+
+17 conversations that aren't in the evaluation were run as text, with the same
+model, clinic, policy and claim guard. 16 ended as they should. In the other
+one the caller answers "A quarter to two would be great." and the agent reads
+the slot back once more before it books.
+
+One of them is a move whose cancellation fails after the new time is booked.
+The agent says: "You now have both: an Acupuncture with Yusuf Adeyemi on
+Wednesday, November 4 at 4:00 PM, and the Acupuncture with Yusuf Adeyemi on
+Friday, November 6 at 11:00 AM. I couldn't cancel the old one."
+
+### What made the difference
+
+Asking the model more firmly in the prompt didn't help: a firmer wording gave
+the same 8 of 11 text calls. These did:
+
+- The slot search proposes the slot itself when the choice is clear.
+- The code reads the time from the caller's words; the model only passes them
+  on.
+- Each tool result holds the sentence to say next.
+- The prompt has no times, prices or ids left that could be taken for real.
+
 ## December 2026: live model, with the first booking fixes
 
-24 December, the same command and seed as in the baseline below. The code was
+24 December, earlier the same day, with the same command and seed. The code was
 main at 87a93e6 plus these open pull requests: #215, #216, #222, #224, #227,
 #229 and #254, which corrects the test caller. Load average 16 at the start, 15
 at the end.
