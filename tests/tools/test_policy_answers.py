@@ -457,3 +457,128 @@ def test_a_spoken_time_is_read_as_a_clock_time(said: str, clock: str) -> None:
 @pytest.mark.parametrize("said", ["", "soon", "the afternoon", "ten or eleven o'clock", "Friday"])
 def test_what_is_not_one_time_is_none(said: str) -> None:
     assert spoken_time(said) is None
+
+
+# -- "Wednesday at one works." --------------------------------------------------
+
+BOOK_NEW = f"That's an {NEW}. Shall I book it?"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Wednesday at one works.",
+        "Wednesday works.",
+        "One o'clock works.",
+        "One works.",
+        "1 PM works.",
+        "Wednesday afternoon at one works.",
+        "Wednesday the fourth works.",
+        "November 4th at one works.",
+        "At one on Wednesday works.",
+    ],
+)
+def test_naming_the_slot_that_was_read_back_and_works_is_a_yes(answer: str) -> None:
+    assert ask("new", BOOK_NEW, answer).allowed
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Tuesday at one works.",
+        "Wednesday at two works.",
+        "Wednesday the eleventh works.",
+        "Wednesday morning works.",
+        "Next Wednesday works.",  # may be the week after
+        "Tuesday or Wednesday works.",
+        "Wednesday at one or two works.",
+        "Does Wednesday at one work?",
+        "Wednesday at one works?",
+        "Wednesday at one works, but only with Priya.",
+        "Wednesday at one works if I can park.",
+        "Maybe Wednesday at one works.",
+        "I think Wednesday at one works.",
+        "Wednesday at one works better.",
+        "Wednesday at one works for my husband.",
+        "Wednesday at one never works.",
+        "Wednesday at one no longer works.",
+        "Wednesday at one works. Do I need a referral?",
+        "Wednesday at one works. My knee hurts.",
+        "Hold on. Wednesday at one works.",
+        "The afternoon works.",
+        "Something on Wednesday works.",
+        "Wednesday at one.",
+        "Dana works.",
+        "Works.",
+    ],
+)
+def test_works_with_anything_else_in_the_answer_is_no_yes(answer: str) -> None:
+    assert ask("new", BOOK_NEW, answer).code == "not_affirmative"
+
+
+def test_works_needs_the_time_that_was_read_back() -> None:
+    half_past = (
+        "That's an Initial Assessment with Dana Whitfield on Wednesday, November 4 at 1:30 PM."
+    )
+    policy = ToolPolicy()
+    propose_text = half_past.removeprefix("That's ").removesuffix(".")
+    policy.observe("find_slots", {}, {"proposal_id": "prop_1", "summary": propose_text})
+    heard = f"{half_past} Shall I book it?"
+    assert ask_to_confirm(policy, 1, heard, "One works.") == "not_affirmative"
+    assert ask_to_confirm(policy, 1, heard, "Wednesday at one works.") == "not_affirmative"
+    assert ask_to_confirm(policy, 1, heard, "One thirty works.") is None
+
+
+@pytest.mark.parametrize(
+    "heard",
+    [
+        f"That's an {NEW}.",  # nothing was asked
+        f"That's an {NEW}. Shall I",  # cut off before the question was out
+        f"Shall I book it? That's an {NEW}.",
+    ],
+)
+def test_works_only_answers_a_question(heard: str) -> None:
+    assert ask("new", heard, "Wednesday at one works.").code == "not_affirmative"
+    assert ask("new", heard, "Yes, please.").allowed  # as before
+
+
+def test_works_answers_nothing_without_the_read_back_right_before_it() -> None:
+    for heard in ("One moment, let me check.", "", "Shall I book it?"):
+        assert ask("new", heard, "Wednesday at one works.").code == "no_readback"
+
+
+@pytest.mark.parametrize("answer", ["Wednesday at one works.", "Wednesday works.", "One works."])
+def test_works_never_agrees_to_a_move_or_a_cancellation(answer: str) -> None:
+    assert ask("new", MOVE, answer).code == "not_affirmative"
+    assert ask("cancel", MOVE, answer).code == "not_affirmative"
+    policy = ToolPolicy()
+    policy.observe(
+        "propose_cancellation", {}, {"proposal_id": "prop_c", "summary": f"cancel the {NEW}"}
+    )
+    context = TurnContext(f"Shall I cancel the {NEW}?", answer)
+    args = {"proposal_id": "prop_c", "booking_id": "bk_1"}
+    assert policy.check("confirm_cancellation", args, context).code == "not_affirmative"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Leave it, that's fine.",
+        "Okay, leave it as it is.",
+        "Okay, keep it.",
+        "I'll keep it, that's fine.",
+        "Sure, keep the appointment.",
+        "It's fine as it is.",
+        "Okay, I'll come then.",
+        "Right, I'm still coming.",
+        "Okay, let it stand.",
+    ],
+)
+def test_wanting_to_keep_an_appointment_never_cancels_or_moves_it(answer: str) -> None:
+    assert ask("cancel", CANCEL_OLD, answer).code == "not_affirmative"
+    assert ask("new", MOVE, answer).code == "not_affirmative"
+    assert ask("cancel", MOVE, answer).code == "not_affirmative"
+
+
+def test_keeping_a_slot_is_fine_when_a_booking_was_read_back() -> None:
+    assert ask("old", BOOK_OLD, "Yes, I'll keep that one.").allowed
