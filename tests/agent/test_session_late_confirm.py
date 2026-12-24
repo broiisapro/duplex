@@ -123,12 +123,13 @@ def spoken(harness: Any) -> list[str]:
     return [event.text for event in harness.events_of("agent.text") if event.played]
 
 
+@pytest.mark.parametrize("yes", ["Yes, please.", "Tuesday at two works."])
 async def test_the_model_learns_that_the_booking_was_made(
-    make_harness: Callable[..., Any],
+    make_harness: Callable[..., Any], yes: str
 ) -> None:
     told = Told("That one is already booked. Shall I cancel it?")
     harness, tools, held = await speak_into(
-        make_harness, [ASK, "Yes, please.", "No, wait."], [*UP_TO_THE_CONFIRM, told]
+        make_harness, [ASK, yes, "No, wait."], [*UP_TO_THE_CONFIRM, told]
     )
     assert held == ["booked"]
     assert tools.gave_up == 0
