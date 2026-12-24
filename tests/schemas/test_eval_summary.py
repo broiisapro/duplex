@@ -258,3 +258,24 @@ def test_scenario_result_minimal_and_defaults() -> None:
         ScenarioResult.model_validate(
             {"scenario_id": "x", "family": "faq", "success": True, "extra": 1}
         )
+
+
+def test_a_settings_fingerprint_round_trips() -> None:
+    fingerprint = "0123456789abcdef" * 4
+    summary = validate_summary({**VALID_SUMMARY, "agent_config_sha256": fingerprint})
+    assert summary.agent_config_sha256 == fingerprint
+    assert json.loads(summary.model_dump_json())["agent_config_sha256"] == fingerprint
+
+
+def test_a_summary_without_a_fingerprint_loads_as_none() -> None:
+    assert validate_summary(VALID_SUMMARY).agent_config_sha256 is None
+    assert validate_summary({**VALID_SUMMARY, "agent_config_sha256": None})
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", "a" * 63, "a" * 65, "A" * 64, "g" * 64, "a" * 64 + "\n", 12],
+)
+def test_a_malformed_fingerprint_is_rejected(bad: object) -> None:
+    with pytest.raises(ValidationError):
+        validate_summary({**VALID_SUMMARY, "agent_config_sha256": bad})
