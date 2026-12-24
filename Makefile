@@ -162,6 +162,7 @@ eval-netem:
 eval-sip:
 	@failed=0; \
 	$(MAKE) --no-print-directory _eval-run SUITE=sip-core SESSIONS=1 TRANSPORT=sip SERVE=--phone OUT=evals/results/sip || failed=1; \
+	$(UV) run duplex-eval check evals/results/sip/summary.json --thresholds evals/thresholds/phase5-sip.toml || failed=1; \
 	$(MAKE) --no-print-directory _eval-run SUITE=sip-core SESSIONS=1 OUT=evals/results/sip-webrtc || failed=1; \
 	exit $$failed
 
