@@ -320,7 +320,32 @@ def test_negative_padding_is_rejected(name: str) -> None:
         StubParakeetASR(**{name: -1})
 
 
-async def test_long_turns_keep_the_last_15_seconds_and_log(
+def numbered_frame(number: int) -> AudioFrame:
+    """20 ms in which every sample is ``number``, to see which part was decoded."""
+    pcm = np.full(320, number, dtype=np.int16)
+    return AudioFrame(pcm=pcm, sample_rate=16000, t_mono_ns=number * 20_000_000)
+
+
+async def test_a_long_turn_keeps_its_beginning() -> None:
+    """The final covers 20 s of speech; partials look at the last 15 s."""
+    engine = StubParakeetASR(lead_pad_ms=0, tail_pad_ms=0)
+    stream = engine.open("s1")
+    task, _ = await start_consumer(stream)
+
+    for number in range(1, 1001):
+        await stream.push(numbered_frame(number))
+    await settle_until(lambda: len(engine.decoded_batches) == 1)
+    await stream.finalize()
+
+    partial, final = engine.decoded_batches
+    assert (partial[0], partial[-1], len(partial)) == (251, 1000, 15 * 16000)
+    assert (final[0], final[-1], len(final)) == (1, 1000, 20 * 16000)
+
+    await stream.aclose()
+    await asyncio.wait_for(task, timeout=1.0)
+
+
+async def test_an_endless_turn_keeps_its_last_minute_and_logs(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     engine = StubParakeetASR(lead_pad_ms=0, tail_pad_ms=0)
@@ -328,15 +353,13 @@ async def test_long_turns_keep_the_last_15_seconds_and_log(
     task, _ = await start_consumer(stream)
 
     with caplog.at_level(logging.INFO, logger="duplex.asr.parakeet"):
-        for _ in range(1000):  # 20 s of 20 ms frames
-            await stream.push(silence_frames(1, start_ns=0)[0])
+        for number in range(1, 3501):  # 70 s
+            await stream.push(numbered_frame(number))
         await stream.finalize()
 
-    assert len(engine.decoded_batches) == 1
-    kept = engine.decoded_batches[0]
-    assert len(kept) <= 15 * 16000
-    assert len(kept) > 15 * 16000 - 320
-    assert "longer than 15.0 s" in caplog.text
+    final = engine.decoded_batches[-1]
+    assert (final[0], final[-1], len(final)) == (501, 3500, 60 * 16000)
+    assert "longer than 60.0 s" in caplog.text
 
     await stream.aclose()
     await asyncio.wait_for(task, timeout=1.0)
