@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from clinic.faq import FAQ_ENTRIES
 from duplex.agent.prompts import FILLER_TEXT, NO_REPLY_TEXT
 from duplex.audio.levels import rms_dbfs, windowed_dbfs
 from duplex.schemas.scenario import Scenario
@@ -970,3 +971,13 @@ def test_the_french_fallback_line_counts_as_no_answer() -> None:
     scenario = load_scenario_file(SCENARIOS_DIR / "fr_faq_parking.yaml")
     failures = measure_call(record, scenario).failure_reasons
     assert failures[0] == "the agent gave no answer in turn 0"
+
+
+@pytest.mark.parametrize(
+    "name", ["hours", "parking", "prices", "location", "direct_billing", "what_to_bring"]
+)
+def test_the_clinics_own_french_answer_passes(name: str) -> None:
+    scenario = load_scenario_file(SCENARIOS_DIR / f"fr_faq_{name}.yaml")
+    [answer] = [entry.answer_fr for entry in FAQ_ENTRIES if entry.id == name]
+    failures = measure_call(_french_record(answer), scenario).failure_reasons
+    assert [failure for failure in failures if "disclosure" not in failure] == []
