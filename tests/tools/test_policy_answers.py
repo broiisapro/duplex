@@ -1,0 +1,180 @@
+"""Which answers count as a yes to exactly the change that was read back."""
+
+from __future__ import annotations
+
+import pytest
+
+from duplex.tools.policy import PolicyDecision, ToolPolicy, TurnContext
+
+OLD = "Initial Assessment with Priya Chandrasekhar on Tuesday, November 3 at 2:00 PM"
+NEW = "Initial Assessment with Dana Whitfield on Wednesday, November 4 at 1:00 PM"
+
+BOOK_OLD = f"That's an {OLD}. Shall I book it?"
+CANCEL_OLD = f"Shall I cancel the {OLD}?"
+MOVE = f"I'd book an {NEW}, and cancel the {OLD}. Shall I go ahead?"
+
+
+def ask(tool: str, heard: str, answer: str) -> PolicyDecision:
+    """Check one confirm call; both bookings and the cancellation were proposed."""
+    policy = ToolPolicy()
+    for proposal, name, summary in (
+        ("old", "propose_booking", f"an {OLD}"),
+        ("new", "propose_booking", f"an {NEW}"),
+        ("cancel", "propose_cancellation", f"cancel the {OLD}"),
+    ):
+        policy.observe(name, {}, {"proposal_id": proposal, "summary": summary})
+    name = "confirm_cancellation" if tool == "cancel" else "confirm_booking"
+    context = TurnContext(previous_agent_text_played=heard, last_user_text=answer)
+    return policy.check(name, {"proposal_id": tool, "booking_id": "bk_1"}, context)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Yes, cancel it please.",
+        "Yes, cancel it.",
+        "yes cancel it",
+        "Yes, that's the one. Please cancel it.",
+        "Yes, please go ahead and cancel that.",
+        "Yes, please.",
+    ],
+)
+def test_a_yes_may_repeat_the_cancellation(answer: str) -> None:
+    assert ask("cancel", CANCEL_OLD, answer).allowed
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Cancel it.",
+        "Yes? Cancel it?",
+        "Can you cancel it?",
+        "Maybe cancel it.",
+        "No, don't cancel it.",
+        "Yes, but cancel the other one instead.",
+        "Yes, cancel the other one.",
+        "Cancel that, I'll keep it.",
+        "Wait, don't cancel it yet.",
+        "Yes, cancel it. Actually, wait.",
+        "Yes, move it.",
+        "Yes, cancel it on Friday.",
+        "Yes, cancel the one on Wednesday.",
+    ],
+)
+def test_other_answers_never_cancel(answer: str) -> None:
+    assert ask("cancel", CANCEL_OLD, answer).code == "not_affirmative"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Yes, that's right. Please move it.",
+        "Yes, that's right. Move it.",
+        "Yes, please move it.",
+        "Yes, move it to Wednesday at one.",
+        "Yes, move it to Wednesday at 1 PM please.",
+        "Yes, move it from Tuesday to Wednesday.",
+        "Yes, please.",
+    ],
+)
+def test_a_yes_may_repeat_the_move(answer: str) -> None:
+    assert ask("new", MOVE, answer).allowed
+    assert ask("cancel", MOVE, answer).allowed
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Move it.",
+        "Yes, move it to Friday.",
+        "Yes, move it to Wednesday at two.",
+        "Yes, move it to Tuesday.",
+        "Yes, move it to another day.",
+        "Yes, cancel it.",
+        "Yes, but move it to Friday instead.",
+        "Can you move it?",
+    ],
+)
+def test_other_answers_never_move(answer: str) -> None:
+    assert ask("new", MOVE, answer).code == "not_affirmative"
+    assert ask("cancel", MOVE, answer).code == "not_affirmative"
+
+
+@pytest.mark.parametrize("answer", ["Yes, move it.", "Yes, cancel it please.", "Yes, change it."])
+def test_a_booking_alone_is_never_agreed_to_as_a_move(answer: str) -> None:
+    assert ask("old", BOOK_OLD, answer).code == "not_affirmative"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Four thirty works. Yes, please.",
+        "2:30 works, yes.",
+        "Yes, at three.",
+        "Four works, yes.",
+        "Yes, 2 AM.",
+        "Yes, book it for Friday.",
+        "Half past two, yes.",
+        "Yes, with Dana please.",
+    ],
+)
+def test_a_yes_to_something_else_never_books(answer: str) -> None:
+    decision = ask("old", BOOK_OLD, answer)
+    assert decision.code == "not_affirmative"
+    assert "propose" in (decision.message or "")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Two o'clock works. Yes, please book it.",
+        "Two o'clock would be perfect.",
+        "Yes, Tuesday at two.",
+        "Yes, 2 PM with Priya.",
+        "Yes, that's the one. Please book it.",
+        "The first one you have is fine. Yes, please.",
+        "Yes, that's fine with me.",
+    ],
+)
+def test_a_yes_may_repeat_the_booking(answer: str) -> None:
+    assert ask("old", BOOK_OLD, answer).allowed
+
+
+def test_each_half_of_a_move_must_be_read_back_as_one() -> None:
+    crossed = (
+        "I'd book an Initial Assessment with Dana Whitfield on Tuesday, November 3 at 2:00 PM, and "
+        "cancel the Initial Assessment with Priya Chandrasekhar on Wednesday, November 4 at 1:00 PM"
+        ". Shall I go ahead?"
+    )
+    assert ask("new", crossed, "Yes, please.").code == "no_readback"
+    assert ask("cancel", crossed, "Yes, please.").code == "no_readback"
+
+
+def test_repeating_the_change_does_not_replace_the_read_back() -> None:
+    assert ask("cancel", "Shall I?", "Yes, cancel it please.").code == "no_readback"
+
+
+def test_hearing_a_cancellation_never_unlocks_a_booking() -> None:
+    assert ask("old", CANCEL_OLD, "Yes, please.").code == "no_readback"
+    assert ask("old", MOVE, "Yes, please.").code == "no_readback"
+
+
+def test_hearing_a_booking_never_unlocks_a_cancellation() -> None:
+    assert ask("cancel", BOOK_OLD, "Yes, please.").code == "no_readback"
+
+
+@pytest.mark.parametrize("proposal", ["old", "new"])
+def test_a_yes_to_two_bookings_at_once_books_neither(proposal: str) -> None:
+    either = f"I have an {OLD}, or an {NEW}. Shall I book it?"
+    assert ask(proposal, either, "Yes, please.").code == "not_affirmative"
+
+
+@pytest.mark.parametrize("answer", ["The first one works. Yes.", "Yes, with pleasure."])
+def test_ordinary_words_are_not_times_or_names(answer: str) -> None:
+    assert ask("old", BOOK_OLD, answer).allowed
+
+
+def test_a_cancellation_may_be_read_back_the_other_way_round() -> None:
+    heard = f"I have your {OLD}. Shall I cancel it?"
+    assert ask("cancel", heard, "Yes, cancel it please.").allowed
+    assert ask("old", heard, "Yes, please.").code == "no_readback"
