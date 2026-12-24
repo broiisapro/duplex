@@ -149,19 +149,13 @@ async function errorCode(response: Response): Promise<string> {
 /**
  * Whether `/api/health` says the agent runs its fake engines.
  *
- * The health model table is keyed by engine name, and only the fake profile
- * reports an engine literally called `fake` (its ASR and TTS). The server has
- * no other profile signal today, so anything else — a real profile, an old
- * server, an unreachable health endpoint — counts as real. The session request
- * also retries without the script when the server answers
- * `eval_scripts_require_fake_engines`, so a real-engine server can never be
- * handed a scripted session.
+ * The answer's `profile` is `"fake"` or `"real"`. Anything else — no profile,
+ * an unreachable agent — counts as real, so a script is only ever sent to a
+ * server that asked for one by name. The server also refuses a script with
+ * `eval_scripts_require_fake_engines` when its engines are real.
  */
 export function reportsFakeEngines(health: unknown): boolean {
-  if (!isRecord(health) || !isRecord(health["models"])) {
-    return false;
-  }
-  return Object.hasOwn(health["models"], "fake");
+  return isRecord(health) && health["profile"] === "fake";
 }
 
 async function fetchHealth(

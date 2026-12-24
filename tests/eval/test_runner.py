@@ -12,13 +12,16 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
+from duplex.agent.settings_file import load_agent_config
 from duplex.core.types import Done, TextDelta
 from duplex.schemas.scenario import Scenario
 from duplex.testing.fakes import ScriptedProvider
+from duplex_eval import runner as runner_module
 from duplex_eval.cli import app as duplex_eval_app
 from duplex_eval.loopback_caller import LoopbackEngines, fake_engines_for
 from duplex_eval.records import CallRecord, ReceivedFrame
 from duplex_eval.runner import (
+    CallRun,
     RunError,
     RunOptions,
     SessionRuntimeStats,
@@ -31,6 +34,7 @@ from duplex_eval.runner import (
     validate_options,
 )
 from duplex_eval.synth import FakeCallerSynth
+from duplex_eval.testing import synthetic_call_record
 
 runner = CliRunner()
 
@@ -169,6 +173,88 @@ async def test_concurrency_levels_are_reported_per_level(
     assert {row.sessions.n for row in result.summary.per_scenario} == {1, 2}
 
 
+def _finished_calls(monkeypatch: pytest.MonkeyPatch, *, session_id: str | None = None) -> None:
+    """Every call ends at once with a synthetic record; nothing is dialled."""
+
+    async def one_call(
+        _options: RunOptions, scenario: Scenario, *_args: Any, **kwargs: Any
+    ) -> CallRun:
+        name = f"{scenario.id}-{kwargs['level']}-{kwargs['repeat']}-{kwargs['ordinal']}"
+        return CallRun(record=synthetic_call_record(scenario, session_id=session_id or name))
+
+    monkeypatch.setattr(runner_module, "_one_call", one_call)
+
+
+def _server_health(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]) -> None:
+    async def health(_client: httpx.AsyncClient, _agent_url: str) -> dict[str, Any]:
+        return payload
+
+    monkeypatch.setattr(runner_module, "_health", health)
+
+
+async def test_a_call_keeps_its_own_level(
+    catalogue: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even when a server hands out the same session id at two levels."""
+    _finished_calls(monkeypatch, session_id="same")
+    result = await run_suite(
+        _options(*catalogue, tmp_path / "out", sessions=(1, 2)), synth=FakeCallerSynth()
+    )
+    assert [row.level for row in result.summary.per_scenario] == [1, 1, 2, 2, 2, 2]
+
+
+async def test_a_loopback_run_records_its_settings(
+    catalogue: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _finished_calls(monkeypatch)
+    usual = load_agent_config(env={}).fingerprint()
+    overlay = tmp_path / "overlay.toml"
+    overlay.write_text("[llm]\ntemperature = 0.123\n", encoding="utf-8")
+    monkeypatch.setenv("DUPLEX_AGENT_CONFIG", str(overlay))
+    out = tmp_path / "out"
+    await run_suite(_options(*catalogue, out), synth=FakeCallerSynth())
+    recorded = json.loads((out / "summary.json").read_text())["agent_config_sha256"]
+    assert recorded == load_agent_config(overlay=overlay, env={}).fingerprint()
+    assert recorded != usual
+
+
+async def test_a_loopback_run_stops_on_broken_settings(
+    catalogue: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    overlay = tmp_path / "overlay.toml"
+    overlay.write_text("[llm]\nno_such_key = 1\n", encoding="utf-8")
+    monkeypatch.setenv("DUPLEX_AGENT_CONFIG", str(overlay))
+    with pytest.raises(RunError, match="no_such_key"):
+        await run_suite(_options(*catalogue, tmp_path / "out"), synth=FakeCallerSynth())
+
+
+async def test_a_livekit_run_records_the_servers_settings(
+    catalogue: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server may run with other settings than the ones on this machine."""
+    _finished_calls(monkeypatch)
+    _server_health(monkeypatch, {"ok": True, "config": {"sha256": "ab" * 32}})
+    out = tmp_path / "out"
+    result = await run_suite(
+        _options(*catalogue, out, transport="livekit"), synth=FakeCallerSynth()
+    )
+    assert json.loads((out / "summary.json").read_text())["agent_config_sha256"] == "ab" * 32
+    assert not any("settings" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("config", [None, {}, {"sha256": "not a hash"}])
+async def test_a_server_without_a_fingerprint_is_a_warning(
+    catalogue: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: Any
+) -> None:
+    _finished_calls(monkeypatch)
+    _server_health(monkeypatch, {"ok": True, "config": config})
+    result = await run_suite(
+        _options(*catalogue, tmp_path / "out", transport="livekit"), synth=FakeCallerSynth()
+    )
+    assert result.summary.agent_config_sha256 is None
+    assert any("settings" in warning for warning in result.warnings)
+
+
 def test_compute_level_stats_uses_caller_clock_latency_and_gaps() -> None:
     scenario = Scenario.model_validate(_scenario("faq_hours", "Hours?"))
     record = CallRecord(
@@ -269,6 +355,28 @@ async def test_fetch_session_stats_reads_the_interface_shape() -> None:
     assert stats.host_wait_p95_ms == pytest.approx(40.0)
     assert stats.loop_lag_p99_ms == pytest.approx(12.5)
     assert stats.rss_mb == pytest.approx(512.0)
+
+
+def test_session_stats_carry_the_audio_played_per_turn() -> None:
+    payload = {
+        "session_id": "s1",
+        "turns": [
+            {
+                "turn_id": 0,
+                "frames_out": 50,
+                "played_ms": 1000.0,
+                "heard_ms": 620.0,
+                "loud_ms": 400.0,
+            },
+            {"turn_id": 2, "frames_out": 5, "played_ms": 100.0},
+        ],
+    }
+    assert SessionRuntimeStats.from_payload(payload).played_ms_by_turn == {0: 1000.0, 2: 100.0}
+    # Turn 2 comes from a server from before this field existed.
+    assert SessionRuntimeStats.from_payload(payload).heard_ms_by_turn == {0: 620.0}
+    assert SessionRuntimeStats.from_payload(payload).loud_ms_by_turn == {0: 400.0}
+    # And this one from before there were turns.
+    assert SessionRuntimeStats.from_payload({"session_id": "s1"}).played_ms_by_turn == {}
 
 
 async def test_fetch_session_stats_404_is_a_reported_gap() -> None:

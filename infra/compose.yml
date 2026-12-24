@@ -5,6 +5,9 @@
 # defaults below reproduce the documented default ports when nothing is
 # exported. The compose project name is derived from the base too, so stacks
 # from different worktrees and CI jobs never collide.
+#
+# Every port is published on 127.0.0.1 only: LiveKit runs with development keys
+# and Jaeger has no login, so neither may be reachable from the network.
 
 name: ${COMPOSE_PROJECT_NAME:-duplex-default}
 
@@ -22,9 +25,9 @@ services:
       LIVEKIT_RTC_TCP_PORT: ${LIVEKIT_TCP_PORT:-7881}
       LIVEKIT_RTC_UDP_PORT_START: ${LIVEKIT_UDP_PORT:-7882}
     ports:
-      - "${LIVEKIT_SIGNAL_PORT:-7880}:${LIVEKIT_SIGNAL_PORT:-7880}"
-      - "${LIVEKIT_TCP_PORT:-7881}:${LIVEKIT_TCP_PORT:-7881}"
-      - "${LIVEKIT_UDP_PORT:-7882}:${LIVEKIT_UDP_PORT:-7882}/udp"
+      - "127.0.0.1:${LIVEKIT_SIGNAL_PORT:-7880}:${LIVEKIT_SIGNAL_PORT:-7880}"
+      - "127.0.0.1:${LIVEKIT_TCP_PORT:-7881}:${LIVEKIT_TCP_PORT:-7881}"
+      - "127.0.0.1:${LIVEKIT_UDP_PORT:-7882}:${LIVEKIT_UDP_PORT:-7882}/udp"
     volumes:
       - ./livekit.yaml:/etc/livekit.yaml:ro
     healthcheck:
@@ -42,8 +45,8 @@ services:
     restart: unless-stopped
     cpus: "${DUPLEX_INFRA_CPUS:-0}"
     ports:
-      - "${OTLP_GRPC_PORT:-4317}:4317"
-      - "${JAEGER_UI_PORT:-16686}:16686"
+      - "127.0.0.1:${OTLP_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:${JAEGER_UI_PORT:-16686}:16686"
     volumes:
       - ./jaeger/config.yaml:/etc/jaeger/config.yaml:ro
     healthcheck:

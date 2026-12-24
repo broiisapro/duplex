@@ -19,7 +19,7 @@ from duplex.agent.config import SessionConfig
 from duplex.agent.ports import ToolPolicyPort
 from duplex.agent.session import AgentSession
 from duplex.core.clock import Clock, FakeClock
-from duplex.core.protocols import LLMProvider, ToolBackend
+from duplex.core.protocols import LLMProvider, ToolBackend, TTSEngine
 from duplex.core.types import LLMEvent, ToolSpec
 from duplex.testing.fakes import (
     FakeASR,
@@ -31,6 +31,7 @@ from duplex.testing.fakes import (
     ScriptedProvider,
 )
 from duplex.testing.fixtures import silence_frames, tone_frames
+from duplex.tools.policy import ConfirmedChange
 from duplex.turn.endpointer import Endpointer, EndpointerConfig
 
 DEFAULT_SEEDS = 1000
@@ -68,6 +69,10 @@ class NullPolicy:
     def reset(self) -> None:
         self.resets += 1
 
+    @property
+    def confirmed(self) -> tuple[ConfirmedChange, ...]:
+        return ()
+
 
 class SimpleDecision:
     """A minimal ``PolicyDecisionPort`` double."""
@@ -91,6 +96,7 @@ class Harness:
         token_delay_ms: float = 0.0,
         tts_frame_delay_ms: float = 0.0,
         vad: FakeVAD | None = None,
+        tts: TTSEngine | None = None,
         endpointer_config: EndpointerConfig | None = None,
         provider_wrapper: Callable[[ScriptedProvider, Clock], LLMProvider] | None = None,
         tools: ToolBackend | None = None,
@@ -113,7 +119,9 @@ class Harness:
         self.llm: LLMProvider = (
             provider_wrapper(scripted, self.clock) if provider_wrapper is not None else scripted
         )
-        self.tts = FakeTTS(frame_delay_ms=tts_frame_delay_ms, clock=self.clock)
+        self.tts: TTSEngine = (
+            tts if tts is not None else FakeTTS(frame_delay_ms=tts_frame_delay_ms, clock=self.clock)
+        )
         if tools is not None:
             self.tools = tools
         elif tools_factory is not None:
@@ -162,7 +170,8 @@ class Harness:
 
     async def pump(self, ms: float = 20.0, *, set_up: bool = False) -> None:
         """Step every task, advance ``ms``, step again."""
-        rounds = 40 if set_up else 6
+        # An interruption can end a turn and send its metrics within one frame.
+        rounds = 40 if set_up else 12
         for _ in range(rounds):
             await asyncio.sleep(0)
         if not set_up:

@@ -580,7 +580,7 @@
     },
     "TurnMetricsEvent": {
       "additionalProperties": false,
-      "description": "Per-turn latency waterfall, sent for every turn, complete or not.\n\n``stages_ms`` keeps the stages that were measured; ``v2v_server_ms`` is\nomitted when the turn never produced a first audio frame (so the server\nspan cannot be computed), and ``server_pause_ms`` is the VAD SpeechStart →\n``clear_playback()`` latency of the barge-in that paused or ended this turn\n(the latest one), omitted when no barge-in touched the turn.  Both are\nmeasured on the server clock only.",
+      "description": "Per-turn latency waterfall, sent for every turn, complete or not.\n\n``stages_ms`` keeps the stages that were measured; ``v2v_server_ms`` is\nomitted when the turn never produced a first audio frame (so the server\nspan cannot be computed), and ``server_pause_ms`` is the VAD SpeechStart →\n``clear_playback()`` latency of the barge-in that paused or ended this turn\n(the latest one), omitted when no barge-in touched the turn.  Both are\nmeasured on the server clock only.\n\nThe last three fields describe an early reply, one started before the end\nof the turn was decided: whether one was started, whether it became the\nanswer, and how many generated tokens were thrown away.  Each is omitted\nwhen it was not recorded; ``False`` and ``0`` are real values and are sent.",
       "properties": {
         "interrupted": {
           "type": "boolean"
@@ -604,6 +604,28 @@
           "minLength": 1,
           "type": "string"
         },
+        "speculative_started": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "speculative_used": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "stages_ms": {
           "$ref": "#/$defs/StagesMs"
         },
@@ -625,6 +647,18 @@
           "anyOf": [
             {
               "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "wasted_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
             },
             {
               "type": "null"

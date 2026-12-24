@@ -1,9 +1,9 @@
 """``AudioFrame`` adapters over the numpy-level audio utilities.
 
-Wave 02 shipped the primitives (:class:`~duplex.audio.framing.Framer`,
+The utilities (:class:`~duplex.audio.framing.Framer`,
 :class:`~duplex.audio.resample.StreamResampler`,
-:func:`~duplex.audio.levels.rms_dbfs`); this module plugs them into the frozen
-:class:`~duplex.core.types.AudioFrame` contract:
+:func:`~duplex.audio.levels.rms_dbfs`) work on plain arrays; this module plugs
+them into the frozen :class:`~duplex.core.types.AudioFrame` contract:
 
 * :func:`frames_from_pcm` cuts or pads a buffer into exact frames and stamps
   each one with a timestamp computed from its sample offset (never by adding

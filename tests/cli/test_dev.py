@@ -19,7 +19,14 @@ import typer
 from typer.testing import CliRunner
 
 from duplex.cli import app
-from duplex.cli.dev import _dev, _pnpm_command, infra_ready, run_stack, web_deps_ready
+from duplex.cli.dev import (
+    REPO_ROOT,
+    _dev,
+    _pnpm_command,
+    infra_ready,
+    run_stack,
+    web_deps_ready,
+)
 from duplex.cli.serve import _profile, _resolve_port
 from duplex.core.config import Settings
 from duplex.server.devrunner import ProcessSupervisor, console_command
@@ -132,10 +139,12 @@ class FakeSupervisor:
 
     def __init__(self) -> None:
         self.started: list[tuple[str, list[str]]] = []
+        self.cwds: dict[str, Path | None] = {}
         self.stopped = 0
 
     def start(self, name: str, argv: list[str], **kwargs: Any) -> Any:
         self.started.append((name, list(argv)))
+        self.cwds[name] = kwargs.get("cwd")
         return object()
 
     def failed(self) -> list[Any]:
@@ -159,7 +168,10 @@ def test_run_stack_starts_three_children_and_prints_the_urls(monkeypatch: Any, c
     assert [name for name, _argv in supervisor.started] == ["clinic", "agent", "web"]
     assert supervisor.started[0][1][:3] == ["clinic", "serve", "--seed"]
     assert supervisor.started[1][1][:4] == ["duplex", "serve", "--engines", "fake"]
-    assert supervisor.started[2][1][:4] == ["pnpm", "-C", "web", "dev"]
+    # Corepack picks pnpm's version from the package.json in the working
+    # directory, so pnpm has to start inside web/ (``-C web`` is too late).
+    assert supervisor.started[2][1][:2] == ["pnpm", "dev"]
+    assert supervisor.cwds == {"clinic": REPO_ROOT, "agent": REPO_ROOT, "web": REPO_ROOT / "web"}
     assert supervisor.stopped == 1
 
     captured = capsys.readouterr().out

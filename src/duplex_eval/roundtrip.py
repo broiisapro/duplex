@@ -4,15 +4,23 @@ This is the check ORCHESTRATOR's "what verified means" asks for: it catches
 sample-rate and format bugs on the agent's outbound path -- chipmunk audio
 (played at the wrong rate), slow audio, clipped or dropped audio.
 
-Two measurements:
+Three measurements:
 
 * **intelligibility** -- the received agent audio is transcribed with an ASR
   and compared with the text the agent says it played (``agent.text``), via
   :func:`duplex.asr.normalize.normalize_en` and ``jiwer``. WER above 10% fails.
-* **duration** -- the received audio's duration is compared with the sum of the
-  server-side chunk durations. For the fake engine the TTS cadence is exactly
-  60 ms per word; for loopback real-engine runs the transport's
-  ``played_samples`` is the exact server-side reference. The tolerance is 2%.
+* **duration** -- the received audio's duration is compared with what the server
+  played. For the fake engine the TTS cadence is exactly 60 ms per word; for
+  loopback real-engine runs the transport's ``played_samples`` is the exact
+  server-side reference; over LiveKit each turn is compared with its
+  ``heard_ms`` from the session stats: the time from its first to its last
+  audible frame, by the same -45 dBFS rule as here. A voice adds silence around
+  its words that ``played_ms`` counts and a caller can't hear. The tolerance is
+  2%.
+
+* **gaps** -- silence in place of voice inside a turn doesn't change its length,
+  so the amount of loud audio is compared as well (``loud_ms``, LiveKit only).
+  More than 5% missing fails the turn.
 
 The command prints exactly one summary line::
 
@@ -27,7 +35,8 @@ import asyncio
 import json
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
@@ -36,6 +45,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from duplex.asr.normalize import normalize_en
+from duplex.core.clock import Clock
 from duplex.core.protocols import StreamingASR
 from duplex.core.types import Done, LLMEvent, TextDelta
 from duplex.schemas.scenario import Scenario
@@ -48,6 +58,7 @@ __all__ = [
     "DEFAULT_WER_MAX",
     "DURATION_TOLERANCE",
     "FAKE_TTS_MS_PER_WORD",
+    "LOUD_LOSS_MAX",
     "RoundtripReport",
     "TurnAudio",
     "TurnCheck",
@@ -58,12 +69,16 @@ __all__ = [
     "report_line",
     "run_roundtrip",
     "word_error_rate",
+    "wrong_words",
 ]
 
 #: WER gate (PRD roundtrip check).
 DEFAULT_WER_MAX: Final = 0.10
 #: Duration gate (PRD roundtrip check).
 DURATION_TOLERANCE: Final = 0.02
+#: Largest share of a turn's loud audio that may be missing. Good calls with the
+#: real models lost up to 3.6 %.
+LOUD_LOSS_MAX: Final = 0.05
 #: FakeTTS cadence: 60 ms of audio per word.
 FAKE_TTS_MS_PER_WORD: Final = 60.0
 #: Silence threshold for segmenting the agent's audio into turns.
@@ -92,6 +107,11 @@ class TurnAudio:
     #: The server's played duration counts every frame, so duration checks use
     #: this rather than the concatenated voiced PCM.
     span_ms: float | None = None
+    #: Part of the text was never played, because the caller spoke over it.
+    interrupted: bool = False
+    #: Audible audio received, and the server's count of what it sent.
+    loud_ms: float | None = None
+    sent_loud_ms: float | None = None
 
     @property
     def duration_ms(self) -> float:
@@ -113,6 +133,10 @@ class TurnCheck:
     duration_error: float | None = None
     ok: bool = True
     reason: str | None = None
+    #: Audible audio without the pauses. A gap inside a turn shows only here,
+    #: since silence in place of voice doesn't change the turn's length.
+    received_loud_ms: float | None = None
+    sent_loud_ms: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +159,34 @@ class RoundtripReport:
         state = "PASS" if self.passed else "FAIL"
         return f"ROUNDTRIP: WER {self.wer * 100:.1f}% duration_err {duration} {state}"
 
+    def table(self) -> list[str]:
+        """What was sent and heard, in ms, for every turn with a reference."""
+        rows = [
+            f"{'turn':>4} {'sent':>8} {'heard':>8} {'diff':>7} {'error':>7} "
+            f"{'loud sent':>10} {'heard':>6} {'error':>7}"
+        ]
+        for turn in self.turns:
+            if turn.expected_ms is None or turn.duration_error is None:
+                continue
+            name = "-" if turn.turn_id is None else str(turn.turn_id)
+            sent, got = turn.sent_loud_ms, turn.received_loud_ms
+            loud = ""
+            if sent and got is not None:
+                loud = f"{sent:>10.0f} {got:>6.0f} {(got - sent) / sent:>+7.1%}"
+            rows.append(
+                f"{name:>4} {turn.expected_ms:>8.0f} {turn.received_ms:>8.0f} "
+                f"{turn.received_ms - turn.expected_ms:>+7.0f} {turn.duration_error:>+7.1%} {loud}"
+            )
+        return rows if len(rows) > 1 else []
+
+    def word_lines(self) -> list[str]:
+        """The wrong words of every turn that has any."""
+        return [
+            f"turn {turn.turn_id}: {'; '.join(words)}"
+            for turn in self.turns
+            if (words := wrong_words(turn.reference, turn.hypothesis))
+        ]
+
 
 def word_error_rate(reference: str, hypothesis: str) -> float:
     """Word error rate after :func:`normalize_en`; 0 for two empty strings."""
@@ -148,6 +200,22 @@ def word_error_rate(reference: str, hypothesis: str) -> float:
         return float(jiwer.wer(ref, hyp))
     except ValueError:  # pragma: no cover - jiwer edge case
         return 1.0
+
+
+def wrong_words(reference: str, hypothesis: str) -> list[str]:
+    """The differences behind :func:`word_error_rate`, as readable phrases."""
+    said = normalize_en(reference).split()
+    got = normalize_en(hypothesis).split()
+    found: list[str] = []
+    for tag, a, b, c, d in SequenceMatcher(None, said, got, autojunk=False).get_opcodes():
+        before, after = " ".join(said[a:b]), " ".join(got[c:d])
+        if tag == "replace":
+            found.append(f"'{before}' heard as '{after}'")
+        elif tag == "delete":
+            found.append(f"'{before}' not heard")
+        elif tag == "insert":
+            found.append(f"'{after}' heard, never said")
+    return found
 
 
 def duration_error(expected_ms: float, received_samples: int, sample_rate: int) -> float:
@@ -213,7 +281,7 @@ def agent_turns_from_record(
                 start_sample = offset
                 start_ns = frame.t_ns
             end_sample = offset + length
-            end_ns = frame.t_ns + round(length * 1_000_000 / frame.sample_rate)
+            end_ns = frame.t_ns + round(length * 1_000_000_000 / frame.sample_rate)
             previous_end_ns = end_ns
         elif start_sample is not None and frame.t_ns - previous_end_ns >= gap_ns:
             runs.append((start_sample, end_sample, start_ns, end_ns))
@@ -242,19 +310,18 @@ def agent_turns_from_record(
         ]
         pcm = np.concatenate(pieces) if pieces else np.empty(0, dtype=np.int16)
         if turn_id is not None:
-            texts = [
-                str(payload.get("text", ""))
-                for _chunk_ns, payload in chunk_times
-                if payload.get("turn_id") == turn_id
+            chunks = [
+                payload for _chunk_ns, payload in chunk_times if payload.get("turn_id") == turn_id
             ]
         else:
-            texts = [
-                str(payload.get("text", ""))
+            chunks = [
+                payload
                 for chunk_ns, payload in chunk_times
                 if group_runs[0][2] - lead_ns
                 <= chunk_ns
                 <= group_runs[-1][3] + int(CHUNK_TRAIL_MS * 1_000_000)
             ]
+        texts = [str(payload.get("text", "")) for payload in chunks]
         turns.append(
             TurnAudio(
                 pcm=pcm,
@@ -263,9 +330,32 @@ def agent_turns_from_record(
                 turn_id=turn_id,
                 start_ns=group_runs[0][2],
                 span_ms=(group_runs[-1][3] - group_runs[0][2]) / 1_000_000.0,
+                interrupted=any(payload.get("played") is False for payload in chunks),
+                loud_ms=sum(
+                    frame.n_samples * 1000.0 / frame.sample_rate
+                    for frame in frames
+                    if frame.rms_dbfs > silence_dbfs
+                    and any(s_ns <= frame.t_ns < e_ns for _s, _e, s_ns, e_ns in group_runs)
+                ),
             )
         )
     return turns
+
+
+def _unheard_turn(record: CallRecord, turn_id: int, sample_rate: int) -> TurnAudio:
+    """A turn the server played and the caller got no sound of."""
+    chunks = [
+        entry["event"]
+        for entry in record.events
+        if entry["event"].get("type") == "agent.text" and entry["event"].get("turn_id") == turn_id
+    ]
+    return TurnAudio(
+        pcm=np.empty(0, dtype=np.int16),
+        sample_rate=sample_rate,
+        text=" ".join(str(chunk.get("text", "")).strip() for chunk in chunks).strip(),
+        turn_id=turn_id,
+        interrupted=any(chunk.get("played") is False for chunk in chunks),
+    )
 
 
 async def evaluate(
@@ -284,11 +374,15 @@ async def evaluate(
 
     ``hypotheses`` bypasses the ASR (used for fake-engine plumbing checks and
     synthetic tests); otherwise ``asr`` transcribes each turn's audio.
-    ``expected_ms`` is per turn; ``expected_total_ms`` is the fallback when only
-    the whole call's server duration is known (loopback real engines, or the
-    server's outbound frame count). ``received_total_ms`` overrides the summed
-    turn durations for the aggregate duration check; a real turn can contain
-    silence that the voiced spans exclude, and the server counts every frame.
+    ``expected_ms`` is per turn, and the total then covers the turns that have
+    one. ``expected_total_ms`` and ``received_total_ms`` are for loopback calls
+    with real engines, where only the whole call's duration is known.
+
+    The report passes only when the length was measured, every measured turn is
+    within ``tolerance`` and so is the total: a long turn can't make up for a
+    short one. No turn may miss more than :data:`LOUD_LOSS_MAX` of its loud
+    audio either. Interrupted turns are left out, because their text and length
+    don't say what the caller should have heard.
     """
     if hypotheses is not None and len(hypotheses) != len(turns):
         msg = f"need one hypothesis per turn ({len(turns)} turns, {len(hypotheses)} hypotheses)"
@@ -302,27 +396,42 @@ async def evaluate(
     checks: list[TurnCheck] = []
     references: list[str] = []
     measured: list[str] = []
+    lengths_ok = True
+    gaps_ok = True
     received_total = 0.0
     expected_total = 0.0
+    all_notes = list(notes or [])
     for index, turn in enumerate(turns):
+        if turn.interrupted:
+            all_notes.append(f"turn {turn.turn_id} was interrupted; not checked")
+            continue
         if hypotheses is not None:
             hypothesis = hypotheses[index]
+        elif turn.pcm.size == 0:
+            hypothesis = ""
         elif hearing is not None:
             hypothesis = await hearing.transcribe(turn.pcm, turn.sample_rate)
         else:
             hypothesis = turn.text
         expected = expected_ms[index] if expected_ms is not None else None
         error = (
-            duration_error(expected, len(turn.pcm), turn.sample_rate)
-            if expected is not None
+            (turn.duration_ms - expected) / expected
+            if expected is not None and expected > 0
             else None
         )
         wer = word_error_rate(turn.text, hypothesis)
         reasons: list[str] = []
+        length_ok = error is None or abs(error) <= tolerance
+        lengths_ok = lengths_ok and length_ok
         if wer > wer_max:
             reasons.append(f"WER {wer * 100:.1f}%")
-        if error is not None and abs(error) > tolerance:
+        if error is not None and not length_ok:
             reasons.append(f"duration off by {error * 100:+.1f}%")
+        if turn.sent_loud_ms and turn.loud_ms is not None:
+            lost = (turn.sent_loud_ms - turn.loud_ms) / turn.sent_loud_ms
+            if lost > LOUD_LOSS_MAX:
+                gaps_ok = False
+                reasons.append(f"{lost * 100:.1f}% of the loud audio is missing")
         checks.append(
             TurnCheck(
                 turn_id=turn.turn_id,
@@ -334,26 +443,31 @@ async def evaluate(
                 duration_error=error,
                 ok=not reasons,
                 reason="; ".join(reasons) or None,
+                received_loud_ms=turn.loud_ms,
+                sent_loud_ms=turn.sent_loud_ms,
             )
         )
         references.append(turn.text)
         measured.append(hypothesis)
-        received_total += turn.duration_ms
         if expected is not None:
+            received_total += turn.duration_ms
             expected_total += expected
     overall_wer = word_error_rate(" ".join(references), " ".join(measured))
     if received_total_ms is not None:
         received_total = received_total_ms
     if expected_total > 0:
         aggregate_error: float | None = (received_total - expected_total) / expected_total
-    elif expected_total_ms is not None and expected_total_ms > 0:
+    elif expected_total_ms and received_total_ms is not None:
         aggregate_error = (received_total - expected_total_ms) / expected_total_ms
     else:
         aggregate_error = None
-    passed = overall_wer <= wer_max and (
-        aggregate_error is None or abs(aggregate_error) <= tolerance
+    passed = (
+        overall_wer <= wer_max
+        and lengths_ok
+        and gaps_ok
+        and aggregate_error is not None
+        and abs(aggregate_error) <= tolerance
     )
-    all_notes = list(notes or [])
     if aggregate_error is None:
         all_notes.append("duration not measured: no server-side reference for this profile")
     return RoundtripReport(
@@ -433,16 +547,18 @@ async def run_roundtrip(
     out_dir: Path | None = None,
     synth: CallerSynthesizer | None = None,
     asr: StreamingASR | None = None,
+    clock: Clock | None = None,
 ) -> RoundtripReport:
     """Run ``n`` short calls and check the received agent audio.
 
     Loopback fake runs use the deterministic fake engines and FakeTTS's exact
     60 ms/word cadence as the server-side duration. Loopback real runs use the
     transport's ``played_samples`` for the whole-call duration. LiveKit real
-    runs use the session's server runtime stats: every outbound 20 ms frame is
-    one server-side audio chunk, so ``outbound_frames * 20 ms`` is the sum of
-    the server chunk durations. A server without the stats endpoint reports
-    the duration as not measured rather than inventing a reference.
+    runs compare each turn with the audio the server played for it (session
+    stats, or the local trace of a server without them). Without either the
+    duration is not measured, and the check fails.
+
+    ``clock`` times the loopback calls; the default is the real clock.
     """
     if n < 1:
         raise ValueError(f"n must be at least 1 (got {n})")
@@ -478,7 +594,7 @@ async def run_roundtrip(
             real_engines = await load_engines(Settings.from_env(), "real")
         try:
             loop_caller = LoopbackCaller(
-                MonotonicClock(),
+                clock or MonotonicClock(),
                 engines_factory=engine_factory,
                 engine_profile=engines,
                 real_engines=real_engines,
@@ -527,8 +643,8 @@ async def run_roundtrip(
         )
         base = Path(out_dir or "evals/results/roundtrip") / "audio"
         base.mkdir(parents=True, exist_ok=True)
-        server_total_ms = 0.0
         stats_error: str | None = None
+        references: set[str] = set()
         for index in range(n):
             path = base / f"agent_{index}.wav"
             record = await live_caller.run(
@@ -539,67 +655,63 @@ async def run_roundtrip(
                 tail_silence_ms=6_000.0,
             )
             stats, error = await fetch_session_stats(target_url, record.session_id)
-            if stats is not None:
-                server_total_ms += stats.outbound_frames * 20.0
-            else:
-                stats_error = error or stats_error
+            stats_error = error or stats_error
             if not path.is_file():
                 notes.append(f"call {index}: no agent audio received")
                 continue
             import soundfile as sf
 
             pcm, rate = sf.read(str(path), dtype="int16", always_2d=False)
-            received_total_ms += len(pcm) * 1000.0 / rate
-            trace_durations: dict[int, float] = {}
-            if engines == "real":
+            played = stats.played_ms_by_turn if stats is not None else {}
+            if stats is not None and stats.heard_ms_by_turn:
+                played = stats.heard_ms_by_turn
+                references.add("audio audible per turn (GET /api/sessions/{id}/stats)")
+            elif played:
+                references.add("audio played per turn (GET /api/sessions/{id}/stats)")
+            elif engines == "real":
                 # The server writes the trace during teardown, just after the
                 # caller disconnects; give it a moment before falling back.
                 for _attempt in range(3):
-                    trace_durations = trace_turn_durations(record.session_id)
-                    if trace_durations:
+                    played = trace_turn_durations(record.session_id)
+                    if played:
+                        references.add("server trace playback_done - first_frame_out per turn")
                         break
                     await asyncio.sleep(1.0)
             call_turns = agent_turns_from_record(record, np.asarray(pcm), sample_rate=rate)
+            heard = {turn.turn_id for turn in call_turns}
+            for turn_id, played_ms in played.items():
+                if played_ms > 0 and turn_id not in heard:
+                    turns.append(_unheard_turn(record, turn_id, rate))
+                    expected.append(played_ms)
             caller_speech_ns = min(
                 (utterance.first_sample_ns for utterance in record.utterances),
                 default=None,
             )
+            sent_loud = stats.loud_ms_by_turn if stats is not None else {}
             for turn in call_turns:
-                turns.append(turn)
                 opening = caller_speech_ns is not None and turn.start_ns < caller_speech_ns
+                known = turn.turn_id is not None and not opening
+                loud_ms = sent_loud.get(turn.turn_id or 0) if known else None
+                turns.append(replace(turn, sent_loud_ms=loud_ms))
                 if opening:
                     # The disclosure starts as soon as the server session
                     # exists; the caller may miss its first milliseconds while
-                    # joining. Its WER is still checked, its duration is not.
+                    # joining. Its WER is still checked, its duration and its
+                    # loud audio are not.
                     notes.append(
-                        "opening turn skipped for duration: it can start before the "
+                        "opening turn skipped for duration and gaps: it can start before the "
                         "caller's subscription completes"
                     )
                     expected.append(None)
                 elif engines == "fake":
                     expected.append(expected_ms_from_words(turn.text))
-                elif turn.turn_id is not None and turn.turn_id in trace_durations:
-                    expected.append(trace_durations[turn.turn_id])
+                elif turn.turn_id is not None and turn.turn_id in played:
+                    expected.append(played[turn.turn_id])
                 else:
                     expected.append(None)
         if engines == "real":
-            if any(value is not None for value in expected):
-                total_expected_ms = None
-                received_total_ms = sum(
-                    turn.duration_ms
-                    for turn, value in zip(turns, expected, strict=True)
-                    if value is not None
-                )
-                notes.append(
-                    "duration reference: server trace playback_done - first_frame_out per turn"
-                )
-            elif server_total_ms > 0:
-                total_expected_ms = server_total_ms
-                notes.append(
-                    "duration reference: server outbound frames x 20 ms "
-                    "(GET /api/sessions/{id}/stats)"
-                )
-            else:
+            notes.extend(f"duration reference: {reference}" for reference in sorted(references))
+            if not references:
                 notes.append(f"duration not measured: {stats_error or 'no server stats'}")
         else:
             notes.append("ASR not consulted in fake-engine mode; WER is a plumbing check")

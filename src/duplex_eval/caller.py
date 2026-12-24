@@ -239,7 +239,11 @@ class LiveKitChannel:
         it loses the start of the disclosure; :meth:`publish` is therefore a
         separate step after :meth:`wait_for_agent_audio`.
         """
+        # Loaded before the SDK is first used, so that the transport's handling
+        # of the SDK's shutdown also covers a process that is only a caller.
         from livekit import rtc
+
+        import duplex.transport.livekit_rt  # noqa: F401
 
         room = rtc.Room()
         self._room = room

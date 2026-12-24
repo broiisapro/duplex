@@ -11,7 +11,7 @@ SCHEMA_BANNER = /* This file is produced by make schemas from schemas/*.json; do
 
 .DEFAULT_GOAL := setup
 
-.PHONY: setup lint test test-mlx web infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency _eval-run schemas schemas-check
+.PHONY: demo-video setup lint test test-mlx web infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency _eval-run schemas schemas-check
 
 # Install the Python workspace and the web app.
 setup:
@@ -72,12 +72,13 @@ dev:
 dev-fake:
 	$(UV) run duplex dev --engines fake
 
-# Fake-engine end-to-end suite (mirrors the e2e-fake CI job): start the stack,
-# run the LiveKit integration tests, smoke the fake-engine agent API, then always
-# stop the server and the stack. The eval suite line is the placeholder agent k
-# replaces when the eval runner lands.
+# Fake-engine end-to-end suite (mirrors the e2e-fake CI job): clear the results
+# an earlier run left in evals/results/ci (never in git), start the stack, run
+# the LiveKit integration tests, smoke the fake-engine agent API, then always
+# stop the server and the stack. The `ci` eval suite isn't part of it yet.
 e2e-fake:
 	@sh -c 'set -eu; \
+	  rm -rf evals/results/ci; \
 	  trap "sh infra/stack.sh down >/dev/null 2>&1 || true" EXIT; \
 	  sh infra/stack.sh up; \
 	  DUPLEX_REQUIRE_LIVEKIT=1 $(UV) run pytest -q -m livekit; \
@@ -167,3 +168,12 @@ _eval-run:
 	  wait_for "http://127.0.0.1:$$AGENT_PORT/api/health" "the real-engine agent"; \
 	  $(UV) run duplex-eval run --suite $(SUITE) --engines real --llm mlx --transport livekit \
 	    --sessions $(SESSIONS) --seed 1234 --out $(OUT)'
+
+# Put a screen recording and the sound of a recorded call together:
+#   make demo-video SCREEN="$HOME/Desktop/Screen Recording.mov" CALL=recordings/<call> SOUND_AT=4.5
+# SOUND_AT is the second in the screen recording at which the call starts.
+# Writes demo.mp4 (at most 10 MB) and demo.gif (6 seconds, silent, repeats) into
+# the call's folder. GIF_FROM=12 starts the GIF 12 seconds into the video, and
+# OUT=<folder> writes somewhere else. Needs ffmpeg (brew install ffmpeg).
+demo-video:
+	@sh scripts/demo-video.sh

@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from duplex.audio.levels import windowed_dbfs
 from duplex.core.cancel import CancelToken
 from duplex.models.registry import registry_from_env
 from duplex.tts.kokoro_mlx import DEFAULT_ALLOWLIST_PATH, KokoroTTS, load_allowlist
@@ -103,6 +104,17 @@ async def test_agent_voice_is_audible_above_minus_45_dbfs() -> None:
     tts = KokoroTTS()
     pcm = await synthesize(tts, "You've reached the clinic.", "af_heart")
     assert collect_rms_dbfs(pcm) > MIN_RMS_DBFS
+    await tts.aclose()
+
+
+@pytest.mark.mlx
+async def test_the_first_sound_comes_within_100_ms_of_audio() -> None:
+    tts = KokoroTTS()
+    for text in ("Sure.", "How can I help?", "Four or five on Thursday, which is better?"):
+        levels = windowed_dbfs(await synthesize(tts, text, "af_heart"), 24000, 20)
+        audible = np.flatnonzero(levels > MIN_RMS_DBFS)
+        assert audible[0] * 20 <= 100, text
+        assert (len(levels) - 1 - audible[-1]) * 20 <= 460, text
     await tts.aclose()
 
 

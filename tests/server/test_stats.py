@@ -8,11 +8,14 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import httpx
+import numpy as np
 import pytest
 
 from duplex.core.clock import FakeClock, MonotonicClock
 from duplex.core.config import Settings
+from duplex.core.types import AudioFrame
 from duplex.server.app import create_app
+from duplex.server.engines import EngineProfile
 from duplex.server.recorder import RecordingTransport, SessionRecorder
 from duplex.server.session_manager import SessionManager
 from duplex.server.stats import (
@@ -24,7 +27,7 @@ from duplex.server.stats import (
 )
 from duplex.telemetry.loop_lag import LoopLagStats
 from duplex.testing.fakes import FakeTransport
-from duplex.transport.counters import TransportFrameCounters
+from duplex.transport.counters import TransportFrameCounters, TurnFrames
 from duplex.transport.loopback import loopback_pair
 
 #: The exact JSON keys of interfaces §2 (order-insensitive).
@@ -39,6 +42,7 @@ STATS_KEYS = {
     "host_queue_wait_p95_ms",
     "loop_lag_p99_ms",
     "rss_mb",
+    "turns",
 }
 
 
@@ -53,6 +57,13 @@ async def api(
     ) as client:
         yield client, manager
     await manager.aclose()
+
+
+def outbound_frame(turn_id: int) -> AudioFrame:
+    """One audible 20 ms frame of agent audio."""
+    return AudioFrame(
+        pcm=np.full(480, 8000, dtype=np.int16), sample_rate=24000, t_mono_ns=0, turn_id=turn_id
+    )
 
 
 class FakeHost:
@@ -98,6 +109,40 @@ async def test_a_live_session_reports_the_exact_interface_shape(
     assert body["host_queue_wait_p95_ms"] == {"asr": 0.0, "llm": 0.0, "tts": 0.0}
     assert body["loop_lag_p99_ms"] == 0.0
     assert body["rss_mb"] > 0.0
+    assert body["turns"] == []
+
+
+async def test_the_audio_played_per_turn_outlives_the_session(
+    make_manager: Callable[..., SessionManager],
+    settings: Settings,
+    clock: FakeClock,
+    recorder: Any,
+) -> None:
+    transport, _caller = loopback_pair(clock)
+    manager = make_manager(transport_factory=lambda _assignment: transport)
+    app = create_app(manager, settings, model_status=lambda e, c: {"kokoro": "loaded"})
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://agent"
+    ) as client:
+        session_id = (await client.post("/api/session", json={})).json()["session_id"]
+        for turn_id, frames in ((1, 3), (2, 10)):
+            for _ in range(frames):
+                await transport.play(outbound_frame(turn_id))
+            clock.advance(60)
+        transport.clear_playback()  # turn 2 is interrupted 60 ms in
+        expected = [
+            {"turn_id": 1, "frames_out": 3, "played_ms": 60.0, "heard_ms": 60.0, "loud_ms": 60.0},
+            {"turn_id": 2, "frames_out": 4, "played_ms": 80.0, "heard_ms": 80.0, "loud_ms": 80.0},
+        ]
+        live = (await client.get(f"/api/sessions/{session_id}/stats")).json()
+        assert live["turns"] == expected
+
+        assert await manager.close_session(session_id, "caller_hangup")
+        await asyncio.wait_for(recorder.sessions[-1].closed.wait(), timeout=1.0)
+        ended = (await client.get(f"/api/sessions/{session_id}/stats")).json()
+    await manager.aclose()
+    assert ended["ended"] is True
+    assert ended["turns"] == expected
 
 
 async def test_an_unknown_session_is_a_404(api: tuple[httpx.AsyncClient, SessionManager]) -> None:
@@ -232,7 +277,7 @@ def test_a_missing_role_reports_zero_instead_of_vanishing() -> None:
 
 def test_the_llm_host_is_resolved_only_for_the_local_provider() -> None:
     class Engines:
-        profile = "real"
+        profile: EngineProfile = "real"
         names: ClassVar[dict[str, str]] = {"llm": "openai_compat"}
 
         async def aclose(self) -> None:
@@ -246,7 +291,7 @@ def test_engine_hosts_are_picked_up_by_role() -> None:
     tts_host = FakeHost(2.0)
 
     class Engines:
-        profile = "real"
+        profile: EngineProfile = "real"
         names: ClassVar[dict[str, str]] = {
             "llm": "openai_compat",
             "asr": "parakeet",
@@ -267,6 +312,17 @@ def test_the_recording_wrapper_forwards_frame_counters(tmp_path: Path) -> None:
     recorder = SessionRecorder("session", MonotonicClock(), root=tmp_path)
     wrapper = RecordingTransport(inner, recorder)
     assert wrapper.frame_counters() == TransportFrameCounters(accepted_frames=4, cleared_frames=1)
+
+
+def test_the_recording_wrapper_forwards_the_frames_per_turn(tmp_path: Path) -> None:
+    recorder = SessionRecorder("session", MonotonicClock(), root=tmp_path)
+
+    class Turns(FakeTransport):
+        def turn_frames(self) -> tuple[TurnFrames, ...]:
+            return (TurnFrames(1, 5),)
+
+    assert RecordingTransport(Turns(), recorder).turn_frames() == (TurnFrames(1, 5),)
+    assert RecordingTransport(FakeTransport(), recorder).turn_frames() == ()
 
 
 def test_the_loopback_transport_exposes_counters() -> None:

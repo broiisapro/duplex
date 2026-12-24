@@ -8,7 +8,8 @@ the event loop never blocks on synthesis.
 
 Frozen :class:`~duplex.core.protocols.TTSEngine` semantics: 24 kHz output in
 exactly 480-sample int16 frames (last frame zero-padded), ``cancel`` checked
-before synthesis and between frames, and only preset voices from
+before synthesis and between frames, most of the silence around the words
+trimmed (:mod:`duplex.tts._silence`), and only preset voices from
 ``config/voices.allowlist`` (FR-1.27 -- no code path accepts reference audio).
 
 ``mlx``/``mlx_audio`` are imported lazily so the module imports on any
@@ -27,6 +28,7 @@ from duplex.core.cancel import CancelToken
 from duplex.core.clock import Clock, MonotonicClock
 from duplex.core.types import AudioFrame, Priority
 from duplex.models.host import Cancelled, ModelHost
+from duplex.tts._silence import FRAME_SAMPLES, trim_silence
 from duplex.tts.textnorm import normalize_for_tts
 
 if TYPE_CHECKING:
@@ -34,8 +36,6 @@ if TYPE_CHECKING:
 
 __all__ = ["DEFAULT_ALLOWLIST_PATH", "FRAME_SAMPLES", "KokoroTTS", "load_allowlist"]
 
-#: One 20 ms frame at 24 kHz (frozen outbound frame size).
-FRAME_SAMPLES: Final = 480
 #: Repository-relative location of the voice allowlist.
 DEFAULT_ALLOWLIST_PATH: Final = Path(__file__).resolve().parents[3] / "config" / "voices.allowlist"
 #: Model name in ``config/models.lock.toml``.
@@ -193,16 +193,12 @@ class KokoroTTS:
             return
         if pcm is None:
             return
+        pcm = trim_silence(pcm, text)
         for offset in range(0, len(pcm), FRAME_SAMPLES):
             if _is_cancelled(cancel):
                 return
-            chunk = pcm[offset : offset + FRAME_SAMPLES]
-            if len(chunk) < FRAME_SAMPLES:
-                chunk = np.concatenate(
-                    [chunk, np.zeros(FRAME_SAMPLES - len(chunk), dtype=np.int16)]
-                )
             yield AudioFrame(
-                pcm=chunk,
+                pcm=pcm[offset : offset + FRAME_SAMPLES],
                 sample_rate=self.sample_rate,
                 t_mono_ns=self._clock.now_ns(),
                 turn_id=None,

@@ -2,7 +2,10 @@
 
 Writes ``<run_dir>/report.md``; with ``--budget`` it also appends the per-stage
 latency budget table, and with ``--readme`` it prints the README "Numbers"
-table.  A ``BudgetError`` is a clean one-line failure with exit 1, never a
+table, which ``--asr-bench`` extends with the LibriSpeech word error rate.  With
+both, the time per stage is printed too, and the exit status is 1 when the
+stages do not add up to the measured total.  A
+``BudgetError`` is a clean one-line failure with exit 1, never a
 traceback.
 """
 
@@ -34,11 +37,19 @@ def report_command(
             help="Gates for --readme; defaults to evals/thresholds/phase1.toml.",
         ),
     ] = None,
+    asr_bench: Annotated[
+        Path | None,
+        typer.Option(
+            "--asr-bench",
+            help="An asr-bench result; adds the LibriSpeech row to --readme.",
+        ),
+    ] = None,
 ) -> None:
     """Render report.md for a completed run."""
     from duplex_eval.records import load_calls
     from duplex_eval.report import (
         latency_creep_warnings,
+        load_asr_bench,
         load_summary,
         readme_table,
         render_markdown,
@@ -67,6 +78,17 @@ def report_command(
             typer.echo(f"report: {error}", err=True)
             raise typer.Exit(2) from error
 
+    bench = None
+    if asr_bench is not None:
+        if not readme:
+            typer.echo("report: --asr-bench needs --readme", err=True)
+            raise typer.Exit(2)
+        try:
+            bench = load_asr_bench(asr_bench)
+        except (OSError, ValueError) as error:
+            typer.echo(f"report: {error}", err=True)
+            raise typer.Exit(2) from error
+
     calls_dir = run_dir / "calls"
     records = load_calls(calls_dir) if calls_dir.is_dir() else []
     text = render_markdown(summary, records)
@@ -82,14 +104,31 @@ def report_command(
 
     if readme:
         try:
-            table = readme_table(summary, limits)
+            table = readme_table(summary, limits, asr_bench=bench)
         except (OSError, ValueError) as error:
             typer.echo(f"report: {error}", err=True)
             raise typer.Exit(2) from error
         typer.echo(table)
+        problem = _print_readme_budget(run_dir) if budget else None
         typer.echo(f"report: wrote {report_path}", err=True)
+        if problem:
+            typer.echo(f"report: {problem}", err=True)
+            raise typer.Exit(1)
     else:
         typer.echo(f"report: wrote {report_path}")
+
+
+def _print_readme_budget(run_dir: Path) -> str | None:
+    """Print the README's time-per-stage table; returns why it fails, if it does."""
+    from duplex_eval.budget import BudgetError, budget_table, readme_budget
+
+    try:
+        section, problem = readme_budget(budget_table(run_dir))
+    except BudgetError as error:
+        return f"budget failed: {error}"
+    if section:
+        typer.echo(f"\n{section}")
+    return problem
 
 
 def _budget_section(run_dir: Path) -> str:

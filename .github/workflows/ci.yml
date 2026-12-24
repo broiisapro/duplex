@@ -75,6 +75,9 @@ jobs:
           version: "0.13.1"
       - name: Python workspace
         run: uv sync --all-packages --frozen
+      # tests/eval/test_demo_video.py makes real videos.
+      - name: ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
       - name: No Apple-only model packages on Linux
         run: |
           uv pip list --format freeze > "$RUNNER_TEMP/packages.txt"
@@ -93,6 +96,9 @@ jobs:
       - name: CI models (Silero and Smart Turn, about 11 MB)
         run: uv run duplex models pull --profile ci
       - name: Unit tests
+        env:
+          # A missing classic-bug test (tests/test_required_tests.py) fails.
+          DUPLEX_REQUIRE_ALL_TESTS: "1"
         run: uv run pytest -q -m "not mlx and not realtime"
 
   e2e-fake:
