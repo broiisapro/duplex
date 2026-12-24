@@ -108,10 +108,11 @@ Client → server: `consent.update`, `client.hello`.
 
 HTTP API: `POST /api/session {voice?} → {session_id, room, token, livekit_url}` (429 `{error:"capacity"}` above 8 local sessions).
 
-`GET /api/health → {ok, profile, models, sessions, runtime, config}`:
+`GET /api/health → {ok, profile, engines, models, sessions, runtime, config}`:
 
 - `ok` is false while a model is missing; `models` gives each one's state.
 - `profile` is the engine profile, `fake` or `real`.
+- `engines` says which engine has which job, for example `{"asr": "parakeet", ...}`, or `{"s2s": "moshi"}` when one model does it all.
 - `sessions` counts active, created, completed and failed sessions.
 - `runtime` is `{rss_mb, open_files, tasks, loop_lag_p99_ms, sessions_active}`. `open_files` counts open files, sockets and pipes, and `tasks` unfinished asyncio tasks, both for the whole server process.
 - `config` is the active agent configuration: its path and overlay, the effective values and their SHA-256. It is `null` for an engine set without one.
