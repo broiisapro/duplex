@@ -93,6 +93,9 @@ jobs:
       - name: CI models (Silero and Smart Turn, about 11 MB)
         run: uv run duplex models pull --profile ci
       - name: Unit tests
+        env:
+          # A missing classic-bug test (tests/test_required_tests.py) fails.
+          DUPLEX_REQUIRE_ALL_TESTS: "1"
         run: uv run pytest -q -m "not mlx and not realtime"
 
   e2e-fake:

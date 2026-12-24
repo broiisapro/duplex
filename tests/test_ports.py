@@ -154,6 +154,23 @@ def test_ci_jobs_that_start_the_stack_use_ports_no_connection_can_hold() -> None
         assert max(ports) < LINUX_FIRST_EPHEMERAL_PORT
 
 
+def test_ci_fails_when_a_named_test_is_missing() -> None:
+    """Without the setting, a deleted classic-bug test is only reported."""
+    steps = _ci_jobs()["test-unit"]["steps"]
+    unit_tests = [step for step in steps if "pytest" in step.get("run", "")]
+    assert len(unit_tests) == 1
+    assert unit_tests[0].get("env", {}).get("DUPLEX_REQUIRE_ALL_TESTS") == "1"
+
+
+def test_e2e_fake_clears_its_old_results_first() -> None:
+    """Results left by an earlier run must never pass for this one's."""
+    plan = subprocess.run(
+        ["make", "-n", "e2e-fake"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    clear = plan.find("evals/results/ci;")
+    assert 0 <= clear < plan.index("infra/stack.sh up")
+
+
 def test_ci_required_job_waits_for_every_other_job() -> None:
     """A job left out of ``required`` could fail without stopping a merge."""
     jobs = _ci_jobs()
