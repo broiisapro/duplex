@@ -17,7 +17,7 @@ single quotes, unclosed strings and unbalanced braces — and then raise
 :class:`ToolCallParseError` instead of yielding a call the model never made.
 
 Call ids are ``call_<n>``, numbered from ``first_id`` (default 1); a provider
-carries the counter across streams of one session so ids stay unique and
+continues from the highest number in the conversation, so ids stay unique and
 deterministic. One ``ToolCallParser`` instance belongs to one token stream.
 """
 
