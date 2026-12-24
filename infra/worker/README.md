@@ -21,6 +21,17 @@ They are at the top of `src/calls.ts`.
 
 If LiveKit or the human check can't be reached, there are no new calls rather than too many.
 
+## Test callers
+
+Tests against the deployed Worker can't solve the human check. They send `TEST_BYPASS_SECRET` in a header:
+
+| Header | Skips |
+|---|---|
+| `x-duplex-test-bypass: <secret>` | the human check |
+| the same, with `x-duplex-test-run: suite` | the human check and the daily limit; the call doesn't count towards the address's day |
+
+Nothing skips the limits on calls at once and per month. The secret is for tests only: it never goes into the web page or its build, because everyone can read those. While it isn't set, there is no bypass. To take it away, run `pnpm exec wrangler secret delete TEST_BYPASS_SECRET`.
+
 ## Try it
 
 ```sh
