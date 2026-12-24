@@ -354,3 +354,63 @@ def test_one_confirmed_change_does_not_cover_the_other_kind(
 )
 def test_a_claim_of_the_kind_that_was_confirmed_is_fine(text: str, kinds: frozenset[str]) -> None:
     assert claims_only_kinds(text, kinds)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "C'est réservé avec Dana Whitfield mardi à 14 heures.",
+        "Votre rendez-vous est confirmé.",
+        "Le rendez-vous avec Dana Whitfield mardi à 14 heures est annulé.",
+        "Je l'ai réservé.",
+        "J'ai annulé votre rendez-vous.",
+        "Vous êtes inscrit pour mardi.",
+        "C'est fait.",
+        "Voilà, c'est tout réservé !",
+        "Tout est en ordre.",
+        "Votre rendez-vous a bien été déplacé.",
+        "Réservé.",
+        "Annulé.",
+        "J'ai bien noté votre rendez-vous de mardi.",
+        "mardi à 14 heures est annulé.",
+        "Parfait. C'est confirmé. Autre chose ?",
+    ],
+)
+def test_french_claims_are_detected(text: str) -> None:
+    assert is_completion_claim(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ce serait une évaluation initiale mardi à 14 heures. Je le réserve ?",
+        "Voulez-vous que ce soit réservé ?",
+        "Ce n'est pas encore réservé.",
+        "Rien n'est réservé pour l'instant.",
+        "Je n'ai pas pu annuler votre rendez-vous.",
+        "Je vais réserver une évaluation.",
+        "Une fois que c'est confirmé, je vous le dirai.",
+        "Désolée, cette heure est déjà réservée.",
+        "Le stationnement est réservé aux clients.",
+        "Je peux changer votre rendez-vous.",
+        "Pour être sûre : ce n'est pas encore fait. Voulez-vous que je le fasse ?",
+    ],
+)
+def test_french_questions_and_negations_are_no_claims(text: str) -> None:
+    assert not is_completion_claim(text)
+
+
+def test_a_french_claim_must_be_true(booked: ToolPolicy) -> None:
+    [change] = booked.confirmed
+    day = {"tuesday": "mardi", "wednesday": "mercredi", "thursday": "jeudi"}[change.change.weekday]
+    who = change.change.practitioner.title()
+    true = f"C'est réservé avec {who} {day} à 14 heures."
+    assert claims_only_confirmed_changes(true, booked.confirmed)
+    for wrong in (
+        true.replace("14 heures", "15 heures"),
+        true.replace(day, "samedi"),
+        true.replace(who, "Yusuf Adeyemi"),
+        f"Le rendez-vous avec {who} {day} à 14 heures est annulé.",
+        "C'est réservé.",
+    ):
+        assert not claims_only_confirmed_changes(wrong, booked.confirmed), wrong
