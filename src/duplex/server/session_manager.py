@@ -15,7 +15,7 @@ Lifecycle rules:
   caller's track ending, a transport error) or on :meth:`close_session` /
   :meth:`shutdown`; teardown is awaited for at most two seconds, then the task
   is cancelled;
-* a session that is still running ten seconds after its caller left is ended the
+* a session that is still running two seconds after its caller left is ended the
   same way, so a model that hangs can't fill the server with dead calls;
 * every session's task is removed from the manager before ``create()`` can
   reuse its capacity, and closing the manager is idempotent;
@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 TEARDOWN_BUDGET_S = 2.0
 #: How long a session may go on after its caller has left. It normally ends at
 #: once; one that waits for a model that hangs would keep its slot for good.
-CALLER_LEFT_GRACE_S = 10.0
+CALLER_LEFT_GRACE_S = 2.0
 #: Prefix of every room and participant identity this manager creates.
 ROOM_PREFIX = "duplex-"
 
