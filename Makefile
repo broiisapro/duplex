@@ -136,14 +136,16 @@ models-smoke:
 eval-full:
 	@$(MAKE) --no-print-directory _eval-run SUITE=full SESSIONS=1 OUT=evals/results/p1
 
+# Needs a quiet Mac and `make infra-up`: it doesn't start when the load is above
+# 4 or less than 12 GB of memory is available, and stops when memory runs short.
 eval-concurrency:
-	@$(MAKE) --no-print-directory _eval-run SUITE=concurrency SESSIONS=1,4,8 OUT=evals/results/p1-conc
+	@$(UV) run python scripts/calls_at_once.py --out "$${OUT:-evals/results/p1-conc}"
 
 # The `ci` suite is the fake-engine gate; it owns its own infra and clinic.
 eval-ci: e2e-fake
 
 # Internal: one real-engine suite run. `SUITE`, `SESSIONS` and `OUT` are set by
-# the two targets above.
+# `eval-full`.
 _eval-run:
 	@sh -c 'set -eu; \
 	  eval "$$(sh infra/ports.sh)"; \
