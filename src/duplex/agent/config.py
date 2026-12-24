@@ -57,6 +57,8 @@ class SessionConfig:
     preroll_ms: int = 300
     #: Cancel the agent's echo here for callers whose device doesn't do it.
     server_aec: bool = False
+    #: Start the model while the end of the caller's turn is still undecided.
+    speculative: bool = False
     #: TTS voice id for the agent.
     voice: str = DEFAULT_VOICE
     #: Session identity used in events and the ASR stream.
