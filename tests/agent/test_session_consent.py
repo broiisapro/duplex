@@ -76,7 +76,7 @@ async def interrupt_the_disclosure(make_harness: Callable[..., Any]) -> Any:
     await harness.start()
     harness.transport.inject_client_event(consent(True))
     await harness.run_until(lambda: harness.session.state == "speaking", max_steps=20)
-    await harness.speak_then_silence(22, 0)
+    await harness.speak_then_silence(35, 0)
     assert harness.session.bargeins_confirmed == 1
     assert RECORDING_NOTICE not in heard(harness)
     return harness
@@ -111,7 +111,7 @@ async def test_a_notice_is_not_counted_as_the_reply(make_harness: Callable[..., 
     for _ in range(10):  # 200 ms into "We are open on Saturday."
         harness.inject_silence()
         await harness.pump()
-    await harness.speak_then_silence(22, 0)
+    await harness.speak_then_silence(35, 0)
     assert harness.session.bargeins_confirmed == 2
     reply = [m for m in harness.session.history.messages_for_llm() if m.role == "assistant"][-1]
     assert reply.interrupted is True
