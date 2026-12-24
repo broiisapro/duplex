@@ -176,6 +176,9 @@ class LiveKitTransport:
         self._disconnected = False
         self._inbound_finished = False
         self._closed_event = asyncio.Event()
+        #: Set when the caller has left or the room is lost, even if nobody reads
+        #: ``incoming_audio()`` any more.
+        self.caller_left = asyncio.Event()
 
     # -- read-only view ------------------------------------------------------
 
@@ -376,6 +379,7 @@ class LiveKitTransport:
         if self._closed or self._inbound_finished:
             return
         self._inbound_finished = True
+        self.caller_left.set()
         _put_sentinel(self._inbound)
 
     def incoming_audio(self) -> AsyncIterator[AudioFrame]:
@@ -547,6 +551,7 @@ class LiveKitTransport:
         if self._closed or self._disconnected:
             return
         self._disconnected = True
+        self.caller_left.set()
         _put_sentinel(self._inbound)
         _put_sentinel(self._client_in)
 

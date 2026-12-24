@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Callable
+from functools import partial
 from typing import Any, cast
 
 import numpy as np
@@ -254,6 +256,125 @@ async def test_a_session_that_never_closes_is_cancelled(
     await manager.create()
     await manager.shutdown()
     assert manager.stats().active == 0
+
+
+class _CallerLeft(FakeTransport):
+    """A transport that can say that its caller has left."""
+
+    def __init__(self, clock: FakeClock) -> None:
+        super().__init__(clock)
+        self.caller_left = asyncio.Event()
+        self.closes = 0
+
+    async def close(self) -> None:
+        self.closes += 1
+        await super().close()
+
+
+class _WaitsForAModel:
+    """Never looks at its caller or at ``close``: a model it waits for hangs."""
+
+    def __init__(self, **_kwargs: Any) -> None:
+        pass
+
+    async def close(self, reason: str = "closed") -> None:
+        pass
+
+    async def run(self) -> None:
+        await asyncio.Event().wait()
+
+
+class _IgnoresCancel(_WaitsForAModel):
+    """Not even a cancel gets through until ``released`` is set."""
+
+    def __init__(self, *, released: asyncio.Event, **_kwargs: Any) -> None:
+        self.released = released
+
+    async def run(self) -> None:
+        while not self.released.is_set():
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.released.wait()
+
+
+@pytest.fixture
+def short_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("duplex.server.session_manager.TEARDOWN_BUDGET_S", 0.02)
+    monkeypatch.setattr("duplex.server.session_manager.CALLER_LEFT_GRACE_S", 0.05)
+
+
+async def _eventually(check: Callable[[], object]) -> None:
+    for _ in range(400):
+        if check():
+            return
+        await asyncio.sleep(0.005)
+    pytest.fail("did not happen within 2 s")
+
+
+async def _until_free(manager: SessionManager) -> None:
+    await _eventually(lambda: not manager.stats().active)
+
+
+async def test_a_stuck_session_gives_its_slot_back_after_the_caller_left(
+    make_manager: Callable[..., SessionManager],
+    recorder: Any,
+    clock: FakeClock,
+    short_waits: None,
+) -> None:
+    transport = _CallerLeft(clock)
+    manager = make_manager(
+        max_sessions=1,
+        transport_factory=lambda _room: transport,
+        session_factory=recorder.make_session(_WaitsForAModel),
+    )
+    await manager.create()
+    await asyncio.sleep(0.1)
+    assert manager.stats().active == 1  # the caller is still there: nothing is cut off
+
+    transport.caller_left.set()
+    await _until_free(manager)
+    assert transport.closes
+    await manager.create()  # the server takes calls again
+    await manager.aclose()
+
+
+async def test_a_session_that_ignores_being_cancelled_gives_its_slot_back(
+    make_manager: Callable[..., SessionManager],
+    recorder: Any,
+    clock: FakeClock,
+    short_waits: None,
+) -> None:
+    released = asyncio.Event()
+    transport = _CallerLeft(clock)
+    manager = make_manager(
+        transport_factory=lambda _room: transport,
+        session_factory=recorder.make_session(partial(_IgnoresCancel, released=released)),
+    )
+    info = await manager.create()
+    transport.caller_left.set()
+    await _until_free(manager)
+    assert transport.closes
+
+    released.set()  # it ends after all: counted once, stats kept
+    await _eventually(lambda: manager.stats().total_completed)
+    assert manager.stats().total_completed == 1
+    assert manager.session_runtime_stats(info.session_id) is not None
+    await manager.aclose()
+
+
+async def test_a_session_that_ends_by_itself_is_left_alone(
+    make_manager: Callable[..., SessionManager], recorder: Any, clock: FakeClock
+) -> None:
+    transport = _CallerLeft(clock)
+    manager = make_manager(transport_factory=lambda _room: transport)
+    before = asyncio.all_tasks()
+    await manager.create()
+    transport.caller_left.set()
+    await asyncio.sleep(0)
+    await recorder.sessions[0].close("transport_closed")
+    await _until_free(manager)
+    await asyncio.sleep(0)
+    assert asyncio.all_tasks() == before  # the watcher is gone too
+    assert recorder.sessions[0].close_reason == "transport_closed"
 
 
 def test_credentials_reject_bad_inputs(credentials: LiveKitCredentials) -> None:

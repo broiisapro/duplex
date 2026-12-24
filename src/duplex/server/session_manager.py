@@ -15,6 +15,8 @@ Lifecycle rules:
   caller's track ending, a transport error) or on :meth:`close_session` /
   :meth:`shutdown`; teardown is awaited for at most two seconds, then the task
   is cancelled;
+* a session that is still running ten seconds after its caller left is ended the
+  same way, so a model that hangs can't fill the server with dead calls;
 * every session's task is removed from the manager before ``create()`` can
   reuse its capacity, and closing the manager is idempotent;
 * a finished session's runtime stats stay readable for ten minutes
@@ -55,6 +57,9 @@ logger = logging.getLogger(__name__)
 
 #: Budget for one session's teardown before its task is cancelled (PRD §5).
 TEARDOWN_BUDGET_S = 2.0
+#: How long a session may go on after its caller has left. It normally ends at
+#: once; one that waits for a model that hangs would keep its slot for good.
+CALLER_LEFT_GRACE_S = 10.0
 #: Prefix of every room and participant identity this manager creates.
 ROOM_PREFIX = "duplex-"
 
@@ -113,6 +118,8 @@ class _SessionRecord:
     tracer: Tracer | None = None
     session: Any = None
     task: asyncio.Task[None] | None = None
+    #: Ends the session when it outlives its caller.
+    watcher: asyncio.Task[None] | None = None
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     end_reason: str | None = None
 
@@ -336,6 +343,12 @@ class SessionManager:
             record.task = asyncio.create_task(
                 self._run(record), name=f"duplex-session-{session_id}"
             )
+            caller_left = getattr(transport, "caller_left", None)
+            if caller_left is not None:
+                record.watcher = asyncio.create_task(
+                    self._end_after_caller(record, caller_left),
+                    name=f"duplex-caller-left-{session_id}",
+                )
         except BaseException:
             self._sessions.pop(session_id, None)
             with contextlib.suppress(Exception):
@@ -382,6 +395,8 @@ class SessionManager:
             record.end_reason = record.end_reason or "ended"
         finally:
             self._sessions.pop(record.session_id, None)
+            if record.watcher is not None:
+                record.watcher.cancel()
             if failed:
                 self._total_failed += 1
             else:
@@ -415,6 +430,17 @@ class SessionManager:
             record.finished.set()
             logger.info("session %s: %s", record.session_id, record.end_reason)
 
+    async def _end_after_caller(self, record: _SessionRecord, caller_left: asyncio.Event) -> None:
+        """End a session that is still running a while after its caller has left."""
+        await caller_left.wait()
+        await asyncio.sleep(CALLER_LEFT_GRACE_S)
+        logger.warning(
+            "session %s: still running %.0f s after the caller left; ending it",
+            record.session_id,
+            CALLER_LEFT_GRACE_S,
+        )
+        await self._stop(record, "caller_left")
+
     async def close_session(self, session_id: str, reason: str = "closed") -> bool:
         """End one session and await its teardown (≤ 2 s); False if unknown."""
         record = self._sessions.get(session_id)
@@ -442,8 +468,14 @@ class SessionManager:
                 TEARDOWN_BUDGET_S,
             )
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+            await asyncio.wait({task}, timeout=TEARDOWN_BUDGET_S)
+        if not task.done():
+            # Its slot must not depend on whatever it still waits for. If it ends
+            # later, ``_run`` finishes the bookkeeping.
+            logger.error("session %s: ignores being cancelled; letting it go", record.session_id)
+            self._sessions.pop(record.session_id, None)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(record.transport.close(), timeout=TEARDOWN_BUDGET_S)
 
     async def shutdown(self) -> None:
         """End every session and refuse new ones; idempotent."""

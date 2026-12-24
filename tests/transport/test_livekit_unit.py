@@ -329,9 +329,17 @@ async def test_participant_disconnected_ends_incoming_audio() -> None:
     task = asyncio.create_task(_drain(transport.incoming_audio(), received))
     await asyncio.sleep(0)
 
+    assert not transport.caller_left.is_set()
     transport._on_participant_disconnected(cast(rtc.RemoteParticipant, FakeParticipant()))
     await asyncio.wait_for(task, timeout=1.0)
     assert received == []
+    assert transport.caller_left.is_set()
+
+
+async def test_a_lost_room_counts_as_the_caller_leaving() -> None:
+    transport, _source, _clock = transport_with_source()
+    transport._on_disconnected()
+    assert transport.caller_left.is_set()
 
 
 async def test_a_repeated_disconnect_is_harmless() -> None:
