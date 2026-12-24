@@ -50,8 +50,12 @@ def run_command(
     ] = Path("evals/results/latest"),
     repeat: Annotated[
         int,
-        typer.Option(help="Repeat the whole suite this many times."),
+        typer.Option(help="Run every scenario this many times; every run counts."),
     ] = 1,
+    only: Annotated[
+        str | None,
+        typer.Option(help="Comma-separated scenario ids: run only these from the suite."),
+    ] = None,
     caller_hears: Annotated[
         str,
         typer.Option(help="What persona callers hear: audio | text."),
@@ -91,6 +95,7 @@ def run_command(
         RunError,
         RunOptions,
         parse_levels,
+        parse_only,
         run_suite,
         validate_options,
     )
@@ -111,6 +116,7 @@ def run_command(
             clinic_url=clinic_url,
             llm_fixtures_dir=llm_fixtures_dir,
             require_gpu_free=require_gpu_free,
+            only=parse_only(only),
         )
         validate_options(options)
     except RunError as exc:
