@@ -216,6 +216,43 @@ async def test_finalize_without_audio_returns_an_empty_final() -> None:
     await asyncio.wait_for(task, timeout=1.0)
 
 
+class ShortWordASR(StubParakeetASR):
+    """Hears a word only with exactly one second of silence behind it."""
+
+    def _transcribe_blocking(
+        self, model: object, pcm: np.ndarray, stop: Callable[[], bool] | None = None
+    ) -> str:
+        self.decoded_batches.append(pcm.copy())
+        sounds = np.flatnonzero(np.abs(pcm) > 1000)
+        return "At three." if sounds.size and len(pcm) - 1 - sounds[-1] == 16000 else ""
+
+
+@pytest.mark.parametrize("silence_ms", [100, 1000, 1500])
+async def test_a_short_word_is_heard_whatever_silence_follows_it(silence_ms: int) -> None:
+    engine = ShortWordASR(tail_pad_ms=0)
+    stream = engine.open("s1")
+    word = np.full(16 * 400, 5000, dtype=np.int16)
+    hiss = np.random.default_rng(0).integers(-20, 20, 16 * silence_ms, dtype=np.int16)
+    for frame in frames_from_pcm(np.concatenate([hiss[:1600], word, hiss]), 16000):
+        await stream.push(frame)
+    final = await stream.finalize()
+    assert (final.text, final.turn_id) == ("At three.", 0)
+    await stream.aclose()
+    await engine.aclose()
+
+
+@pytest.mark.parametrize("level", [0, 5000])
+async def test_an_empty_final_stays_empty_when_there_is_no_word(level: int) -> None:
+    engine = ShortWordASR(partial_cadence_ms=60_000)
+    stream = engine.open("s1")
+    for frame in frames_from_pcm(np.full(16 * 400, level, dtype=np.int16), 16000):
+        await stream.push(frame)
+    assert (await stream.finalize()).text == ""
+    assert len(engine.decoded_batches) == 1, "nothing to try again with"
+    await stream.aclose()
+    await engine.aclose()
+
+
 async def test_finalize_decodes_the_turn_with_silence_on_both_sides() -> None:
     engine = StubParakeetASR(lead_pad_ms=200, tail_pad_ms=100)
     stream = engine.open("s1")
