@@ -17,6 +17,11 @@ wrote but nobody heard. :class:`History` builds the message list an
   chunk granularity plus proportional words of a partial chunk -- suffixing the
   last assistant message with an em dash and flagging it ``interrupted``.
 
+One interrupted turn is special: when it was cut off before it made any sound,
+the caller doesn't know it existed. What they say next still answers the agent's
+last heard words, so :meth:`History.previous_agent_text_played` keeps those and
+:meth:`History.last_user_text` returns everything the caller has said since.
+
 Every mutation bumps :attr:`History.version`; the LLM providers compare it to
 invalidate their prompt cache when the prefix changes (an interruption changes
 the prefix, a normal append extends it).
@@ -28,6 +33,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from duplex.core.types import Message, ToolCall
+from duplex.turn.affirm import Affirmation, classify_affirmation
 
 __all__ = ["History"]
 
@@ -61,6 +67,8 @@ class History:
         self._turn_id: int | None = None
         self._version = 0
         self._last_played_text = ""
+        #: Caller turns since then that got only silence, oldest first.
+        self._unheard_answers: list[str] = []
 
     # -- read-only view ------------------------------------------------------
 
@@ -94,14 +102,24 @@ class History:
         return messages
 
     def last_user_text(self) -> str:
-        """The latest committed user turn's text (for ``ToolPolicy``)."""
+        """What the caller said since the agent's last words (for ``ToolPolicy``).
+
+        That is the latest user turn, after any turns that got only silence.
+        """
+        return " ".join([*self._unheard_answers, self._latest_user_turn()])
+
+    def _latest_user_turn(self) -> str:
         for message in reversed(self._messages):
             if message.role == "user":
                 return message.content
         return ""
 
     def previous_agent_text_played(self) -> str:
-        """What the caller heard in the agent's previous committed turn."""
+        """What the caller last heard from the agent, up to its previous turn.
+
+        Empty when that turn ended without a word, unless it was cut off in
+        silence and the caller's answer may still be going on.
+        """
         return self._last_played_text
 
     def current_text(self) -> str:
@@ -150,24 +168,46 @@ class History:
         events.append(_Event(kind="tool_result", text=content, call_id=call_id))
         self._version += 1
 
-    def commit_assistant_turn(self, played_text: str, *, interrupted: bool) -> None:
+    def commit_assistant_turn(
+        self, played_text: str, *, interrupted: bool, silent: bool = False
+    ) -> None:
         """Close the open turn, keeping only what the caller heard if cut short.
 
         For ``interrupted=False`` the whole generated text is committed and
         ``played_text`` must be the full text (the session passes what the
         playback reported). For ``interrupted=True`` only the played prefix is
-        kept; tool calls and their results are kept either way.
+        kept; tool calls and their results are kept either way. ``silent`` says
+        that not one sample was played, which ``played_text`` can't tell: it is
+        also empty when the caller heard part of a first word.
         """
         events = self._require_open()
         committed = self._render(events, played_text=played_text, interrupted=interrupted)
         # A call that never got its result (cut off, or the tool crashed) still
         # needs a tool message, or the next request is malformed.
         self._messages.extend(_append_missing_tool_results(committed))
-        self._last_played_text = played_text
+        if interrupted and silent and self._answer_may_go_on(events):
+            line = self._latest_user_turn().strip()
+            self._unheard_answers.append(line if line.endswith((".", "!")) else f"{line}.")
+        else:
+            self._last_played_text = played_text
+            self._unheard_answers.clear()
         self._events = None
         self._version += 1
 
     # -- internals -----------------------------------------------------------
+
+    def _answer_may_go_on(self, events: list[_Event]) -> bool:
+        """Whether the caller's next words may still answer the last heard ones.
+
+        Not after a no or a question: those need a reply first. And not when the
+        silent turn called a tool that may have made a newer proposal, which the
+        caller hasn't heard. Only confirming never makes one.
+        """
+        proposed = any(
+            e.call is not None and not e.call.name.startswith("confirm_") for e in events
+        )
+        line = self._latest_user_turn()
+        return not proposed and "?" not in line and classify_affirmation(line) is not Affirmation.NO
 
     def _require_open(self) -> list[_Event]:
         if self._events is None:
