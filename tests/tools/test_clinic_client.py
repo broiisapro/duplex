@@ -467,3 +467,29 @@ async def test_a_search_works_without_the_price_list(
     found = await clinic.call("find_slots", {"service": "acupuncture", "day": "tuesday"})
     assert found["slots"]
     assert "about_service" not in found
+
+
+async def test_a_cancellation_that_fails_says_what_still_stands(clinic: ClinicClient) -> None:
+    """The new half of a move may be booked by then, so the old one must not sound cancelled."""
+    booking_id = await book_acupuncture(clinic)
+    with pytest.raises(ToolError) as failed:
+        await clinic.call(
+            "confirm_cancellation", {"booking_id": booking_id, "proposal_id": "prop_gone"}
+        )
+    assert "still stands" in failed.value.message
+    assert "not moved" in failed.value.message
+    assert (await clinic.call("get_booking", {"booking_id": booking_id}))["status"] != "cancelled"
+
+
+async def test_a_cancellation_that_may_have_worked_says_so(
+    clinic: ClinicClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def lost(*_args: Any, **_kwargs: Any) -> Any:
+        raise ToolError("clinic_unreachable", "the clinic system is not reachable right now")
+
+    monkeypatch.setattr(clinic, "_request", lost)
+    with pytest.raises(ToolError) as failed:
+        await clinic.call("confirm_cancellation", {"booking_id": "bk_1", "proposal_id": "prop_1"})
+    assert failed.value.code == "clinic_unreachable"
+    assert "not known" in failed.value.message
+    assert "still stands" not in failed.value.message

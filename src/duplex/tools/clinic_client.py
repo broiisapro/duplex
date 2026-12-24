@@ -86,6 +86,15 @@ _BOOKED: Final = (
     "this booking: call find_slots with the new time and moving_booking_id {booking_id}. If they "
     "want to cancel it, call propose_cancellation with booking_id {booking_id}."
 )
+#: The new half of a move may already be booked when the old half fails.
+_NOT_CANCELLED: Final = (
+    "The old appointment still stands: it was not cancelled and not moved. Tell the caller "
+    "exactly that. If a new one was booked just now, say that both stand."
+)
+_MAYBE_CANCELLED: Final = (
+    "It is not known whether the old appointment was cancelled. Tell the caller exactly that. "
+    "If a new one was booked just now, say that it stands."
+)
 _MOVE_LATER: Final = "Pass moving_booking_id {booking_id} again."
 _READ_THE_MOVE: Final = (
     "Both changes are proposed, but nothing has changed yet. Say read_out word for word. After "
@@ -305,13 +314,17 @@ class ClinicClient:
     async def _confirm_cancellation(self, args: dict[str, Any]) -> dict[str, Any]:
         booking_id = _required_string(args, "confirm_cancellation", "booking_id")
         proposal_id = _required_string(args, "confirm_cancellation", "proposal_id")
-        return _as_object(
-            await self._request(
-                "POST",
-                f"/bookings/{booking_id}/cancel/confirm",
-                json_body={"proposal_id": proposal_id},
+        try:
+            return _as_object(
+                await self._request(
+                    "POST",
+                    f"/bookings/{booking_id}/cancel/confirm",
+                    json_body={"proposal_id": proposal_id},
+                )
             )
-        )
+        except ToolError as error:
+            stands = _MAYBE_CANCELLED if error.code == "clinic_unreachable" else _NOT_CANCELLED
+            raise ToolError(error.code, f"{error.message}. {stands}") from error
 
     async def _clinic_faq(self, args: dict[str, Any]) -> dict[str, Any]:
         query = _required_string(args, "clinic_faq", "q")
