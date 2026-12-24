@@ -282,6 +282,9 @@ class AgentSession:
         self._notice_tasks: set[asyncio.Task[None]] = set()
         #: The recording notice was cut off and has to be spoken again.
         self._notice_due = False
+        #: The caller reported an emergency. Every later turn gets the emergency
+        #: text too, until one is heard to its end, which also ends the call.
+        self._emergency = False
         #: Turns whose first TTS frame has already been marked (one per turn).
         self._tts_marked: set[int] = set()
         #: What a confirm_* tool did in the current agent turn: "booking", "cancellation".
@@ -905,7 +908,8 @@ class AgentSession:
                     kind=kind,
                 )
             )
-        if kind == "emergency":
+        self._emergency = self._emergency or kind == "emergency"
+        if self._emergency:
             # No LLM: the emergency script is spoken verbatim and the call ends.
             await self._start_turn(turn_id, fixed_text=EMERGENCY_TEXT, end_call_after=True)
             return
@@ -1227,7 +1231,8 @@ class AgentSession:
             self._machine.handle("bargein_confirmed", self._clock.now_ns())
         played = self._playback.played_text(turn_id)
         if self._history.in_assistant_turn:
-            self._history.commit_assistant_turn(played, interrupted=interrupted)
+            silent = not any(chunk.played_samples for chunk in self._playback.stats(turn_id))
+            self._history.commit_assistant_turn(played, interrupted=interrupted, silent=silent)
         self._playback.forget(turn_id)
         if self._machine.state != "listening":
             self._machine.handle("playback_finished", self._clock.now_ns())
