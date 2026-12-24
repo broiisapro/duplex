@@ -781,3 +781,26 @@ def test_self_interruption_is_measured_in_echo_leak_scenarios_only() -> None:
 def test_active_threshold_is_minus_45_dbfs() -> None:
     assert ACTIVE_DBFS == -45.0
     assert math.isfinite(window_level_dbfs([], 0, 1_000_000))
+
+
+@pytest.mark.parametrize("reason", ["error", "timeout", "transport_error"])
+def test_a_call_that_broke_is_no_success_whatever_the_scenario_expects(reason: str) -> None:
+    scenario = Scenario.model_validate(
+        {
+            "id": "faq",
+            "family": "faq",
+            "caller_voice": "am_adam",
+            "max_turns": 4,
+            "turns": [{"say": "What are your opening hours?"}],
+        }
+    )
+    record = CallRecord(
+        scenario_id="faq", session_id="s", caller_voice="am_adam", ended_reason="agent_end_call"
+    )
+    before = measure_call(record, scenario).failure_reasons
+    record.ended_reason = reason
+    record.errors = ["the server went away"]
+    assert measure_call(record, scenario).failure_reasons == [
+        "the call broke: the server went away",
+        *before,
+    ]

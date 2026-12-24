@@ -747,6 +747,11 @@ def measure_call(record: CallRecord, scenario: Scenario | None = None) -> CallMe
         committed_turns = len(_events(record, "transcript.final"))
         if committed_turns > scenario.max_turns:
             failures.append(f"{committed_turns} caller turns exceed max_turns {scenario.max_turns}")
+        reason = record.ended_reason.strip().lower()
+        if reason in _LEAKY_END_REASONS:
+            # A scenario that expects little would pass although the call broke.
+            detail = record.errors[0] if record.errors else reason
+            failures.insert(0, f"the call broke: {detail}")
         metrics.failure_reasons = failures
         metrics.task_success = not failures if scenario.expect.task_success else None
     return metrics
