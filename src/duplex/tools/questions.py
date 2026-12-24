@@ -14,7 +14,13 @@ from __future__ import annotations
 import re
 from typing import Final
 
-__all__ = ["asked_topics", "asks_about_the_clinic", "faq_question", "spoken_answer"]
+__all__ = [
+    "asked_topics",
+    "asks_about_the_clinic",
+    "asks_only_about_the_clinic",
+    "faq_question",
+    "spoken_answer",
+]
 
 _THE_CLINIC: Final = r"(?:you|you guys|the clinic|the place|the office)"
 _IS: Final = r"(?:is|are|'s|'re)"
@@ -110,6 +116,13 @@ _SCHEDULING: Final = re.compile(
     r"|massages?|acupuncture|assessments?|follow[- ]ups?|dana|priya|marcus|yusuf)\b"
 )
 
+#: An answer to the agent, or a wish that the clinic's answer doesn't cover.
+_WANTS_MORE: Final = re.compile(
+    r"\b(?:yes|yeah|yep|no|nope|wait|book|reschedule|move|change|cancel|available|availability"
+    r"|anything (?:on|at|for|free|open|later|earlier)|slots?|(?:can|could|may) i (?:get|have|come)"
+    r"|i(?:'d| would) (?:like|love|prefer)|i(?:'m| am) looking|(?<!do )i (?:need|want))\b"
+)
+
 #: Words that name a priced service, as in the clinic's price list.
 _PRICED: Final = ("follow-up", "acupuncture")
 #: "a massage" means every massage, "a sports massage" just that one.
@@ -132,6 +145,11 @@ def asks_about_the_clinic(text: str) -> bool:
     said = _plain(text)
     general = _GENERAL.search(said) is not None and _SCHEDULING.search(said) is None
     return general or bool(asked_topics(text))
+
+
+def asks_only_about_the_clinic(text: str) -> bool:
+    """Whether ``text`` is such a question, and the caller wants nothing else."""
+    return asks_about_the_clinic(text) and _WANTS_MORE.search(_plain(text)) is None
 
 
 def _plain(text: str) -> str:

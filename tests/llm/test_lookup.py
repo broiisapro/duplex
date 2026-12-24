@@ -6,9 +6,11 @@ import asyncio
 import json
 from typing import Any
 
+import pytest
+
 from duplex.core.cancel import CancelToken
-from duplex.core.types import Done, LLMEvent, Message, ToolCall, ToolCallEvent
-from duplex.llm.lookup import clinic_lookup
+from duplex.core.types import Done, LLMEvent, Message, TextDelta, ToolCall, ToolCallEvent
+from duplex.llm.lookup import clinic_answer, clinic_lookup
 from duplex.llm.mlx_local import MLXLocalProvider
 from duplex.models.host import ModelHost
 from duplex.tools.registry import tool_specs
@@ -58,14 +60,58 @@ async def test_a_cancelled_turn_looks_nothing_up() -> None:
     assert await ask(ASKED, cancel) == []
 
 
-def test_the_model_speaks_once_the_answer_is_there() -> None:
-    looked_up = ToolCall(id="call_1", name="clinic_faq", args_json=json.dumps({"q": QUESTION}))
-    messages = [
-        *ASKED,
-        Message(role="assistant", content="", tool_calls=(looked_up,)),
-        Message(role="tool", content='{"read_out": "At Unit 3."}', tool_call_id="call_1"),
+def looked_up(question: str, result: str = '{"read_out": "At Unit 3."}') -> list[Message]:
+    call = ToolCall(id="call_1", name="clinic_faq", args_json=json.dumps({"q": question}))
+    return [
+        SYSTEM,
+        Message(role="user", content=question),
+        Message(role="assistant", content="", tool_calls=(call,)),
+        Message(role="tool", content=result, tool_call_id="call_1"),
     ]
-    assert clinic_lookup(messages, tool_specs(), call_id="call_2") is None
+
+
+async def test_the_clinics_answer_is_said_without_the_model() -> None:
+    said, done = await ask(looked_up(QUESTION))
+    assert said == TextDelta(text="At Unit 3.")
+    assert isinstance(done, Done)
+    assert done.finish_reason == "stop"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where can I park, and could I get acupuncture on Friday at eleven?",
+        "Yes, please. And where are you located?",
+        "Where are you? I'd like to book a massage.",
+        "What are your hours, and do you have anything on Friday?",
+        "What's your cancellation policy? I need to cancel.",
+        "How much is a massage, and is one available tomorrow?",
+        "No. Where are you located?",
+    ],
+)
+def test_the_model_answers_when_the_caller_said_more_than_the_question(question: str) -> None:
+    assert clinic_answer(looked_up(question)) is None
+    assert clinic_lookup(looked_up(question), tool_specs(), call_id="call_2") is None
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What should I bring to my first appointment?",
+        "How much does a massage cost?",
+        "Do I need a referral?",
+        "What's your cancellation policy?",
+        "Are you open on Sundays?",
+        "Thanks. And is there direct billing to insurance?",
+    ],
+)
+def test_a_question_alone_gets_the_clinics_answer(question: str) -> None:
+    assert clinic_answer(looked_up(question)) == "At Unit 3."
+
+
+@pytest.mark.parametrize("result", ['{"error": {"code": "clinic_error"}}', "not json", "[]"])
+def test_the_model_answers_when_the_lookup_failed(result: str) -> None:
+    assert clinic_answer(looked_up(QUESTION, result)) is None
 
 
 def test_everything_else_goes_to_the_model() -> None:

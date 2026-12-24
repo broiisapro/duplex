@@ -20,7 +20,7 @@ re-prefills only what actually changed. The worker thread owns the cache; an
 access.
 
 A question about the clinic itself ("Where are you?") isn't put to the model:
-the answer is a ``clinic_faq`` call (see :mod:`duplex.llm.lookup`).
+the answer is a ``clinic_faq`` call, and then the clinic's own words (see :mod:`duplex.llm.lookup`).
 
 Decoding is deterministic (greedy, ``temperature=0.0``). If a tool-call
 payload is still unparseable after the parser's one repair attempt and
@@ -56,7 +56,7 @@ from duplex.core.types import (
     ToolCallEvent,
     ToolSpec,
 )
-from duplex.llm.lookup import clinic_lookup
+from duplex.llm.lookup import clinic_answer, clinic_lookup
 from duplex.llm.toolcall_parse import ToolCallParseError, ToolCallParser
 from duplex.models.host import ModelHost
 from duplex.models.registry import Registry, registry_from_env
@@ -264,6 +264,11 @@ class MLXLocalProvider:
                 yield lookup
                 if not _is_cancelled(cancel):
                     yield Done(usage={}, finish_reason="tool_calls")
+                return
+            if (answer := clinic_answer(messages)) is not None:
+                yield TextDelta(text=answer)
+                if not _is_cancelled(cancel):
+                    yield Done(usage={}, finish_reason="stop")
                 return
             async for event in self._generate_events(messages, tools, cancel):
                 yield event
