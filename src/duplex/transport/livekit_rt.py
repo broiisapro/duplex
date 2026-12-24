@@ -440,6 +440,7 @@ class LiveKitTransport:
             self._dropped_samples += len(frame.pcm)
             self._frames.removed(frame.turn_id, intentional=not closing)
         else:
+            self._settle_played(self._clock.now_ns())
             self._outbound.append((play_at_ns, len(frame.pcm), frame.turn_id))
         if frame.turn_id is not None:
             self._epoch_turn_id = (
@@ -458,6 +459,11 @@ class LiveKitTransport:
         if source is not None:
             with contextlib.suppress(Exception):
                 source.clear_queue()
+
+    def _settle_played(self, now_ns: int) -> None:
+        """Count the frames whose play time has come and stop keeping them."""
+        while self._outbound and self._outbound[0][0] <= now_ns:
+            self._played_samples += self._outbound.popleft()[1]
 
     def _drop_playout(self, predicate: Callable[[int], bool], *, intentional: bool) -> None:
         keep: deque[tuple[int, int, int | None]] = deque()
@@ -479,9 +485,7 @@ class LiveKitTransport:
 
     def playback_stats(self) -> PlaybackStats:
         """Exact played/queued/dropped sample counts at ``clock.now_ns()``."""
-        now_ns = self._clock.now_ns()
-        while self._outbound and self._outbound[0][0] <= now_ns:
-            self._played_samples += self._outbound.popleft()[1]
+        self._settle_played(self._clock.now_ns())
         queued = sum(samples for _, samples, _ in self._outbound)
         return PlaybackStats(
             played_samples=self._played_samples,
