@@ -345,7 +345,7 @@ async def test_a_long_turn_keeps_its_beginning() -> None:
     await asyncio.wait_for(task, timeout=1.0)
 
 
-async def test_an_endless_turn_keeps_its_last_minute_and_logs(
+async def test_an_endless_turn_keeps_its_last_45_seconds_and_logs(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     engine = StubParakeetASR(lead_pad_ms=0, tail_pad_ms=0)
@@ -353,13 +353,13 @@ async def test_an_endless_turn_keeps_its_last_minute_and_logs(
     task, _ = await start_consumer(stream)
 
     with caplog.at_level(logging.INFO, logger="duplex.asr.parakeet"):
-        for number in range(1, 3501):  # 70 s
+        for number in range(1, 2751):  # 55 s
             await stream.push(numbered_frame(number))
         await stream.finalize()
 
     final = engine.decoded_batches[-1]
-    assert (final[0], final[-1], len(final)) == (501, 3500, 60 * 16000)
-    assert "longer than 60.0 s" in caplog.text
+    assert (final[0], final[-1], len(final)) == (501, 2750, 45 * 16000)
+    assert "longer than 45.0 s" in caplog.text
 
     await stream.aclose()
     await asyncio.wait_for(task, timeout=1.0)

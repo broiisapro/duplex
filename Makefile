@@ -29,6 +29,7 @@ lint:
 	$(UV) run ruff check .
 	$(UV) run ruff format --check .
 	$(UV) run mypy --platform darwin
+	$(UV) run python scripts/source_rules.py
 	@if [ ! -d web/node_modules ]; then echo "lint: web dependencies are missing - run 'make setup' first"; exit 1; fi
 	cd web && $(PNPM) typecheck
 	cd web && $(PNPM) lint
@@ -38,9 +39,12 @@ lint:
 test:
 	$(UV) run pytest -q -m "not mlx"
 
-# Tests that need the real MLX models (Apple Silicon only; serialized via ~/.cache/duplex/gpu.lock).
+# Tests that need the real MLX models (Apple Silicon only; serialized via
+# ~/.cache/duplex/gpu.lock). Each file runs in a process of its own, so that the
+# models of one are gone before the next starts. Doesn't start with less than
+# 8 GB of memory available, unless ANYWAY=1.
 test-mlx:
-	$(UV) run pytest -q -m mlx
+	@$(UV) run python scripts/test_mlx.py $(if $(ANYWAY),--anyway)
 
 # Type-check, lint, test and build the web app.
 web:
@@ -121,12 +125,8 @@ schemas-check:
 	fi
 	@echo "schemas-check: no drift"
 
-# Real-model smoke tests (Apple Silicon only; never a required check). Until
-# MLX tests exist, "no tests collected" (pytest exit 5) is success.
-models-smoke:
-	@uv run pytest -q -m mlx; code=$$?; \
-	if [ $$code -eq 5 ]; then echo "models-smoke: no mlx tests collected yet (pytest exit 5 treated as success)"; exit 0; fi; \
-	exit $$code
+# The same under its older name; never a required check.
+models-smoke: test-mlx
 
 # Real-engine evaluation. Both targets refuse to start (exit 3) while another
 # process holds ~/.cache/duplex/gpu.lock, start the seeded clinic and a
