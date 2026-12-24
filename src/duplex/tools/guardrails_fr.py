@@ -98,7 +98,7 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     r"urgence (?:vitale|medicale)|c est (?:une|tres|vraiment)? ?urgen(?:ce|t)\b.{0,25}\b(?:mal|aide|secours|vite|respir\w+)"
     r"|ambulance|neuf (?:un un|onze)|9 ?1 ?1|le 15 vite|appel\w* (?:les secours|la police|le samu|les pompiers|vite)"
     r"|au secours|a l aide|aidez moi (?:vite|s il vous plait vite)|envoy\w+ (?:quelqu un|de l aide|les secours)",
-    r"(?:suis|est) en train de mourir|(?:je|il|elle) (?:va|vais) mourir|pire mal de tete|vie ou de mort|envoyer (?:la police|une ambulance|les secours)|etrangle\w*|(?:pas|plus) capable de (?:le|la) reveiller|arriv\w* pas a arreter le sang|continue de couler|a peine conscien\w+|eau bouillante",
+    r"(?:suis|est) en train de mourir|(?:je|il|elle) (?:va|vais) mourir(?! de (?:rire|faim|soif|chaud|froid|honte|fatigue)\b)|pire mal de tete|vie ou de mort|envoyer (?:la police|une ambulance|les secours)|etrangle\w*|(?:pas|plus) capable de (?:le|la) reveiller|arriv\w* pas a arreter le sang|continue de couler|a peine conscien\w+|eau bouillante",
 )
 
 #: Illnesses that callers of this clinic often had long ago. They count as an

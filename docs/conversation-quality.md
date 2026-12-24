@@ -33,7 +33,12 @@ none counts as a no; of 30 plain ones, 29 do, after the patterns were widened wi
 A review then found sentences in which an old illness hid a present one: "I've never had chest pain like this", "I've had chest
 pain since my heart attack last year", "My dad had a stroke two years ago, he's talking funny". Of 29 such sentences, 12 got the
 911 text at once, and 14 the question first. Now any description of someone in the present wins over the past, and all 29 get the
-text. Those 29 were used for the change, so they don't measure new sentences.
+text. Those 29 were used for the change. On new sentences by the same reviewer, 47 of 48 emergencies got the text at once, none of 32
+unclear answers passed as a no, and 12 of 16 plain ones did.
+
+That change went too far the other way: "My mother had a stroke last year, she's in a wheelchair" ended the call again. So only a
+sign of something wrong ("he's shaking", "she can't talk") ends it now, and anything else beside an old illness gets the
+question. All sentences of both rounds then came out right; no new ones have been tried since.
 
 More than half of the unseen emergencies are still missed. These were harder than the first set, and more patterns help only with
 what somebody thought of. Afterwards the plainest cases were added, among them numbness between the legs and not being able to pee,

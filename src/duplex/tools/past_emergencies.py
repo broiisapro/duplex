@@ -71,7 +71,7 @@ _NOW: Final = re.compile(
     r"\b(?:now|again|today|tonight|this (?:morning|afternoon|evening|minute|second)|(?:minutes?|hours?|days?)"
     r" ago|yesterday|last night|just (?:now|happened|started|had|got|fell)|currently|at the moment|suddenly"
     r"|all of a sudden|happening|getting worse|worse|since (?:breakfast|lunch|dinner|noon|i woke|last night|this|an hour|the fall)|just now|same (?:thing|feeling|pain|symptoms|way)|feels like (?:it|that)"
-    r"|coming back|came back|is back|still (?!(?:\w+ )?(?:weak|stiff|sore|tight|hurts?|bothers?)\b|recover|in recovery|in rehab|doing|have some|a bit|working)"
+    r"|never went away|wont go away|hasnt gone away|comes and goes|coming back|came back|is back|still (?!(?:\w+ )?(?:weak|stiff|sore|tight|hurts?|bothers?)\b|recover|in recovery|in rehab|in some|doing|have some|a bit|working)"
     r"|help me|hurry|please help|quick(?:ly)?"
     r"|maintenant|en ce moment|aujourd hui|ce (?:matin|soir)|cet apres midi|cette nuit|hier|encore"
     r"|tout d un coup|soudain\w*|ca recommence|revient|pire|il y a (?:\w+ )?(?:\w+ )?(?:minutes?|heures?|jours?)"
@@ -81,6 +81,14 @@ _SYMPTOM: Final = (
     r"(?:chest (?:pains?|tightness|pressure)|pains? in (?:my|the|his|her) chest|(?:trouble|difficulty) breathing"
     r"|shortness of breath|(?:heavy |severe )?bleeding|numbness|slurred speech|(?:une |des )?douleurs? (?:a|dans) la poitrine"
     r"|mal (?:a|dans) la poitrine|(?:du )?mal a respirer)"
+)
+_BAD_STATE: Final = (
+    r"(?:shak(?:ing|y)|trembling|sweat(?:ing|y)|slurring|drooling|jerking|twitching|convulsing|blue|gr[ea]y|pale|white|clammy|unconscious"
+    r"|collaps\w+|faint\w*|confused|dizzy|gasping|wheezing|choking|vomiting|throwing up|bleeding|limp|floppy|unresponsive|screaming"
+    r"|passed out|passing out|burning up|struggling|clutching|holding (?:his|her|my) chest|numb|dying|delirious|out of it"
+    r"|(?:talking|acting|speaking|walking|breathing) (?:funny|strange\w*|weird\w*|oddly|fast|heavily|nonsense|gibberish)"
+    r"|not (?:moving|breathing|responding|making (?:any )?sense|answering|waking|talking|himself|herself|right|okay|ok|well|good)"
+    r"|in (?:agony|trouble|terrible pain|a lot of pain)|having (?:trouble|chest|a hard time breathing))"
 )
 #: How someone is while the caller speaks. The illness beside it may be an old one,
 #: but then it is only the background.
@@ -94,17 +102,15 @@ _PRESENT: Final = re.compile(
     r" (?:\w+ )?(?:numb|heavy|dead|droop\w*|blue|swollen|limp|tingling)"
     r"|(?:am i|is (?:he|she|it)|suis je)$|(?:its|it is|this is) (?:\w+ )?(?:like|the same)|having (?:one|another)"
     r"|(?:on|sur) (?:the|le) (?:floor|ground|sol)|par terre"
-    r"|(?:i|he|she|they|you) (?:cant|cannot) (?:talk|speak|breathe|move|see|feel|stand|get up|wake|swallow|hear|stop)"
-    # "He's shaking", "she's talking funny", but not "he's fine" or "she's doing well".
-    r"|(?:hes|shes|he is|she is|theyre) (?!(?:\w+ly )?(?:fine|ok|okay|good|well|better|home|doing|clean|been|had|got|done|gone home|back|finished"
-    r"|retired|recover\w*|healed|ready|looking|going|coming|calling|walking|hoping|interested|scared|nervous|seeing|working"
-    r"|exercising|stable|alright|all right|past|over|in (?:rehab|recovery|physio)|out of (?:hospital|the hospital)|still weak|still stiff"
-    r"|a|an|the|my|not|\d+|two|three|four|five|six|seven|eight|nine|ten|\w+teen|\w+ty)\b)\w+)\b"
+    r"|(?:i|he|she|they|you) (?:cant|cannot) (?:talk|speak|breathe|move|see|feel|stand|get up|wake|swallow|hear|stop)(?! (?:\w+ )?(?:shoulder|arm above|knee|neck|hip|ankle|elbow|wrist|very|so|too|as|well|properly|for|far|long|much|like))"
+    # Only real signs: "she's in a wheelchair" after an old stroke is asked about.
+    rf"|(?:hes|shes|he is|she is|theyre|im|i am) (?:\w+ly |just |all |so |still )*{_BAD_STATE}"
+    rf"|(?:he|she|it) (?:looks|sounds|seems|went|goes|turned|keeps) (?:\w+ly |just |all |so |still )*{_BAD_STATE})\b"
 )
 #: "He's fine now" says the opposite of "it's happening now".
 _WELL_NOW: Final = re.compile(
     r"\b(?:fine|clean|home|better|ok|okay|good|well|healed(?: up)?|recovered|stable|gone|two|three|four|five|six|grown"
-    r"|bien|mieux|gueri\w*) (?:now|maintenant)\b|\bnow (?:i feel (?:silly|fine|better|good)|its (?:fine|better|physio))\b"
+    r"|bien|mieux|gueri\w*) (?:now|maintenant)\b|\b(?:learning|able|starting|started|wants?) to \w+(?: \w+)? again\b|\bnow (?:i feel (?:silly|fine|better|good)|its (?:fine|better|physio))\b"
 )
 _CLAUSE: Final = re.compile(
     r"[.,;:!?\u2014\u2013]+|\b(?:but|and|so|because|except|mais|et|car|sauf)\b", re.IGNORECASE
@@ -172,14 +178,14 @@ _PLEA: Final = re.compile(r"\b(?:god|please|s il vous plait)\b")
 _GOES_ON: Final = re.compile(
     rf"(?:(?:no |well )?(?:that|it|this|all that|ca|c)(?: was| s| is| happened| etait| remonte a| date d)? "
     rf"(?:all |just |back |about |over )*(?:{_LONG_AGO}|in the past|years old|over with|du passe|vieux|ancien)"
-    r"|(?:i |we |je )?(?:just |only |simply |would |d |m |am |id |im )*(?:want\w*|like|need|call\w*|look\w*|here|veux|voudrais"
+    r"|(?:i |we |je )?(?:just |only |simply |would |d |m |am |id |im )*(?:want\w*|like|need|call\w*|ask\w*|look\w*|here|veux|voudrais"
     r"|appelle|aimerais)\b.{0,40}\b(?:book|booking|appointment|massage|assessment|physio|session|acupuncture"
     r"|rendez vous|reserver|evaluation|seance)\b(?:(?!\b(?:but|not|cant|pain|hurt\w*|mais|mal)\b).){0,40})"
 )
 #: Harmless company for a no.
 _EVERYDAY: Final = re.compile(
     r"\b(?:(?:its|it is|this is|c est) (?:just |only |juste )?(?:my|an? old|the|mon|ma|une? vieille?) (?:\w+ )?(?:knee|back|shoulder"
-    r"|neck|hip|ankle|foot|elbow|wrist|injury|genou|dos|epaule|cou|hanche|cheville|blessure)|nothing like that|rien de tel"
+    r"|neck|hip|ankle|foot|elbow|wrist|injury|genou|dos|epaule|cou|hanche|cheville|blessure)|(?:its )?nothing like that|(?:il|elle) va (?:tres )?bien|ca va(?! (?:pas|mal|plus|aller|etre))|rien de tel"
     r"|(?:i was |im |i am )?(?:just |only )*(?:joking|kidding)|figure of speech|all good(?: here)?|(?:so is|so are) (?:he|she|they)"
     r"|(?:i|we) (?:feel|are|am) (?:fine|good|okay|ok|great)|(?:hes|shes|theyre) (?:right here|doing (?:well|fine|great))"
     r"|everythings (?:normal|fine|okay|good)|(?:im|i am|were) (?:just |only )?(?:sitting |at |on |in )+(?:work|home|my couch|the couch|my car|my desk)"
