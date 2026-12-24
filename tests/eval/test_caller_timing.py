@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
@@ -247,3 +249,36 @@ async def test_injected_frame_pacing_jitter_p95_at_most_5ms() -> None:
     ordered = sorted(jitter_ms)
     p95 = ordered[min(len(ordered) - 1, round(0.95 * (len(ordered) - 1)))]
     assert p95 <= 5.0, f"p95 pacing jitter {p95:.2f} ms over {len(ordered)} frames"
+
+
+_CONNECT_SCRIPT = """
+import asyncio, sys
+from livekit import rtc
+from duplex.core.clock import MonotonicClock
+from duplex_eval.caller import LiveKitChannel, SessionOffer
+
+class FirstUse(Exception):
+    pass
+
+def room():
+    raise FirstUse("duplex.transport.livekit_rt" in sys.modules)
+
+rtc.Room = room
+offer = SessionOffer(session_id="s", room="r", token="t", livekit_url="ws://127.0.0.1:1")
+try:
+    asyncio.run(LiveKitChannel(offer, clock=MonotonicClock()).connect())
+except FirstUse as first_use:
+    sys.exit(0 if first_use.args[0] else "the SDK was used before the transport was loaded")
+"""
+
+
+def test_caller_loads_the_transport_before_it_uses_the_sdk() -> None:
+    """The transport's exit hook only helps when it is registered before the SDK's."""
+    result = subprocess.run(
+        [sys.executable, "-c", _CONNECT_SCRIPT],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
