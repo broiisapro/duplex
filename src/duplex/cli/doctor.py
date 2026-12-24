@@ -6,6 +6,7 @@ The last line is exactly ``doctor: OK`` or ``doctor: FAIL (<n> problems)``.
 
 from __future__ import annotations
 
+import json
 import platform
 import shutil
 import socket
@@ -67,8 +68,10 @@ def summarize(results: Sequence[CheckResult]) -> tuple[list[str], int]:
     return lines, 0
 
 
-def _capture(command: list[str], timeout_s: float = CHECK_TIMEOUT_S) -> CommandResult:
-    """Run ``command`` and capture its first output line, or the failure reason."""
+def _capture(
+    command: list[str], timeout_s: float = CHECK_TIMEOUT_S, cwd: Path | None = None
+) -> CommandResult:
+    """Run ``command`` (in ``cwd``) and capture its first output line, or why it failed."""
     try:
         proc = subprocess.run(
             command,
@@ -76,6 +79,7 @@ def _capture(command: list[str], timeout_s: float = CHECK_TIMEOUT_S) -> CommandR
             text=True,
             timeout=timeout_s,
             check=False,
+            cwd=cwd,
         )
     except subprocess.TimeoutExpired:
         return CommandResult(ok=False, output=f"timed out after {timeout_s:.0f} s", timed_out=True)
@@ -123,13 +127,32 @@ def check_node() -> CheckResult:
     return CheckResult("node", FAIL, f"{version} (need 22.x; see .node-version)")
 
 
-def check_pnpm() -> CheckResult:
-    """``pnpm`` (via corepack) is required for the web app."""
+def _pinned_pnpm(web: Path) -> str | None:
+    """The version in ``web/package.json``'s ``packageManager``, without its hash."""
+    try:
+        manifest = json.loads((web / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    pinned = manifest.get("packageManager") if isinstance(manifest, dict) else None
+    if not isinstance(pinned, str) or not pinned.startswith("pnpm@"):
+        return None
+    return pinned.removeprefix("pnpm@").split("+", 1)[0]
+
+
+def check_pnpm(web: Path) -> CheckResult:
+    """``pnpm`` (via corepack) must be the version ``web/`` pins.
+
+    The version is asked for inside ``web/`` because that is where corepack
+    reads the pin; anywhere else it answers with its own default.
+    """
     if shutil.which("pnpm") is None:
         return CheckResult("pnpm", FAIL, "not found on PATH (run `corepack enable`)")
-    result = _capture(["pnpm", "--version"])
+    result = _capture(["pnpm", "--version"], cwd=web if web.is_dir() else None)
     if not result.ok:
         return CheckResult("pnpm", FAIL, "found, but `pnpm --version` failed")
+    pinned = _pinned_pnpm(web)
+    if pinned is not None and result.output != pinned:
+        return CheckResult("pnpm", FAIL, f"{result.output} (need {pinned}; run `corepack enable`)")
     return CheckResult("pnpm", OK, result.output)
 
 
@@ -287,7 +310,7 @@ def run_checks(root: Path | None = None) -> list[CheckResult]:
         check_python(),
         check_uv(),
         check_node(),
-        check_pnpm(),
+        check_pnpm(root / "web"),
         check_docker(),
         check_mlx(),
         check_disk(root),

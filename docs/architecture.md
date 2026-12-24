@@ -137,7 +137,7 @@ contract suites and mypy conformance tests fail if they drift.
 | AD9 | Shared schemas | pydantic v2 models → JSON Schema in `schemas/` → generated TypeScript in `web/src/gen/` | Hand-written TypeScript mirrors; protobuf |
 | AD10 | Eval caller | Headless LiveKit Python SDK participant plus an in-process loopback caller | Playwright browser caller; direct audio injection into the agent |
 | AD11 | LLM default | Local MLX `Qwen3-4B-Instruct-2507-4bit`; remote OpenAI-compatible provider behind the terms gate | Remote provider by default; 8B local model |
-| AD12 | CI | Self-hosted macOS ARM64 runners while private; fakes in required jobs with real Silero + Smart Turn; real MLX only in serialized `models-smoke` | GitHub-hosted macOS runners; Linux hosted runners immediately |
+| AD12 | CI | GitHub's hosted Linux ARM64 runners (`ubuntu-24.04-arm`); fake engines with the real Silero and Smart Turn models; a last job, `required`, is red unless every other job passed; tests with the real MLX models run by hand on a Mac (`make models-smoke`) | Self-hosted Mac runners (unsafe on a public repository); hosted macOS runners (no usable Apple GPU for the models) |
 | AD13 | Session state | In memory per session; traces to gitignored `runs/` | Database-backed sessions; persistent transcripts |
 | AD14 | Concurrency honesty | One shared model set; admission control at 8 sessions (429); per-stage queue wait reported | Extrapolated results; hiding the 8-session row |
 
@@ -158,7 +158,7 @@ contract suites and mypy conformance tests fail if they drift.
 - Maximum base 64653, so the highest derived port (B+882) stays below 65536.
 - Docker Compose project name: `duplex-default` (no base) or `duplex-B`.
 - Parallel worktrees use spaced bases (10000, 11000, 12000, ...), so the full offset range never collides.
-- CI bases: runners named `duplex-mac-<N>` use `20000 + N * 1000`; other runners use `30000 + (GITHUB_RUN_ID % 30) * 1000`.
+- CI uses base 20000. Every job has its own machine, and the ports stay below 32768, where Linux starts handing out ports to outgoing connections.
 
 ## Design notes
 

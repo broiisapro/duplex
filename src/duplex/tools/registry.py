@@ -23,6 +23,19 @@ _DAY = {
     "description": "Weekday name ('tuesday') or ISO date ('2026-10-20').",
 }
 
+_SERVICE = {
+    "type": "string",
+    "enum": [
+        "initial_assessment",
+        "follow_up",
+        "sports_massage",
+        "vestibular_assessment",
+        "acupuncture",
+        "therapeutic_massage",
+    ],
+    "description": "Service id. A follow-up is follow_up, a first visit initial_assessment.",
+}
+
 TOOL_SPECS: Final[tuple[ToolSpec, ...]] = (
     ToolSpec(
         name="get_services",
@@ -36,23 +49,38 @@ TOOL_SPECS: Final[tuple[ToolSpec, ...]] = (
         name="find_slots",
         description=(
             "Find free appointment slots for one service on one day. Returns slot ids "
-            "with the practitioner and start time."
+            "with the practitioner and start time. When the caller named a time, pass "
+            "it as time: a free one comes back alone and already proposed, with a "
+            "proposal_id and a summary to read back. Otherwise the nearest two do."
         ),
         parameters={
             "type": "object",
             "properties": {
-                "service": {
-                    "type": "string",
-                    "description": "Service id, e.g. initial_assessment.",
-                },
+                "service": _SERVICE,
                 "day": _DAY,
                 "practitioner": {
                     "type": "string",
                     "description": "Optional practitioner id to restrict the search.",
                 },
+                "time": {
+                    "type": "string",
+                    "description": (
+                        "The start time the caller asked for, in the caller's own words, "
+                        "such as 'half past three'. Do not convert it."
+                    ),
+                },
                 "after": {
                     "type": "string",
-                    "description": "Optional earliest start time on that day, HH:MM (24-hour).",
+                    "description": (
+                        "Optional: 'morning', 'afternoon' or 'evening', or the earliest "
+                        "start time. Not for an exact time."
+                    ),
+                },
+                "moving_booking_id": {
+                    "type": "string",
+                    "description": (
+                        "Only when the caller is moving a booking: the booking_id of the old one."
+                    ),
                 },
             },
             "required": ["service", "day"],
@@ -68,7 +96,7 @@ TOOL_SPECS: Final[tuple[ToolSpec, ...]] = (
         parameters={
             "type": "object",
             "properties": {
-                "service": {"type": "string", "description": "Service id for the slot."},
+                "service": _SERVICE,
                 "slot_id": {"type": "string", "description": "Free slot id from find_slots."},
                 "caller_name": {
                     "type": "string",

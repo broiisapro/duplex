@@ -1,6 +1,6 @@
 """Barge-in helpers: pause-then-decide state and backchannel prefix logic.
 
-FR-1.11/FR-1.12 (pause, decide within 400 ms, resume or cancel) live mostly in
+FR-1.11/FR-1.12 (pause, decide within 600 ms, resume or cancel) live mostly in
 :class:`~duplex.agent.session.AgentSession`, because the decision needs the
 playback pacer, the state machine and the in-flight turn. This module holds the
 pure parts:

@@ -271,6 +271,7 @@ def _real_asr(settings: Settings, file: AgentFileConfig) -> StreamingASR:
         return ParakeetASR(
             partial_cadence_ms=file.asr.partial_cadence_ms,
             max_turn_seconds=file.asr.max_turn_seconds,
+            tail_pad_ms=file.asr.tail_pad_ms,
         )
     if settings.asr == "whisper":
         return WhisperASR(

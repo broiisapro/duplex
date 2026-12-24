@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from clinic.seed import SERVICES
 from duplex.tools.clinic_client import TOOL_ROUTES
 from duplex.tools.registry import (
     LOCAL_TOOLS,
@@ -36,14 +37,17 @@ PRD_TOOLS = (
 
 #: Registry parameter -> the OpenAPI parameter/property it feeds. Client-side
 #: composition is explicit: ``find_slots.day`` becomes the ``from``/``to``
-#: bounds and ``after`` narrows ``from``.
+#: bounds, ``after`` narrows ``from``, and ``time`` picks from the day's slots.
+#: ``moving_booking_id`` is the booking whose cancellation is proposed as well.
 PARAM_MAPPING: dict[str, dict[str, str]] = {
     "get_services": {},
     "find_slots": {
         "service": "service",
         "day": "from",
         "after": "from",
+        "time": "from",
         "practitioner": "practitioner",
+        "moving_booking_id": "booking_id",
     },
     "propose_booking": {
         "service": "service",
@@ -147,3 +151,15 @@ def test_end_call_and_get_services_have_no_http_body_arguments() -> None:
     for name in ("end_call", "get_services"):
         spec = next(spec for spec in TOOL_SPECS if spec.name == name)
         assert spec.parameters["properties"] == {}
+
+
+def test_find_slots_takes_an_exact_time() -> None:
+    spec = next(spec for spec in TOOL_SPECS if spec.name == "find_slots")
+    assert "time" in spec.parameters["properties"]
+    assert spec.parameters["required"] == ["service", "day"]
+
+
+def test_the_model_is_told_every_service_id() -> None:
+    for name in ("find_slots", "propose_booking"):
+        spec = next(spec for spec in TOOL_SPECS if spec.name == name)
+        assert spec.parameters["properties"]["service"]["enum"] == [s.id for s in SERVICES]

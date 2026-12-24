@@ -1,8 +1,8 @@
 """Deterministic fakes for every core protocol.
 
 The fakes implement the same frozen semantics the contract tests assert, so
-the session core can be built and tested entirely against them (PRD wave 1,
-workstream G). Rules they follow:
+the session core can be built and tested entirely against them. Rules they
+follow:
 
 * no network, no real models, no files;
 * no real time: every delay runs on the injected :class:`~duplex.core.clock.Clock`,

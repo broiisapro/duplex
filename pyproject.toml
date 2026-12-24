@@ -91,5 +91,5 @@ markers = [
     "livekit: requires a running LiveKit server",
     "remote: opt-in live test against the real remote endpoint (never in CI; needs LLM_* env vars)",
     "slow: long-running test",
-    "realtime: measures real-time pacing or latency; excluded from CI (decision K32)",
+    "realtime: measures real-time pacing or latency; excluded from CI because its machines vary too much",
 ]

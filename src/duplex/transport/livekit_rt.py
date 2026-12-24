@@ -52,7 +52,12 @@ from duplex.core.events import (
     client_event_from_json,
 )
 from duplex.core.types import AudioFrame, PlaybackStats
-from duplex.transport.counters import OutboundLedger, TransportFrameCounters
+from duplex.transport.counters import (
+    OutboundLedger,
+    TransportFrameCounters,
+    TurnFrames,
+    is_audible,
+)
 
 __all__ = [
     "EVENTS_TOPIC",
@@ -156,7 +161,8 @@ class LiveKitTransport:
         self._client_in: asyncio.Queue[ClientEvent | None] = asyncio.Queue(maxsize=CLIENT_QUEUE_MAX)
         self._dropped_client_events = 0
 
-        self._outbound: deque[tuple[int, int]] = deque()  # (play_at_ns, samples)
+        # (play_at_ns, samples, turn_id)
+        self._outbound: deque[tuple[int, int, int | None]] = deque()
         self._buffer_end_ns = clock.now_ns()
         self._epoch_turn_id: int | None = None
         self._generation = 0
@@ -414,7 +420,7 @@ class LiveKitTransport:
             # A ``clear_playback()`` ran while this frame waited for the
             # lookahead window: the barge-in cleared it deliberately.
             self._dropped_samples += len(frame.pcm)
-            self._frames.cleared()
+            self._frames.refused_by_clear()
             return
         source = self._source
         if source is None:  # pragma: no cover - only before start or after close
@@ -431,8 +437,16 @@ class LiveKitTransport:
                 self._frames.dropped()
                 return
             raise
-        self._frames.accepted()
-        self._outbound.append((play_at_ns, len(frame.pcm)))
+        self._frames.accepted(frame.turn_id, audible=is_audible(frame))
+        closing = self._closing()
+        if closing or self._generation != generation:
+            # The call ended or a clear ran while this frame was the last one in
+            # the SDK's queue, and both of them empty that queue.
+            self._dropped_samples += len(frame.pcm)
+            self._frames.removed(frame.turn_id, intentional=not closing)
+        else:
+            self._settle_played(self._clock.now_ns())
+            self._outbound.append((play_at_ns, len(frame.pcm), frame.turn_id))
         if frame.turn_id is not None:
             self._epoch_turn_id = (
                 frame.turn_id
@@ -451,31 +465,33 @@ class LiveKitTransport:
             with contextlib.suppress(Exception):
                 source.clear_queue()
 
+    def _settle_played(self, now_ns: int) -> None:
+        """Count the frames whose play time has come and stop keeping them."""
+        while self._outbound and self._outbound[0][0] <= now_ns:
+            self._played_samples += self._outbound.popleft()[1]
+
     def _drop_playout(self, predicate: Callable[[int], bool], *, intentional: bool) -> None:
-        keep: deque[tuple[int, int]] = deque()
-        dropped = 0
+        keep: deque[tuple[int, int, int | None]] = deque()
         for entry in self._outbound:
             if predicate(entry[0]):
                 self._dropped_samples += entry[1]
-                dropped += 1
+                self._frames.removed(entry[2], intentional=intentional)
             else:
                 keep.append(entry)
         self._outbound = keep
-        if intentional:
-            self._frames.cleared(dropped)
-        else:
-            self._frames.dropped(dropped)
 
     def frame_counters(self) -> TransportFrameCounters:
         """Accepted, dropped and cleared outbound frames (decision K44)."""
         return self._frames.snapshot()
 
+    def turn_frames(self) -> tuple[TurnFrames, ...]:
+        """The frames of each turn that were handed over and not removed again."""
+        return self._frames.turns()
+
     def playback_stats(self) -> PlaybackStats:
         """Exact played/queued/dropped sample counts at ``clock.now_ns()``."""
-        now_ns = self._clock.now_ns()
-        while self._outbound and self._outbound[0][0] <= now_ns:
-            self._played_samples += self._outbound.popleft()[1]
-        queued = sum(samples for _, samples in self._outbound)
+        self._settle_played(self._clock.now_ns())
+        queued = sum(samples for _, samples, _ in self._outbound)
         return PlaybackStats(
             played_samples=self._played_samples,
             dropped_samples=self._dropped_samples,

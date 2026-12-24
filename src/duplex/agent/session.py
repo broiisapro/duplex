@@ -43,12 +43,18 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
 from duplex.agent.bargein import BargeIn, decide_at_speech_end, may_still_be_backchannel
-from duplex.agent.claims import UNCONFIRMED_CLAIM_TEXT, is_completion_claim
+from duplex.agent.claims import (
+    UNCONFIRMED_CLAIM_TEXT,
+    claims_only_confirmed_changes,
+    claims_only_kinds,
+    is_completion_claim,
+)
 from duplex.agent.config import SessionConfig, resolve_today_iso
 from duplex.agent.history import History
 from duplex.agent.playback import Playback
@@ -64,6 +70,7 @@ from duplex.agent.prompts import (
     DISCLOSURE_TEXT,
     EMERGENCY_TEXT,
     FILLER_TEXT,
+    NO_REPLY_TEXT,
     RECORDING_NOTICE,
     system_prompt,
 )
@@ -76,6 +83,7 @@ from duplex.agent.tools_loop import (
     tool_error_content,
     tool_result_content,
 )
+from duplex.audio.aec import EchoCanceller
 from duplex.core.cancel import CancelToken
 from duplex.core.clock import Clock
 from duplex.core.events import (
@@ -134,8 +142,12 @@ CLIENT_QUEUE_CAPACITY: Final = 16
 CONTROL_QUEUE_CAPACITY: Final = 16
 #: Safety valve: a model that keeps calling tools forever is cut off.
 MAX_TOOL_ROUNDS: Final = 8
+#: The transport hands over the caller's audio in frames of 20 ms.
+INBOUND_FRAME_NS: Final = 20_000_000
 #: How long a session waits for the caller's first frame or ``client.hello``.
 CALLER_JOIN_TIMEOUT_MS: Final = 5_000
+#: Agent audio the echo canceller may hold beyond the playback lookahead.
+ECHO_BACKLOG_SLACK_MS: Final = 200
 #: Every stage of the ``StagesMs`` model; only stages the tracer measured are sent.
 _METRICS_STAGES: Final = (
     "endpoint",
@@ -162,7 +174,7 @@ class EventQueueMetrics:
 
 @dataclass(frozen=True, slots=True)
 class _BargeInDeadline:
-    """Control event: the 400 ms decision deadline of the current pause passed."""
+    """Control event: the decision deadline of the current pause passed."""
 
 
 class AgentSession:
@@ -222,7 +234,11 @@ class AgentSession:
             config.playback_lookahead_ms,
             max_chunks=config.chunk_queue_max,
             on_first_frame=self._on_first_frame_out,
+            on_frame=self._on_agent_audio,
+            on_clear=self._on_agent_audio_cleared,
         )
+        #: Set while the server cancels echo for this caller.
+        self._echo_canceller: EchoCanceller | None = None
         self._chunker = SentenceChunker(
             clause_min_words=config.clause_min_words,
             first_chunk_max_words=config.first_chunk_max_words,
@@ -241,6 +257,9 @@ class AgentSession:
         self._closing_event = asyncio.Event()
         self._group: asyncio.TaskGroup | None = None
         self._asr_stream: ASRStream | None = None
+        #: The newest caller audio from while no turn was open, oldest first.
+        self._preroll: deque[AudioFrame] = deque()
+        self._preroll_held_ms = 0.0
         self._turn_task: asyncio.Task[None] | None = None
         self._turn_group: asyncio.TaskGroup | None = None
         self._turn_cancel: CancelToken | None = None
@@ -261,10 +280,16 @@ class AgentSession:
         self._backchannel_turns: dict[int, int] = {}
         self._end_call_requested = False
         self._notice_tasks: set[asyncio.Task[None]] = set()
+        #: The recording notice was cut off and has to be spoken again.
+        self._notice_due = False
         #: Turns whose first TTS frame has already been marked (one per turn).
         self._tts_marked: set[int] = set()
-        #: Whether a confirm_* tool succeeded in the current agent turn (K35).
-        self._confirmed_in_turn = False
+        #: What a confirm_* tool did in the current agent turn: "booking", "cancellation".
+        self._confirmed_in_turn: set[str] = set()
+        #: Whether the current agent turn has said more than the filler.
+        self._answered_in_turn = False
+        #: Whether the model has called a tool in the current agent turn.
+        self._tool_called_in_turn = False
         #: Session-scoped counters the eval metrics consume.
         self.turns_committed = 0
         self.llm_calls = 0
@@ -544,14 +569,75 @@ class AgentSession:
 
     async def _on_frame(self, frame: AudioFrame) -> None:
         await self._caller_joined(via_hello=False)
+        frame = self._without_echo(frame)
         self._endpointer.on_frame(frame)
         for event in self._vad.process(frame):
             if isinstance(event, SpeechStart) and not self._endpointer.in_turn:
                 self._open_turn_start_ns = event.t_mono_ns
             self._endpointer.on_vad(event)
             await self._on_vad(event)
-        if self._endpointer.in_turn and self._asr_stream is not None:
+        if not self._endpointer.in_turn:
+            self._keep_for_next_turn(frame)
+        elif self._asr_stream is not None:
+            while self._preroll:
+                await self._asr_stream.push(self._preroll.popleft())
+            self._preroll_held_ms = 0.0
             await self._asr_stream.push(frame)
+
+    def _keep_for_next_turn(self, frame: AudioFrame) -> None:
+        """Hold the last ``preroll_ms`` of audio in case a turn is starting.
+
+        Voice detection reports a start only after a stretch of speech, so by
+        then the first sound has gone by. Only audio from between turns is
+        held, so no frame reaches the recogniser twice.
+        """
+        self._preroll.append(frame)
+        self._preroll_held_ms += frame.duration_ms
+        while self._preroll_held_ms > self._config.preroll_ms:
+            self._preroll_held_ms -= self._preroll.popleft().duration_ms
+
+    # -- echo cancelling -----------------------------------------------------
+
+    def _choose_echo_cancelling(self, hello: ClientHelloEvent) -> None:
+        """Cancel echo only for a caller whose device leaves it in the audio.
+
+        With no echo to remove, the canceller nearly mutes a caller who talks
+        over the agent early in the call. So it stays off for a device that
+        cancels echo itself, for headphones, and for a client that says nothing.
+        """
+        wanted = self._config.server_aec and not hello.aec and not hello.headphones
+        if not wanted:
+            self._echo_canceller = None
+        elif self._echo_canceller is None:  # a reconnect keeps what it has learned
+            try:
+                self._echo_canceller = EchoCanceller()
+            except Exception:
+                logger.exception("session %s: no echo cancelling", self.session_id)
+
+    def _on_agent_audio(self, frame: AudioFrame) -> None:
+        if self._echo_canceller is not None:
+            self._echo_canceller.push_far(frame)
+
+    def _on_agent_audio_cleared(self) -> None:
+        if self._echo_canceller is not None:
+            self._echo_canceller.clear_far()
+
+    def _without_echo(self, frame: AudioFrame) -> AudioFrame:
+        canceller = self._echo_canceller
+        if canceller is None:
+            return frame
+        try:
+            # The canceller counts time in the caller's frames. If those stopped
+            # for a while (a muted microphone), the agent audio it still holds
+            # has long been played and would be compared too late.
+            limit_ms = self._config.playback_lookahead_ms + ECHO_BACKLOG_SLACK_MS
+            if canceller.waiting_ms > limit_ms:
+                canceller.clear_far()
+            return canceller.process(frame)
+        except Exception:
+            logger.exception("session %s: echo cancelling failed, now off", self.session_id)
+            self._echo_canceller = None
+            return frame
 
     async def _on_vad(self, event: VADEvent) -> None:
         """Pause on caller speech while speaking; decide when the segment ends."""
@@ -565,7 +651,7 @@ class AgentSession:
             await self._finish_bargein(event)
 
     def _begin_bargein(self, event: SpeechStart) -> None:
-        """Pause playback immediately and arm the 400 ms decision deadline."""
+        """Pause playback immediately and arm the decision deadline."""
         self._playback.pause()  # stops forwarding and clears the transport queue
         now = self._clock.now_ns()  # the pause latency ends at clear_playback()
         latency_ms = max(0.0, (now - event.t_mono_ns) / 1_000_000)
@@ -599,7 +685,9 @@ class AgentSession:
         bargein = self._bargein
         if bargein is None:
             return
-        duration_s = max(0.0, (event.t_mono_ns - bargein.start_ns) / 1_000_000_000)
+        # Both times are the start of a frame, and the last frame is sound too.
+        sound_ns = event.t_mono_ns - bargein.start_ns + INBOUND_FRAME_NS
+        duration_s = max(0.0, sound_ns / 1_000_000_000)
         verdict = decide_at_speech_end(self._backchannels, bargein.last_text, duration_s)
         if verdict == "resume":
             self._reject_bargein(event.t_mono_ns)
@@ -607,7 +695,7 @@ class AgentSession:
             await self._confirm_bargein()
 
     async def _on_bargein_deadline(self) -> None:
-        """400 ms of caller speech: confirm unless the text is still a backchannel."""
+        """Time is up: confirm unless the text is still a backchannel."""
         bargein = self._bargein
         if bargein is None:
             return
@@ -623,7 +711,6 @@ class AgentSession:
         self._cancel_decide_task()
         self._open_turn_has_real_speech()
         turn_id = self._machine.turn_id
-        self.bargeins_confirmed += 1
         self._tracer.mark("bargein.cancel", turn_id, self._clock.now_ns())
         started = self._clock.now_ns()
         await self._interrupt_active_turn("bargein")
@@ -635,6 +722,7 @@ class AgentSession:
         latency_ms = (self._clock.now_ns() - started) / 1_000_000
         self.last_cancel_latency_ms = latency_ms
         self.cancel_latencies_ms.append(latency_ms)
+        self.bargeins_confirmed += 1  # counted once the turn is really gone
 
     def _reject_bargein(self, speech_end_ns: int) -> None:
         """Resume the paused chunk and drop the backchannel's endpointer turn."""
@@ -681,6 +769,11 @@ class AgentSession:
         if bargein is None or event.t_mono_ns < bargein.start_ns:
             return
         bargein.last_text = event.text
+        # The first partial covers about a quarter second and is often a wrong
+        # guess. It is kept for the deadline and the end of the sound.
+        covered_ms = (event.t_mono_ns - bargein.start_ns) / 1_000_000
+        if covered_ms < self._config.bargein_words_after_ms:
+            return
         if event.text.strip() and not may_still_be_backchannel(event.text):
             await self._confirm_bargein()
 
@@ -692,11 +785,13 @@ class AgentSession:
         the first sentence, and the recording notice queues behind it.
         """
         if isinstance(event, ClientHelloEvent):
+            self._choose_echo_cancelling(event)
             await self._caller_joined(via_hello=True)
             return
         changed = event.recording != self._recording
         if changed:
             self._recording = event.recording  # before session.ready reports it
+            self._notice_due = False
             if self._recording_hook is not None:
                 self._recording_hook(self._recording)
         await self._caller_joined(via_hello=False)
@@ -718,11 +813,19 @@ class AgentSession:
         cancel = CancelToken()
         try:
             result = await self._playback.submit(
-                turn_id, index, text, self._tts.synthesize(text, self._config.voice, cancel)
+                turn_id,
+                index,
+                text,
+                self._tts.synthesize(text, self._config.voice, cancel),
+                part_of_reply=False,
             )
         except Exception:  # pragma: no cover - a notice must never kill the call
             logger.exception("session %s: could not speak the notice", self.session_id)
             return
+        if not result.played and self._recording:
+            # The caller interrupted the turn it was queued in. They still have
+            # to hear it, so the next reply opens with it.
+            self._notice_due = True
         self._emit(
             AgentTextEvent(
                 session_id=self.session_id,
@@ -818,12 +921,17 @@ class AgentSession:
     ) -> None:
         """Open ``turn_id``: a fresh token, history turn and worker task."""
         self._end_call_requested = end_call_after
-        self._confirmed_in_turn = False
+        self._confirmed_in_turn.clear()
+        self._answered_in_turn = False
+        self._tool_called_in_turn = False
         self._turn_cancel = CancelToken()
         self._next_chunk_index = 0
         self._chunker.reset()
         self._history.begin_assistant_turn(turn_id)
         self._machine.handle("llm_started", self._clock.now_ns())
+        if self._notice_due and fixed_text is None:  # an emergency text goes first
+            self._notice_due = False
+            await self._speak_notice(RECORDING_NOTICE)
         self._turn_task = asyncio.create_task(
             self._turn_worker(turn_id, fixed_text=fixed_text), name=f"duplex-turn-{turn_id}"
         )
@@ -847,7 +955,7 @@ class AgentSession:
                 if fixed_text is not None:
                     await self._spawn_chunk(turn_id, fixed_text, group)
                 else:
-                    await self._generate(turn_id, group)
+                    await self._answer(turn_id, group)
         except* asyncio.CancelledError:
             pass  # a hard-cancelled turn is cleaned up by its interrupter
         except* Exception as errors:  # pragma: no cover - engine failures
@@ -866,6 +974,33 @@ class AgentSession:
                     await self.close("agent_end_call")
             if self._turn_task is asyncio.current_task():
                 self._turn_task = None
+
+    async def _answer(self, turn_id: int, group: asyncio.TaskGroup) -> None:
+        """Generate the reply, and say so when a failure left none.
+
+        After an error or a tool call the caller is waiting for an answer, so a
+        turn that said nothing but the filler ends with ``NO_REPLY_TEXT``. A
+        model that returns nothing at all, without either, still ends the turn
+        quietly.
+
+        A model error is handled here, inside the turn's task group: raised
+        through it, it would also cancel the sentences already being spoken.
+        """
+        failed = False
+        try:
+            await self._generate(turn_id, group)
+        except Exception:
+            failed = True
+            logger.exception("session %s: turn %d: the model failed", self.session_id, turn_id)
+        if (
+            not (failed or self._tool_called_in_turn)
+            or self._answered_in_turn
+            or self._end_call_requested
+            or self._require_cancel().is_set
+            or self._closing_event.is_set()
+        ):
+            return
+        await self._spawn_chunk(turn_id, NO_REPLY_TEXT, group)
 
     async def _generate(self, turn_id: int, group: asyncio.TaskGroup) -> None:
         """Stream the LLM, chunk it and hand every chunk to synthesis."""
@@ -908,6 +1043,8 @@ class AgentSession:
     async def _spawn_chunk(self, turn_id: int, text: str, group: asyncio.TaskGroup) -> None:
         """Record the chunk text and start its synthesis task (queue bound four)."""
         text = self._guard_completion_claim(turn_id, text)
+        if text != FILLER_TEXT:
+            self._answered_in_turn = True
         self._history.append_assistant_text(text)
         index = self._next_chunk_index
         self._next_chunk_index += 1
@@ -923,10 +1060,14 @@ class AgentSession:
         Runs before the chunk reaches the TTS and before history records it, so
         the caller hears the clarification and the history stores exactly what
         was spoken. A confirm_* tool that succeeded earlier in this same turn
-        unlocks the claim; a model that never called one cannot talk its way
-        past the guard.
+        unlocks claims about its own kind of change, a booking or a
+        cancellation; a model that never called one cannot talk its way past
+        the guard. In a later turn only a claim that names a change the
+        clinic confirmed in this call is spoken as it is.
         """
-        if self._confirmed_in_turn or not is_completion_claim(text):
+        if not is_completion_claim(text) or claims_only_kinds(text, self._confirmed_in_turn):
+            return text
+        if claims_only_confirmed_changes(text, self._policy.confirmed):
             return text
         self.unconfirmed_claims_blocked += 1
         logger.warning(
@@ -985,6 +1126,7 @@ class AgentSession:
         self, turn_id: int, event: ToolCallEvent, group: asyncio.TaskGroup
     ) -> None:
         """Policy-gate, announce, run and record one tool call (FR-1.16-1.18)."""
+        self._tool_called_in_turn = True
         args = parse_tool_args(event.args_json)
         call = ToolCall(id=event.id, name=event.name, args_json=event.args_json)
         self._history.record_tool_call(call)
@@ -1064,7 +1206,7 @@ class AgentSession:
         )
         self._policy.observe(event.name, args, result)
         if event.name in ("confirm_booking", "confirm_cancellation"):
-            self._confirmed_in_turn = True
+            self._confirmed_in_turn.add(event.name.removeprefix("confirm_"))
         self._emit(
             ToolResultEvent(
                 session_id=self.session_id,

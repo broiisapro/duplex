@@ -257,7 +257,7 @@ async def test_stats_report_queueing_and_busy_time() -> None:
     # The queued request cannot have started before the blocker released the
     # worker thread, so its recorded wait is at least the wall time the test
     # observed between submitting it and releasing the blocker. This is an
-    # observed lower bound, not an absolute latency assertion (decision K32).
+    # observed lower bound, not an absolute latency assertion.
     observed_wait_ms = (released_at_ns - queued_at_ns) / 1_000_000
     assert stats.wait_ms_p95 >= observed_wait_ms - 1.0
     assert 0.0 < stats.busy_ratio <= 1.0
@@ -291,7 +291,7 @@ async def idle_loop_ticks(seconds: float) -> int:
 
 
 async def test_event_loop_is_not_blocked_by_a_cpu_bound_request() -> None:
-    """The host never runs model work on the event loop (decision K32).
+    """The host never runs model work on the event loop.
 
     The original test asserted a 20 ms p95 event-loop lag, which flakes on the
     loaded single-core CI runner. The intent is kept without any absolute

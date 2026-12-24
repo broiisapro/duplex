@@ -6,6 +6,7 @@ through their injectable inputs, and the formatting is tested directly.
 
 from __future__ import annotations
 
+import json
 import shutil
 import socket
 from pathlib import Path
@@ -91,14 +92,60 @@ def test_disk_check_threshold(tmp_path: Path) -> None:
     assert check_disk(tmp_path, minimum_bytes=10**18).status == FAIL
 
 
-def test_node_and_pnpm_missing_are_hard_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_node_and_pnpm_missing_are_hard_failures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """Since the web scaffold exists, missing Node/pnpm fail the run."""
     monkeypatch.setattr(shutil, "which", lambda _name: None)
     assert check_node().status == FAIL
-    assert check_pnpm().status == FAIL
-    lines, exit_code = summarize([check_node(), check_pnpm()])
+    assert check_pnpm(tmp_path).status == FAIL
+    lines, exit_code = summarize([check_node(), check_pnpm(tmp_path)])
     assert exit_code == 1
     assert lines[-1] == "doctor: FAIL (2 problems)"
+
+
+def _pnpm_reporting(monkeypatch: pytest.MonkeyPatch, version: str) -> list[Path | None]:
+    """Pretend pnpm is installed and prints ``version``; return the folders it ran in."""
+    folders: list[Path | None] = []
+
+    def capture(
+        command: list[str], timeout_s: float = 5.0, cwd: Path | None = None
+    ) -> CommandResult:
+        folders.append(cwd)
+        return CommandResult(ok=True, output=version)
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/local/bin/{name}")
+    monkeypatch.setattr(doctor, "_capture", capture)
+    return folders
+
+
+def _web_pinning(tmp_path: Path, package_manager: str) -> Path:
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "package.json").write_text(json.dumps({"packageManager": package_manager}))
+    return web
+
+
+def test_pnpm_is_asked_for_its_version_inside_web(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Corepack chooses the version by folder, so the repo root gives another answer."""
+    web = _web_pinning(tmp_path, "pnpm@12.14.0+sha512.abc")
+    folders = _pnpm_reporting(monkeypatch, "12.14.0")
+    assert check_pnpm(web) == CheckResult("pnpm", OK, "12.14.0")
+    assert folders == [web]
+
+
+def test_pnpm_other_than_the_pinned_version_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    web = _web_pinning(tmp_path, "pnpm@12.14.0")
+    _pnpm_reporting(monkeypatch, "12.30.1")
+    result = check_pnpm(web)
+    assert result.status == FAIL
+    assert "12.30.1" in result.detail
+    assert "need 12.14.0" in result.detail
+    assert "corepack enable" in result.detail
 
 
 def test_docker_slow_to_respond_is_distinct_and_retried(

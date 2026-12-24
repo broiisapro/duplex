@@ -37,12 +37,11 @@ can reach over WebRTC. It delivers:
 ### Engines behind the frozen interfaces
 
 - **Parakeet recognition** (`src/duplex/asr/parakeet.py`). Partials come from
-  the streaming decoder fed with a small right-context window (300 ms cadence
-  of pushed audio); the one **final** per turn is a batch decode of the turn's
-  buffered audio (capped at 15 s) submitted to the engine's `ModelHost` at ASR
-  priority. Both run on the host thread, so the event loop never blocks on the
-  model. The final carries the capture time of the last pushed frame; the
-  engine never invents a timestamp.
+  a full decode of the turn so far, every 300 ms; the one **final** per turn is
+  a full decode of the whole turn (capped at 15 s). Both are submitted to the
+  engine's `ModelHost` at ASR priority and run on the host thread, so the event
+  loop never blocks on the model. The final carries the capture time of the
+  last pushed frame; the engine never invents a timestamp.
 - **Whisper recognition** (`src/duplex/asr/whisper.py`). Whisper is not
   streaming: the engine re-transcribes the growing turn buffer at most every
   600 ms for partials and does one full pass for the final. It is the
@@ -286,7 +285,7 @@ Epic 03's own design decisions, recorded here.
 
 | # | Decision | Reasoning |
 |---|---|---|
-| K19 | Parakeet partials from the streaming decoder, one batch final per turn | The streaming decoder's local attention does not finalize a normal turn for ~20 s; a batch decode is fast and had 0.0 WER on the fixtures. |
+| K19 | Parakeet partials from a full decode of the turn so far, every 300 ms; one final from a full decode of the whole turn | The streaming decoder's local attention does not finalize a normal turn for ~20 s; a batch decode is fast and had 0.0 WER on the fixtures. Partials first used the streaming decoder, which was slower and often empty or wrong. |
 | K21 | Qwen3-4B-4bit with our own tool-call parser and a per-session prompt cache | The `<tool_call>` block is stable; parsing it ourselves avoids the library's inferred parser, and cache reuse cut TTFT from ~1.2 s to ~0.5 s under load. |
 | K27 | `DUPLEX_LLM_PROVIDER` accepts `mlx`, `openai_compat`, `recorded`, `scripted` (with `remote` as a deprecated alias) | The PRD's `openai_compat` name is the contract; the alias keeps old environments working. |
 | K42 | One wall-clock read in the whole code base | OTLP timestamps need epoch time; `TurnTrace` reads `time.time_ns()` once to convert the session's monotonic start. Every duration stays monotonic. |

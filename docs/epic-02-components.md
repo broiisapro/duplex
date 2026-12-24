@@ -72,11 +72,10 @@ transcript, timeline and trace.
 
 ### Speech recognition
 
-- `src/duplex/asr/parakeet.py` uses Parakeet's streaming decoder for partials
-  with a small right context, and produces the one final per turn with a batch
-  `transcribe()` over the turn's buffered audio (≤ 15 s) on the model host at
-  ASR priority. Partials arrive at least every 300 ms of pushed audio; the
-  final carries the capture time of the last pushed frame.
+- `src/duplex/asr/parakeet.py` makes partials from a full decode of the turn so
+  far, every 300 ms; the final is a full decode of the whole turn (≤ 15 s).
+  Both run on the model host at ASR priority. The final carries the capture
+  time of the last pushed frame.
 - `src/duplex/asr/whisper.py` is the comparison engine: Whisper is not
   streaming, so it re-transcribes the growing turn buffer at most every 600 ms
   for partials and does one full transcribe for the final.
@@ -152,14 +151,14 @@ transcript, timeline and trace.
 
 | # | Decision | Reasoning |
 |---|---|---|
-| K19 | Parakeet partials from the streaming decoder, one batch final per turn | The streaming decoder's local attention does not finalize a normal turn for ~20 s; a batch decode is fast and had 0.0 WER on the fixtures. |
+| K19 | Parakeet partials from a full decode of the turn so far, every 300 ms; one final from a full decode of the whole turn | The streaming decoder's local attention does not finalize a normal turn for ~20 s; a batch decode is fast and had 0.0 WER on the fixtures. Partials first used the streaming decoder, which was slower and often empty or wrong. |
 | K20 | Kokoro via `mlx-audio`, loaded and warmed at startup | Cold load is 7–9 s; warm first-audio is sub-second. No ONNX fallback was needed. |
 | K21 | Qwen3-4B-4bit with our own tool-call parser and a per-session prompt cache | The model's `<tool_call>` block is stable; parsing it ourselves avoids the library's inferred parser, and cache reuse cut TTFT from ~1.2 s to ~0.5 s under load. |
 | K22 | Smart Turn v3.2 with a numpy Whisper feature port | Transformers are unavailable on Linux CI; a parity test keeps the numpy port aligned with the reference. |
 | K23 | Silero VAD with 64 samples of context prepended to each 512-sample window | Without the context the model silently returns ~0 probability. |
 | K24 | The playback pacer, not the transport, owns the stale-audio guarantee | The transport's epoch only drops frames older than the newest turn, so the pacer must stop forwarding a cancelled turn's frames itself. |
 | K28 | Frozen cross-agent interfaces for Endpointer, ToolPolicy, prompts | Three workstreams build on them in parallel; a structural port and a mypy conformance check keep the shapes aligned. |
-| K32 | No absolute wall-clock latency assertions in unit tests | The CI runner is loaded and capped at one core; latency is an eval result, not a unit-test assertion. |
+| K32 | No absolute wall-clock latency assertions in unit tests | Timings depend on the machine and its load; latency is an eval result, not a unit-test assertion. |
 | K33 | Contract suites split into invariants and per-implementation expectations | Appending an engine is a list edit again; fake-specific scripted values live in the expectation rows. |
 | K34 | VAD end tolerance −40…+150 ms on the fixtures | Kokoro's soft tail is still speech to Silero and ends are never early; the eval never uses VAD output as ground truth. |
 | K35 | Output guard for unconfirmed completion claims | ToolPolicy cannot block a call the model never makes. |
@@ -180,19 +179,21 @@ transcript, timeline and trace.
 
 ## Deviations from the plan
 
-- **Parakeet final** (K19): the plan assumed a streaming finalize; the engine
-  uses a batch decode for the one final per turn because the streaming decoder
-  cannot finalize a normal-length turn promptly.
+- **Parakeet decoding** (K19): the plan assumed a streaming finalize; the engine
+  decodes the buffered audio in full, for partials and for the one final per
+  turn, because the streaming decoder cannot finalize a normal-length turn
+  promptly.
 - **VAD end tolerance** (K34): fixture tests accept speech ends 40–150 ms after
   the labelled end; Silero's correct behaviour is never early on Kokoro's tail.
   This is not an eval threshold.
 - **Contract suites** (K33): the shared contract modules were split into
   protocol invariants and per-implementation expectation rows in wave 04,
   because wave-03 had accumulated fake-specific guards.
-- **CI shape** (K25, K31, K32): one self-hosted runner, one core per job, four
-  serial jobs. Timing-sensitive tests were rewritten to injected clocks or
-  relative measurements; the full real-model suite runs only in
-  `models-smoke`.
+- **CI shape** (K25, K31, K32): at the time, one self-hosted runner, one core
+  per job, four serial jobs; CI has since moved to GitHub's hosted runners.
+  Timing-sensitive tests were rewritten to injected clocks or relative
+  measurements; the full real-model suite runs by hand with
+  `make models-smoke`.
 - **Playback ownership** (K24): the transport's playback epoch was insufficient
   for the stale-audio guarantee; the pacer took ownership.
 

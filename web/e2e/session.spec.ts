@@ -1,6 +1,9 @@
+import { fileURLToPath } from "node:url";
+
 import { expect, test } from "@playwright/test";
 
-import { expectAgentAudio, installAgentAudioMeter } from "./agentAudio";
+import { expectAgentAudio, expectAgentQuiet, installAgentAudioMeter } from "./agentAudio";
+import { askQuestion, installScriptedMicrophone } from "./scriptedMic";
 
 /**
  * The fake-engine browser session: real Chromium, real WebRTC through LiveKit,
@@ -17,6 +20,7 @@ import { expectAgentAudio, installAgentAudioMeter } from "./agentAudio";
  */
 
 const SCRIPT_TEXT = "What are your hours on Saturday?";
+const QUESTION_WAV = fileURLToPath(new URL("../../fixtures/audio/hours.wav", import.meta.url));
 
 test.describe("fake-engine agent session", () => {
   test("discloses, speaks and transcribes the scripted hours question", async ({ page }) => {
@@ -53,6 +57,25 @@ test.describe("fake-engine agent session", () => {
     await expectAgentAudio(page, -45, 5_000);
 
     // The scripted ASR final reaches the caller transcript panel.
+    await expect(page.locator("#caller-transcript")).toContainText("hours", {
+      timeout: 20_000,
+    });
+  });
+
+  test("hears a question asked after the greeting", async ({ page }) => {
+    await installAgentAudioMeter(page);
+    await installScriptedMicrophone(page, QUESTION_WAV);
+
+    await page.goto("/?eval=hours");
+    await page.getByRole("button", { name: "Connect" }).click();
+
+    await expectAgentAudio(page, -45, 20_000);
+    await expectAgentQuiet(page, 1_500, 30_000);
+    // The microphone has been silent so far, so there is nothing to transcribe.
+    await expect(page.locator("#caller-transcript li")).toHaveCount(0);
+
+    await askQuestion(page);
+
     await expect(page.locator("#caller-transcript")).toContainText("hours", {
       timeout: 20_000,
     });

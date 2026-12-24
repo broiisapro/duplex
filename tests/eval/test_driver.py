@@ -24,6 +24,7 @@ from duplex.core.events import (
     ServerEvent,
     SessionEndEvent,
     SessionReadyEvent,
+    TranscriptFinalEvent,
 )
 from duplex.core.types import AudioFrame
 from duplex.schemas.scenario import Scenario
@@ -68,6 +69,9 @@ class ScriptedChannel:
         speak: bool = True,
         max_replies: int | None = None,
         lookup_ms: int | None = None,
+        quiet_state: AgentState = "speaking",
+        sentences: int = 1,
+        finals_per_line: int = 0,
     ) -> None:
         self.clock = clock
         self.reply_delay_ms = reply_delay_ms
@@ -78,6 +82,10 @@ class ScriptedChannel:
         self.speak = speak
         self.max_replies = max_replies
         self.lookup_ms = lookup_ms
+        self.quiet_state = quiet_state
+        self.sentences = sentences
+        self.finals_per_line = finals_per_line
+        self._finals = 0
         self.sent: list[SentFrame] = []
         self.reply_starts_ns: list[int] = []
         self._audio: asyncio.Queue[AudioFrame | None] = asyncio.Queue()
@@ -169,10 +177,21 @@ class ScriptedChannel:
         if not self.speak or self._replies == self.max_replies:
             return
         self._replies += 1
+        for _ in range(self.finals_per_line):
+            self._finals += 1
+            self._emit(
+                TranscriptFinalEvent(
+                    session_id=SESSION_ID, seq=self._next(), turn_id=self._finals, text="part"
+                )
+            )
+        for _ in range(self.sentences - 1):
+            await self._speak(delay_ms=0, duration_ms=200, text="One sentence.")
         if self.lookup_ms is not None:
             self._state("speaking")
             await self._speak(delay_ms=0, duration_ms=200, text="One moment, let me check.")
+            self._state(self.quiet_state)
             await self.clock.sleep(self.lookup_ms / 1000.0)
+            self._state("speaking")
         await self._speak(
             delay_ms=0,
             duration_ms=self.reply_ms,
@@ -370,6 +389,37 @@ async def test_backchannel_is_tagged_and_does_not_wait_for_silence() -> None:
     assert outcome.ended_reason == "turns_exhausted"
 
 
+async def test_an_answer_in_four_sentences_is_one_turn() -> None:
+    """The turn limit counts the caller's turns, not the pauses in the answer."""
+    clock = FakeClock()
+    channel = ScriptedChannel(
+        clock, reply_delay_ms=200, reply_ms=300, disclose_ms=200, sentences=4, finals_per_line=1
+    )
+    scen = scenario(
+        {"say": "Cancel my booking.", "after_agent_silence_ms": 300},
+        {"say": "Yes, cancel it please.", "after_agent_silence_ms": 300},
+        max_turns=2,
+    )
+    outcome = await run_call(scen, channel, clock)
+    assert outcome.ended_reason == "turns_exhausted"
+    assert len(channel.reply_starts_ns) == 1 + 2 * 4  # both answers were heard out
+
+
+async def test_more_caller_turns_than_the_limit_end_the_call() -> None:
+    """Even when the agent answers each line in one breath."""
+    clock = FakeClock()
+    channel = ScriptedChannel(
+        clock, reply_delay_ms=200, reply_ms=300, disclose_ms=200, finals_per_line=2
+    )
+    scen = scenario(
+        {"say": "Cancel my booking.", "after_agent_silence_ms": 300},
+        {"say": "Yes, cancel it please.", "after_agent_silence_ms": 300},
+        max_turns=3,
+    )
+    outcome = await run_call(scen, channel, clock)
+    assert outcome.ended_reason == "max_turns"
+
+
 async def test_noise_turn_has_no_speech_bounds() -> None:
     clock = FakeClock()
     channel = ScriptedChannel(clock, reply_delay_ms=200, reply_ms=200, disclose_ms=200, speak=True)
@@ -460,6 +510,28 @@ async def test_caller_waits_while_the_agent_looks_something_up() -> None:
     assert outcome.utterances[1].first_sample_ns >= answer + 400_000_000
     assert len(channel.reply_starts_ns) == 5  # the last answer was heard out too
     assert outcome.frames[-1].t_ns > channel.reply_starts_ns[-1]
+    assert not outcome.errors
+
+
+async def test_caller_waits_while_the_agent_is_paused() -> None:
+    """A caller's "mm-hm" pauses the agent, which then goes on with its answer."""
+    clock = FakeClock()
+    channel = ScriptedChannel(
+        clock,
+        reply_delay_ms=300,
+        reply_ms=400,
+        disclose_ms=200,
+        lookup_ms=800,
+        quiet_state="paused",
+    )
+    scen = scenario(
+        {"say": "Read it back, please.", "after_agent_silence_ms": 100},
+        {"say": "Yes, that's it.", "after_agent_silence_ms": 100},
+    )
+    outcome = await run_call(scen, channel, clock)
+
+    _disclosure, _first_part, rest, *_ = channel.reply_starts_ns
+    assert outcome.utterances[1].first_sample_ns >= rest + 400_000_000
     assert not outcome.errors
 
 

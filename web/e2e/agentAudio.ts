@@ -15,14 +15,20 @@ import { expect, type Page } from "@playwright/test";
 declare global {
   interface Window {
     /** Written by `installAgentAudioMeter`; read by `agentAudioDbfs`. */
-    __duplexAgentAudio?: { peak: number; samples: number; installed: boolean };
+    __duplexAgentAudio?: {
+      peak: number;
+      samples: number;
+      installed: boolean;
+      /** `performance.now()` of the last sample above -45 dBFS. */
+      lastLoudMs: number;
+    };
   }
 }
 
 /** Install the meter before the page's own scripts run. */
 export async function installAgentAudioMeter(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const meter = { peak: 0, samples: 0, installed: false };
+    const meter = { peak: 0, samples: 0, installed: false, lastLoudMs: 0 };
     window.__duplexAgentAudio = meter;
 
     const sample = (analyser: AnalyserNode): void => {
@@ -34,6 +40,7 @@ export async function installAgentAudioMeter(page: Page): Promise<void> {
         const rms = Math.sqrt(sum / buffer.length);
         meter.samples += 1;
         if (rms > meter.peak) meter.peak = rms;
+        if (rms > 10 ** (-45 / 20)) meter.lastLoudMs = performance.now();
       }, 30);
     };
 
@@ -69,4 +76,28 @@ export async function expectAgentAudio(
   timeout: number,
 ): Promise<void> {
   await expect.poll(() => agentAudioDbfs(page), { timeout }).toBeGreaterThan(minimumDbfs);
+}
+
+/** Forget the peak so far, so the next check hears only what comes after. */
+export async function resetAgentAudioPeak(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    if (window.__duplexAgentAudio) window.__duplexAgentAudio.peak = 0;
+  });
+}
+
+/** Wait until the agent has been quiet (below -45 dBFS) for `quietMs` in a row. */
+export async function expectAgentQuiet(
+  page: Page,
+  quietMs: number,
+  timeout: number,
+): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () => performance.now() - (window.__duplexAgentAudio?.lastLoudMs ?? performance.now()),
+        ),
+      { timeout },
+    )
+    .toBeGreaterThan(quietMs);
 }

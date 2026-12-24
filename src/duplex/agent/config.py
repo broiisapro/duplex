@@ -31,12 +31,14 @@ class SessionConfig:
     """Turn-taking, playback and cancellation budgets of one session (PRD §5).
 
     Defaults are the PRD's pass thresholds, not stretch goals: pause within
-    50 ms, barge-in decided within 400 ms, LLM/TTS cancellation within 100 ms,
+    50 ms, barge-in decided within 600 ms, LLM/TTS cancellation within 100 ms,
     teardown within 2 s, playback lookahead 200 ms, four chunks in flight.
     """
 
     #: How long caller speech must continue before a barge-in is confirmed.
-    bargein_decide_ms: int = 400
+    bargein_decide_ms: int = 600
+    #: Words don't confirm a barge-in before they cover this much caller speech.
+    bargein_words_after_ms: int = 400
     #: Longest classified backchannel that never cancels the agent turn.
     backchannel_max_s: float = 1.2
     #: A tool may exceed this latency, so the session speaks ``FILLER_TEXT``.
@@ -55,6 +57,10 @@ class SessionConfig:
     playback_lookahead_ms: int = 200
     #: LLM-to-TTS chunk queue bound (PRD §5).
     chunk_queue_max: int = 4
+    #: Caller audio kept from before a turn opens and sent to the ASR first.
+    preroll_ms: int = 300
+    #: Cancel the agent's echo here for callers whose device doesn't do it.
+    server_aec: bool = False
     #: TTS voice id for the agent.
     voice: str = DEFAULT_VOICE
     #: Session identity used in events and the ASR stream.

@@ -10,8 +10,8 @@ which is what makes the CI eval suite feasible on one core.
 Engine profiles:
 
 * ``fake`` (the default) builds a deterministic session from the fakes: an
-  energy VAD, a scripted turn detector, an ASR preloaded with the scenario's
-  caller turns, ``FakeTTS`` and the injected LLM/tool backend. This exercises
+  energy VAD, a scripted turn detector, an ASR that knows the caller's lines
+  (:class:`LineASR`), ``FakeTTS`` and the injected LLM/tool backend. This exercises
   the real session machinery -- VAD, endpointer, barge-in, playback pacing,
   history -- without a model.
 * the *live model* engines (:func:`load_live_engines`) script only the caller's
@@ -26,10 +26,12 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field, replace
 from datetime import date
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
+
+import numpy as np
 
 from duplex.agent.config import SessionConfig
 from duplex.agent.ports import NullTracer, ToolPolicyPort, Tracer
@@ -38,6 +40,7 @@ from duplex.core.cancel import CancelToken
 from duplex.core.clock import Clock
 from duplex.core.config import Settings
 from duplex.core.protocols import (
+    ASRStream,
     LLMProvider,
     StreamingASR,
     ToolBackend,
@@ -45,10 +48,9 @@ from duplex.core.protocols import (
     TurnDetector,
     VADEngine,
 )
-from duplex.core.types import Message
+from duplex.core.types import ASREvent, AudioFrame, Message
 from duplex.schemas.scenario import Scenario
 from duplex.testing.fakes import (
-    FakeASR,
     FakeToolBackend,
     FakeTTS,
     FakeTurnDetector,
@@ -58,8 +60,8 @@ from duplex.testing.fakes import (
 from duplex.tools.policy import ToolPolicy
 from duplex.transport.loopback import LoopbackCallerEnd, LoopbackTransport, loopback_pair
 from duplex.turn.endpointer import Endpointer, EndpointerConfig
-from duplex_eval.driver import DriverOutcome, Hearer, ScenarioDriver, TurnSource
-from duplex_eval.synth import CallerSynthesizer
+from duplex_eval.driver import DriverOutcome, Hearer, PlayedLine, ScenarioDriver, TurnSource
+from duplex_eval.synth import CallerClip, CallerSynthesizer
 
 if TYPE_CHECKING:
     from duplex.agent.factory import EngineSet
@@ -68,6 +70,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DEFAULT_CLINIC_TODAY",
     "EngineProfile",
+    "LineASR",
     "LiveEngines",
     "LoopbackCall",
     "LoopbackCaller",
@@ -83,6 +86,193 @@ FAKE_VAD_THRESHOLD = 1500
 DEFAULT_CLINIC_TODAY = "2026-11-02"
 
 type EngineProfile = Literal["fake", "real"]
+
+
+#: Silence inside a clip that counts as a pause between words.
+PAUSE_MS: Final = 150
+#: A sample above this is speech when looking for pauses (about -45 dBFS).
+PAUSE_LEVEL: Final = 184
+#: How far, as a share of the line, a pause may be moved to a punctuation mark.
+PUNCTUATION_REACH: Final = 0.25
+#: Audio between two partial transcripts.
+PARTIAL_EVERY_NS: Final = 300_000_000
+#: Frames further apart than this belong to different stretches of speech.
+STRETCH_GAP_NS: Final = 200_000_000
+#: Transcript events waiting to be read.
+ASR_EVENTS_MAX: Final = 256
+
+
+def _voiced_parts(clip: CallerClip) -> list[tuple[int, int]]:
+    """The clip's speech as ``(start, end)`` samples, split at its pauses."""
+    first, last = clip.speech_start_sample, clip.speech_end_sample
+    loud = np.flatnonzero(np.abs(clip.pcm[first:last].astype(np.int32)) > PAUSE_LEVEL)
+    if loud.size == 0:
+        return [(first, last)]
+    gaps = np.flatnonzero(np.diff(loud) > PAUSE_MS * clip.sample_rate // 1000)
+    starts = [first, *(first + int(loud[gap + 1]) for gap in gaps)]
+    ends = [*(first + int(loud[gap]) + 1 for gap in gaps), last]
+    return list(zip(starts, ends, strict=True))
+
+
+def _word_times(clip: CallerClip) -> list[tuple[str, int]]:
+    """Every word with the sample at its middle.
+
+    Words are spread over the speech by their length. A pause falls between two
+    words, at a punctuation mark when there is one close by.
+    """
+    words = clip.text.split()
+    if not words:
+        return []
+    ends = np.cumsum([len(word) for word in words]) / sum(len(word) for word in words)
+    parts = _voiced_parts(clip)
+    voiced = sum(end - start for start, end in parts)
+    cuts = [0]
+    spoken = 0
+    for start, end in parts[:-1]:
+        spoken += end - start
+        share = spoken / voiced
+        choices = range(cuts[-1] + 1, len(words))
+        marked = [
+            cut
+            for cut in choices
+            if words[cut - 1][-1] in ".,;:?!" and abs(ends[cut - 1] - share) <= PUNCTUATION_REACH
+        ]
+        cuts.append(
+            min(marked or choices, key=lambda cut: abs(ends[cut - 1] - share), default=len(words))
+        )
+    cuts.append(len(words))
+    timed: list[tuple[str, int]] = []
+    for (start, end), low, high in zip(parts, cuts, cuts[1:], strict=False):
+        total = sum(len(word) for word in words[low:high])
+        done = 0
+        for word in words[low:high]:
+            middle = (done + len(word) / 2) / total
+            timed.append((word, start + round((end - start) * middle)))
+            done += len(word)
+    return timed
+
+
+@dataclass
+class _HeardLine:
+    """A played line, its words on the clock, and how many were transcribed."""
+
+    line: PlayedLine
+    words: list[tuple[str, int]] = field(init=False)
+    start_ns: int = field(init=False)
+    end_ns: int = field(init=False)
+    used: int = 0
+
+    def __post_init__(self) -> None:
+        clip = self.line.clip
+        self.words = [(word, self._at(sample)) for word, sample in _word_times(clip)]
+        self.start_ns = self._at(clip.speech_start_sample)
+        self.end_ns = self._at(clip.speech_end_sample)
+
+    def _at(self, sample: int) -> int:
+        return self.line.start_ns + sample * 1_000_000_000 // self.line.clip.sample_rate
+
+
+class LineASR:
+    """A scripted transcript that follows the line being played.
+
+    The caller says when a line starts (:meth:`line_played`), so the words come
+    from the audio's own time and not from the number of turns so far. A line
+    the agent cuts in two gives each half its own words, sound that is no line
+    gives none, and a backchannel the agent ignored doesn't leak into the next
+    turn.
+    """
+
+    name = "fake"
+
+    def __init__(self) -> None:
+        self.lines: list[_HeardLine] = []
+
+    def open(self, session_id: str) -> ASRStream:
+        """Open the one stream of a call; lines of an earlier call are gone."""
+        del session_id
+        self.lines.clear()
+        return _LineStream(self.lines)
+
+    def line_played(self, line: PlayedLine) -> None:
+        """Note a caller line before its first frame is sent."""
+        self.lines.append(_HeardLine(line))
+
+
+class _LineStream:
+    """One call's stream from :class:`LineASR`."""
+
+    def __init__(self, lines: list[_HeardLine]) -> None:
+        self._lines = lines
+        self._events: asyncio.Queue[ASREvent | None] = asyncio.Queue(maxsize=ASR_EVENTS_MAX)
+        self._turn_id = 0
+        #: Audio since the last final, as stretches of ``[start_ns, end_ns]``.
+        self._stretches: list[list[int]] = []
+        self._pushed_ns = 0
+        self._next_partial_ns = PARTIAL_EVERY_NS
+        self._last_frame_ns = 0
+        self._closed = False
+
+    async def push(self, frame: AudioFrame) -> None:
+        """Take one frame; emit a partial every 300 ms of audio."""
+        length_ns = round(frame.duration_ms * 1_000_000)
+        start, end = frame.t_mono_ns, frame.t_mono_ns + length_ns
+        if self._stretches and start - self._stretches[-1][1] < STRETCH_GAP_NS:
+            self._stretches[-1][1] = max(self._stretches[-1][1], end)
+        else:
+            self._stretches.append([start, end])
+        self._last_frame_ns = start
+        self._pushed_ns += length_ns
+        if self._pushed_ns >= self._next_partial_ns:
+            self._next_partial_ns += PARTIAL_EVERY_NS
+            await self._events.put(self._event("partial", self._words(use=False)))
+
+    async def finalize(self) -> ASREvent:
+        """Return this turn's one final and reset for the next turn."""
+        final = self._event("final", self._words(use=True))
+        await self._events.put(final)
+        self._turn_id += 1
+        self._stretches = []
+        self._pushed_ns = 0
+        self._next_partial_ns = PARTIAL_EVERY_NS
+        return final
+
+    def _event(self, kind: Literal["partial", "final"], text: str) -> ASREvent:
+        return ASREvent(kind=kind, text=text, t_mono_ns=self._last_frame_ns, turn_id=self._turn_id)
+
+    def _words(self, *, use: bool) -> str:
+        """The words spoken up to the last frame that no earlier turn had."""
+        if not self._stretches:
+            return ""
+        said: list[str] = []
+        until = self._stretches[-1][1]
+        for heard in self._lines:
+            # The agent hears a backchannel and may ignore it; then it is over.
+            backchannel = heard.line.kind == "backchannel"
+            stretches = self._stretches[-1:] if backchannel else self._stretches
+            if not any(a < heard.end_ns and b > heard.start_ns for a, b in stretches):
+                continue
+            spoken = sum(at <= until for _word, at in heard.words)
+            said.extend(word for word, _at in heard.words[heard.used : spoken])
+            if use:
+                heard.used = max(heard.used, spoken)
+        return " ".join(said)
+
+    def events(self) -> AsyncIterator[ASREvent]:
+        """Yield partials and finals until :meth:`aclose` (single consumer)."""
+        return self._events_iter()
+
+    async def _events_iter(self) -> AsyncIterator[ASREvent]:
+        while (event := await self._events.get()) is not None:
+            yield event
+
+    async def aclose(self) -> None:
+        """End ``events()``; idempotent."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._events.full():
+            self._events.get_nowait()
+        self._events.put_nowait(None)
 
 
 @dataclass
@@ -125,12 +315,10 @@ def fake_engines_for(
     llm: LLMProvider | None = None,
     tools: ToolBackend | None = None,
 ) -> LoopbackEngines:
-    """Deterministic engines for one scenario, with its committed turns as transcripts."""
-    from duplex_eval.caller import scenario_asr_turns
-
-    transcripts = scenario_asr_turns(scenario) or [""]
+    """Deterministic engines for one scenario, with the caller's lines as transcripts."""
+    del scenario  # the lines arrive as they are played
     return LoopbackEngines(
-        asr=FakeASR(transcripts),
+        asr=LineASR(),
         llm=llm or ScriptedProvider([]),
         tts=FakeTTS(),
         vad=FakeVAD(energy_threshold=FAKE_VAD_THRESHOLD),
@@ -153,12 +341,12 @@ class LiveEngines:
     llm_factory: Callable[[], LLMProvider]
 
     def for_scenario(self, scenario: Scenario) -> LoopbackEngines:
-        """One call's engines: its own script, voice detector, model and tools."""
+        """One call's engines: its own transcript, voice detector, model and tools."""
         from duplex.tools.clinic_client import ClinicClient
-        from duplex_eval.caller import scenario_asr_turns
 
+        del scenario  # the lines arrive as they are played
         return LoopbackEngines(
-            asr=FakeASR(scenario_asr_turns(scenario) or [""]),
+            asr=LineASR(),
             llm=self.llm_factory(),
             tts=self.engines.tts,
             vad=self.engines.vad_factory(),
@@ -327,8 +515,9 @@ class LoopbackCaller:
             config=config,
             tracer=self._tracer,
         )
+        on_line = engines.asr.line_played if isinstance(engines.asr, LineASR) else None
         outcome = await self._drive(
-            session, caller, scenario, synth, turn_source, hearer, timeout_s
+            session, caller, scenario, synth, turn_source, hearer, timeout_s, on_line
         )
         return self._call(scenario, outcome, session, transport, caller, session_id)
 
@@ -361,7 +550,10 @@ class LoopbackCaller:
             session_id=session_id,
             clock=self._clock,
             tracer=self._tracer,
-            config=self._session_config or default_session_config(session_id),
+            config=self._session_config
+            or replace(
+                engines_set.session_config, session_id=session_id, today_iso=resolve_today()
+            ),
         )
         try:
             outcome = await self._drive(
@@ -381,6 +573,7 @@ class LoopbackCaller:
         turn_source: TurnSource | None,
         hearer: Hearer | None,
         timeout_s: float,
+        on_line: Callable[[PlayedLine], None] | None = None,
     ) -> DriverOutcome:
         driver = ScenarioDriver(
             scenario,
@@ -389,6 +582,7 @@ class LoopbackCaller:
             timeout_s=timeout_s,
             turn_source=turn_source,
             hearer=hearer,
+            on_line=on_line,
         )
         outcome: DriverOutcome | None = None
         try:
