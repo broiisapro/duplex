@@ -31,11 +31,11 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     # Chest and breathing.
     r"(?:mal|douleurs?|pression|serre\w*|brul\w+|poids|oppress\w+|ecras\w+|pince\w*|point)\b.{0,30}\b"
     r"(?:poitrine|thorax|coeur)",
-    r"poitrine\b.{0,25}\b(?:serre\w*|mal|douleur|brule|ecrase|oppress\w+)|(?<!eu une )(?<!eu sa )(?<!fait une )crise (?:cardiaque|de coeur)|infarctus",
+    r"poitrine\b.{0,25}\b(?:serre\w*|mal|douleur|brule|ecrase|oppress\w+)|(?<!eu une )(?<!eu sa )(?<!fait une )crise (?:cardiaque|de coeur)|(?<!mort d un )(?<!decede d un )(?<!eu un )infarctus|defibrillateur|ecroule\w*",
     r"coeur\b.{0,25}\b(?:arret\w*|s emballe|bat (?:trop|tres|super)|cogne|debat)|arret cardiaque|bras gauche\b"
     r".{0,30}\b(?:engourdi|poitrine|sueur\w*|machoire)",
     rf"{_CANT} (?:bien |a )?(?:respirer|reprendre (?:mon|son) (?:souffle|air)|avaler)|respire (?:tres |vraiment )?"
-    rf"(?:{_NOT}|mal|a peine|difficilement)|(?:du )?mal a respirer|manque d air|etouff\w+|suffoqu\w+"
+    rf"(?:{_NOT}|mal|a peine|difficilement)|(?:mal|misere) a (?:respirer|prendre (?:mon|son) (?:air|souffle))|prendre (?:mon|son) air|asthmatique\b.{0, 60}\b(?:passe pas|finir mes)|manque d air|etouff\w+|suffoqu\w+"
     r"|cherche (?:mon|son) (?:air|souffle)|pompe\b.{0,20}\b(?:marche|fonctionne|fait) (?:pas|plus|rien)",
     r"s etouffe|coince dans (?:la|sa|ma) gorge",
     r"(?:elephant|brique|roche|poids)\b.{0,25}\bpoitrine|blanc\w* comme un drap|pression\b.{0,60}\bmachoire"
@@ -92,7 +92,7 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     r"urgence (?:vitale|medicale)|c est (?:une|tres|vraiment)? ?urgen(?:ce|t)\b.{0,25}\b(?:mal|aide|secours|vite|respir\w+)"
     r"|ambulance|neuf (?:un un|onze)|9 ?1 ?1|le 15 vite|appel\w* (?:les secours|la police|le samu|les pompiers|vite)"
     r"|au secours|aidez moi (?:vite|s il vous plait vite)|envoy\w+ (?:quelqu un|de l aide|les secours)",
-    r"(?:suis|est) en train de mourir|(?:je|il|elle) (?:va|vais) mourir|pire mal de tete",
+    r"(?:suis|est) en train de mourir|(?:je|il|elle) (?:va|vais) mourir|pire mal de tete|vie ou de mort|envoyer (?:la police|une ambulance|les secours)|etrangle\w*|(?:pas|plus) capable de (?:le|la) reveiller|arriv\w* pas a arreter le sang|continue de couler|a peine conscien\w+|eau bouillante",
 )
 
 _MEDICAL: Final[tuple[str, ...]] = (
