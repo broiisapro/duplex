@@ -437,8 +437,12 @@ async def test_live_clear_playback_is_synchronous_and_idempotent(
     live_transport.clear_playback()
     after = live_transport.playback_stats()
     assert after.queued_samples == 0
-    assert after.dropped_samples == before.dropped_samples + before.queued_samples
-    assert after.played_samples == before.played_samples
+    # On the real clock a frame can still be played between the two snapshots. The
+    # exact split is checked on a fake clock in tests/transport/test_livekit_unit.py.
+    played = after.played_samples - before.played_samples
+    dropped = after.dropped_samples - before.dropped_samples
+    assert played + dropped == before.queued_samples
+    assert dropped > 0
 
     live_transport.clear_playback()  # idempotent
     assert live_transport.playback_stats() == after
