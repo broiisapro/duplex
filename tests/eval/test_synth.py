@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from duplex.core.cancel import CancelToken
 from duplex.core.types import AudioFrame
+from duplex.models.gpu_lock import GpuLock, GpuLockTimeout
 from duplex.testing.fakes import FakeTTS
 from duplex.testing.fixtures import silence_pcm, tone_pcm
 from duplex_eval.cli import app as duplex_eval_app
@@ -233,8 +234,21 @@ def test_synth_cache_command_writes_a_working_export(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     import duplex.tts.kokoro_mlx as kokoro
+    import duplex_eval.cli.synth_cache as command
 
-    monkeypatch.setattr(kokoro, "KokoroTTS", FakeTTS)
+    # A lock of its own: the machine's one belongs to the real-model runs.
+    lock = tmp_path / "gpu.lock"
+    taken: list[bool] = []
+
+    class LockCheckingTTS(FakeTTS):
+        def __init__(self) -> None:
+            super().__init__()
+            with pytest.raises(GpuLockTimeout):
+                GpuLock(lock).acquire(timeout=0.0)
+            taken.append(True)
+
+    monkeypatch.setattr(command, "GPU_LOCK_PATH", lock)
+    monkeypatch.setattr(kokoro, "KokoroTTS", LockCheckingTTS)
     suite_path = tmp_path / "suite.yaml"
     suite_path.write_text(_suite_yaml(), encoding="utf-8")
     out_dir = tmp_path / "export"
@@ -251,6 +265,7 @@ def test_synth_cache_command_writes_a_working_export(
         ],
     )
     assert result.exit_code == 0, result.output
+    assert taken == [True]
     assert (out_dir / "manifest.json").is_file()
     assert len(list(out_dir.glob("*.flac"))) == 3
     manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
