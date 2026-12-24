@@ -11,7 +11,7 @@ SCHEMA_BANNER = /* This file is produced by make schemas from schemas/*.json; do
 
 .DEFAULT_GOAL := setup
 
-.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency eval-netem bench-s2s bench-lk-agents bench-speculative _eval-run schemas schemas-check
+.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency eval-sip eval-netem bench-s2s bench-lk-agents bench-speculative _eval-run schemas schemas-check
 
 # Install the Python workspace and the web app.
 setup:
@@ -156,12 +156,22 @@ eval-ci: e2e-fake
 eval-netem:
 	@sh infra/netem/run.sh
 
-# Internal: one real-engine suite run. `SUITE`, `SESSIONS` and `OUT` are set by
-# `eval-full`.
+# The phone suite over a phone line, then the same calls over WebRTC to compare.
+# Needs `SIP_ADDRESS=127.0.0.1 make infra-up`. ENGINES=fake checks the line
+# only: its calls complete, but the fake agent has no answers.
+eval-sip:
+	@$(MAKE) --no-print-directory _eval-run SUITE=sip-core SESSIONS=1 TRANSPORT=sip SERVE=--phone OUT=evals/results/sip
+	@$(MAKE) --no-print-directory _eval-run SUITE=sip-core SESSIONS=1 OUT=evals/results/sip-webrtc
+
+# Internal: one suite run. `SUITE`, `SESSIONS` and `OUT` are set by `eval-full`
+# and `eval-sip`.
+ENGINES ?= real
+TRANSPORT ?= livekit
+SERVE ?=
 _eval-run:
 	@sh -c 'set -eu; \
 	  eval "$$(sh infra/ports.sh)"; \
-	  $(UV) run python -c "import sys; from duplex_eval.runner import gpu_lock_holder; p = gpu_lock_holder(); print(\"eval: ~/.cache/duplex/gpu.lock is held by pid %s; refusing to start\" % p, file=sys.stderr) if p is not None else None; sys.exit(3 if p is not None else 0)"; \
+	  [ $(ENGINES) = fake ] || $(UV) run python -c "import sys; from duplex_eval.runner import gpu_lock_holder; p = gpu_lock_holder(); print(\"eval: ~/.cache/duplex/gpu.lock is held by pid %s; refusing to start\" % p, file=sys.stderr) if p is not None else None; sys.exit(3 if p is not None else 0)"; \
 	  export CLINIC_TODAY=2026-11-02; \
 	  clinic_log="$${TMPDIR:-/tmp}/duplex-eval-clinic.log"; \
 	  server_log="$${TMPDIR:-/tmp}/duplex-eval-agent.log"; \
@@ -184,9 +194,9 @@ _eval-run:
 	    CLINIC_ADMIN=1 $(UV) run clinic serve --seed 1234 > "$$clinic_log" 2>&1 & clinic_pid=$$!; \
 	    wait_for "http://127.0.0.1:$$CLINIC_PORT/health" "the clinic"; \
 	  fi; \
-	  $(UV) run duplex serve --engines real > "$$server_log" 2>&1 & server_pid=$$!; \
-	  wait_for "http://127.0.0.1:$$AGENT_PORT/api/health" "the real-engine agent"; \
-	  $(UV) run duplex-eval run --suite $(SUITE) --engines real --llm mlx --transport livekit \
+	  $(UV) run duplex serve --engines $(ENGINES) $(SERVE) > "$$server_log" 2>&1 & server_pid=$$!; \
+	  wait_for "http://127.0.0.1:$$AGENT_PORT/api/health" "the agent"; \
+	  $(UV) run duplex-eval run --suite $(SUITE) --engines $(ENGINES) --llm mlx --transport $(TRANSPORT) \
 	    --sessions $(SESSIONS) --seed 1234 --out $(OUT)'
 
 # Put a screen recording and the sound of a recorded call together:
