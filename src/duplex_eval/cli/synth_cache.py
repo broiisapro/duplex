@@ -33,6 +33,8 @@ DEFAULT_EXPORT = REPO_ROOT / "evals" / "fixtures" / "audio" / "ci"
 #: Total export budget from the issue: 5 MiB.
 DEFAULT_MAX_MIB = 5.0
 MIB = 1024 * 1024
+#: The lock to hold; ``None`` is the machine's one. A test uses its own file.
+GPU_LOCK_PATH: Path | None = None
 
 
 class SuiteError(ValueError):
@@ -317,7 +319,7 @@ def synth_cache_command(
     from duplex_eval.synth import CallerSynth
 
     # Kokoro is a real model: serialize with every other real-model process.
-    with GpuLock():
+    with GpuLock(GPU_LOCK_PATH):
         tts = KokoroTTS()
         synth = CallerSynth(
             tts,
