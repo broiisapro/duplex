@@ -1,0 +1,14 @@
+# Nothing gets into the image but this. In particular no .env file.
+*
+!pyproject.toml
+!uv.lock
+!config
+!schemas
+!src
+!evals/suites
+!evals/scenarios
+!evals/fixtures
+!infra/netem/netem.py
+**/.env*
+**/__pycache__
+**/*.egg-info
