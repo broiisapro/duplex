@@ -294,3 +294,98 @@ def test_parse_error_carries_the_raw_and_repaired_payload() -> None:
 
 def test_parse_error_is_a_value_error() -> None:
     assert issubclass(ToolCallParseError, ValueError)
+
+
+# -- a call written out as text -----------------------------------------------
+
+NAMES = ("confirm_booking", "find_slots", "end_call")
+WRITTEN = 'confirm_booking({"proposal_id": "prop_1"})'
+
+
+def read(text: str, *, step: int = 0) -> list[LLMEvent]:
+    """Parse ``text`` whole, or in pieces of ``step`` characters."""
+    parser = ToolCallParser(tool_names=NAMES)
+    pieces = [text] if not step else [text[i : i + step] for i in range(0, len(text), step)]
+    return [*(event for piece in pieces for event in parser.feed(piece)), *parser.flush()]
+
+
+def spoken(events: list[LLMEvent]) -> str:
+    return "".join(event.text for event in events if isinstance(event, TextDelta))
+
+
+def called(events: list[LLMEvent]) -> list[tuple[str, str]]:
+    return [(event.name, event.args_json) for event in events if isinstance(event, ToolCallEvent)]
+
+
+@pytest.mark.parametrize("step", [0, 1, 3, 7])
+@pytest.mark.parametrize(
+    ("text", "speech", "calls"),
+    [
+        (WRITTEN, "", [("confirm_booking", '{"proposal_id": "prop_1"}')]),
+        (f"Sure. {WRITTEN}", "Sure. ", [("confirm_booking", '{"proposal_id": "prop_1"}')]),
+        ("end_call()", "", [("end_call", "{}")]),
+        ("end_call( {} )", "", [("end_call", "{}")]),
+        (
+            'find_slots({"service": "a (b)", "day": "friday",})',
+            "",
+            [("find_slots", '{"day": "friday", "service": "a (b)"}')],
+        ),
+        (
+            f"{WRITTEN}\nend_call({{}})",
+            "\n",
+            [("confirm_booking", '{"proposal_id": "prop_1"}'), ("end_call", "{}")],
+        ),
+        # The generation stopped before the closing bracket.
+        (WRITTEN[:-2], "", [("confirm_booking", '{"proposal_id": "prop_1"}')]),
+    ],
+)
+def test_a_written_call_is_made_and_never_spoken(
+    text: str, speech: str, calls: list[tuple[str, str]], step: int
+) -> None:
+    events = read(text, step=step)
+    assert spoken(events) == speech
+    assert called(events) == calls
+
+
+@pytest.mark.parametrize("step", [0, 1, 3])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Could you confirm",
+        "Shall I find another time? Friday (the sixth) is free.",
+        "I can confirm it (or not) at the end",
+        "The code word is preconfirm_booking(1).",
+        "e",
+    ],
+)
+def test_ordinary_speech_is_left_alone(text: str, step: int) -> None:
+    events = read(text, step=step)
+    assert spoken(events) == text
+    assert called(events) == []
+
+
+def test_an_unreadable_written_call_is_an_error_and_not_speech() -> None:
+    parser = ToolCallParser(tool_names=NAMES)
+    with pytest.raises(ToolCallParseError):
+        parser.feed("confirm_booking(the first one)")
+
+
+def test_a_tagged_call_still_works_next_to_a_written_one() -> None:
+    events = read(f'<tool_call>{{"name": "end_call", "arguments": {{}}}}</tool_call>{WRITTEN}')
+    assert [name for name, _ in called(events)] == ["end_call", "confirm_booking"]
+    assert [event.id for event in events if isinstance(event, ToolCallEvent)] == [
+        "call_1",
+        "call_2",
+    ]
+    assert spoken(events) == ""
+
+
+def test_without_tool_names_text_stays_text() -> None:
+    assert spoken(parse_tool_calls(WRITTEN)) == WRITTEN
+
+
+def test_the_end_of_a_longer_word_is_not_a_tool_name() -> None:
+    parser = ToolCallParser(tool_names=NAMES)
+    events = [*parser.feed("The word is pre"), *parser.feed("confirm_booking(1)."), *parser.flush()]
+    assert spoken(events) == "The word is preconfirm_booking(1)."
+    assert called(events) == []
