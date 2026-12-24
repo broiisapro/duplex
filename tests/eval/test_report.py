@@ -326,6 +326,36 @@ def test_a_call_without_a_level_counts_as_level_1() -> None:
     assert [result.level for result in summary.per_scenario] == [1, 1]
 
 
+def test_each_network_profile_has_its_own_rows_and_report_line() -> None:
+    records = [record for _profile in range(2) for record in _records()]
+    for record, network in zip(records, ["none", "none", "loss_2", "loss_2"], strict=True):
+        record.network = network
+    records[3].ended_reason = "transport_error"
+
+    summary = compute_summary(records, _meta(), _scenarios())
+
+    assert [result.network for result in summary.per_scenario] == [
+        "none",
+        "none",
+        "loss_2",
+        "loss_2",
+    ]
+    assert [result.repeat for result in summary.per_scenario] == [0, 0, 0, 0]
+    assert (summary.n_scenarios, summary.n_runs, summary.repeat) == (2, 4, 1)
+    text = render_markdown(summary, records)
+    section = text.split("## Network profiles")[1].split("##")[0]
+    assert "| none | 2 | 2 |" in section
+    assert "| loss_2 | 2 | 1 |" in section
+    assert "700.0 ms" in section
+
+
+def test_a_run_without_network_profiles_has_no_such_section() -> None:
+    summary = compute_summary(_records(), _meta(), _scenarios())
+
+    assert [result.network for result in summary.per_scenario] == [None, None]
+    assert "Network profiles" not in render_markdown(summary, _records())
+
+
 # --- README table -----------------------------------------------------------
 
 
