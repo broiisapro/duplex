@@ -168,3 +168,8 @@ def test_system_prompt_holds_no_scenario_answers() -> None:
     """The examples use another service, day and time than the evaluation calls."""
     for scenario_line in ("Wednesday at one", "Tuesday at two", "two o'clock works"):
         assert scenario_line.lower() not in PROMPT.lower()
+
+
+def test_system_prompt_holds_no_ids_the_model_could_copy() -> None:
+    """The model once passed an example's booking id to a tool as if it were real."""
+    assert re.search(r"\b(?:bk|prop)_[0-9a-f]{4,}|\bslot_[a-z]+_", PROMPT) is None

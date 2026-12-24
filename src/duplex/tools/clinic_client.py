@@ -197,9 +197,11 @@ class ClinicClient:
         if after and not wanted:
             params["from"] = f"{start_day.isoformat()}T{_validated_time(after, 'after')}"
         slots = await self._request("GET", "/slots", params=params)
+        found: dict[str, Any] = {"slots": slots[:_MAX_SLOTS_RETURNED]}
         if wanted:
-            return _slots_at(slots, wanted)
-        return {"slots": slots[:_MAX_SLOTS_RETURNED]}
+            found = _slots_at(slots, wanted)
+        clear_choice = found.get("requested_time_free", bool(after))
+        return {**found, "next_step": _next_step(found["slots"], clear_choice=clear_choice)}
 
     async def _resolve_day(self, day: str) -> date:
         lowered = day.strip().lower()
@@ -323,6 +325,22 @@ def _validated_time(value: str, key: str) -> str:
     elif hour < 12 and (half == "p" or 0 < hour < _FIRST_MORNING_HOUR):
         hour += 12
     return f"{hour:02d}:{minute}"
+
+
+def _next_step(slots: list[dict[str, Any]], *, clear_choice: bool) -> str:
+    """What the model should do with the slots it found.
+
+    Told only in the prompt, the local model read a free slot out first and
+    proposed it after the caller's yes, which then had nothing to confirm.
+    """
+    if not slots:
+        return "Nothing is free then. Say so and offer to look at another day."
+    if clear_choice:
+        return (
+            f"Before you say anything, call propose_booking with slot_id {slots[0]['id']}. "
+            "Then read its summary out and ask for a yes."
+        )
+    return "Offer at most two of these times in one sentence and ask which one suits."
 
 
 def _slots_at(slots: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
