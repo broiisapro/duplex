@@ -4,7 +4,7 @@ The PRD section 12 named test lives here:
 ``test_vad_flapping_never_double_responds``. It fuzzes seeded random
 speech/silence sequences around endpointing (through the real endpointer) and
 asserts the LLM call count equals the committed-turn count; ``--seeds``
-(default 1000) sets how many seeds run, so the orchestrator can use 10000.
+(default 1000) sets how many seeds run; use 10000 for a longer local run.
 """
 
 from __future__ import annotations

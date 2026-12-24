@@ -1,18 +1,15 @@
-"""Session-side structural ports for the wave-03 cross-agent interfaces (K28).
+"""The shapes the session expects of the parts it is given.
 
-The session consumes three things implemented by other agents in the same
-wave: the ``Endpointer`` (agent-a, ``duplex.turn.endpointer``), the
-``ToolPolicy`` (agent-d, ``duplex.tools.policy``) and the ``Tracer`` that the
-telemetry workstream implements in wave 04. Only the policy's
-``ConfirmedChange`` record is imported here -- the session is built against
-these ``Protocol`` shapes, and a mypy assignment test proves the real
-implementations conform once they are on main.
+The session is built against these ``Protocol`` classes instead of the real
+``Endpointer`` (``duplex.turn.endpointer``), ``ToolPolicy``
+(``duplex.tools.policy``) and tracer (``duplex.telemetry``), so tests can pass
+in simple doubles. Only the policy's ``ConfirmedChange`` record is imported
+here. A mypy assignment test proves that the real parts fit.
 
-Two typing notes, because the components live in modules that cannot be
-imported from here (they land on main in the same wave):
+Two typing notes:
 
 * attribute-only protocols (``EndOfTurnPort``, ``TurnContextPort``,
-  ``PolicyDecisionPort``) mirror the exact field types of the interfaces.md
+  ``PolicyDecisionPort``) mirror the exact field types of the real
   dataclasses, so the structural match is checked;
 * ``ToolPolicyPort.check`` takes ``ctx: Any``: its parameter is a dataclass
   from another module, and a narrower parameter in the implementation would
@@ -46,7 +43,7 @@ __all__ = [
 
 
 class EndOfTurnPort(Protocol):
-    """One committed user turn as the endpointer reports it (interfaces.md §1)."""
+    """One committed user turn as the endpointer reports it."""
 
     @property
     def turn_audio(self) -> NDArray[np.int16]: ...
@@ -67,7 +64,7 @@ class EndOfTurnPort(Protocol):
 
 
 class EndpointerPort(Protocol):
-    """The semantic endpointer the session drives frame by frame (interfaces.md §1)."""
+    """The semantic endpointer the session drives frame by frame."""
 
     def on_frame(self, frame: AudioFrame) -> None: ...
     def on_vad(self, event: VADEvent) -> None: ...
@@ -78,7 +75,7 @@ class EndpointerPort(Protocol):
 
 
 class TurnContextPort(Protocol):
-    """What the policy may know about the conversation (interfaces.md §2)."""
+    """What the policy may know about the conversation."""
 
     @property
     def previous_agent_text_played(self) -> str: ...
@@ -87,7 +84,7 @@ class TurnContextPort(Protocol):
 
 
 class PolicyDecisionPort(Protocol):
-    """The policy's verdict for one tool call (interfaces.md §2)."""
+    """The policy's verdict for one tool call."""
 
     @property
     def allowed(self) -> bool: ...
@@ -98,7 +95,7 @@ class PolicyDecisionPort(Protocol):
 
 
 class ToolPolicyPort(Protocol):
-    """The safety gate in front of confirm/cancel tools (interfaces.md §2)."""
+    """The safety gate in front of confirm/cancel tools."""
 
     def check(self, name: str, args: Mapping[str, object], ctx: Any) -> PolicyDecisionPort: ...
     def observe(
@@ -114,7 +111,7 @@ class ToolPolicyPort(Protocol):
 class ToolRegistryPort(Protocol):
     """The tool specs and latency hints the session exposes to the LLM.
 
-    ``duplex.tools.registry`` implements this shape (agent-d, D5); the session
+    ``duplex.tools.registry`` implements this shape; the session
     takes the list and the slow set through ``SessionConfig``-style arguments so
     it can also be driven with test doubles.
     """
@@ -144,7 +141,7 @@ class TurnMetricsData:
 
 
 class Tracer(Protocol):
-    """Per-turn marks and spans; wave-04's telemetry implements this (interfaces §1).
+    """Per-turn marks and spans, implemented in ``duplex.telemetry``.
 
     All times are server monotonic nanoseconds on the session's clock. ``mark``
     with ``t_ns=None`` uses the tracer's own clock (the session always passes

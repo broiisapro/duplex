@@ -18,8 +18,8 @@ Invariants this module owns:
   torn down before the new one starts;
 * **the first utterance of every session is the AI disclosure**, spoken via
   TTS and recorded in history, and ``session.ready`` carries it (FR-1.27).
-  The disclosure waits for the caller's first inbound frame or ``client.hello``
-  (K45): a data message to a room with no caller is lost, so the session never
+  The disclosure waits for the caller's first inbound frame or
+  ``client.hello``: a data message to a room with no caller is lost, so the session never
   speaks into an empty room and ends with ``caller_never_joined`` after five
   seconds when nobody arrives;
 * **``turn.metrics`` for every turn**, complete or interrupted, with only the
@@ -164,7 +164,7 @@ _DEFAULT_CONFIG: Final = SessionConfig()
 
 
 class EventQueueMetrics:
-    """Drops on the bounded internal queues, for the metrics workstream."""
+    """Drops on the bounded internal queues."""
 
     def __init__(self) -> None:
         self.dropped_events = 0
@@ -183,7 +183,7 @@ class AgentSession:
     """One call: the pipeline from inbound frames to paced outbound audio.
 
     Built against the structural ports in :mod:`duplex.agent.ports`, so the
-    real ``Endpointer`` (agent-a) and ``ToolPolicy`` (agent-d) plug in without
+    real ``Endpointer`` and ``ToolPolicy`` plug in without
     imports between their modules. ``tool_specs``/``slow_tools`` default from
     ``duplex.tools.registry`` when that module is importable and can always be
     passed explicitly (tests and the eval harness do).
@@ -418,7 +418,7 @@ class AgentSession:
                 return
             await self._transport.send_event(event)
 
-    # -- caller join (K45) ----------------------------------------------------
+    # -- caller join ----------------------------------------------------------
 
     async def _caller_wait_loop(self) -> None:
         """End the call when nobody joins within the join timeout.
@@ -803,7 +803,7 @@ class AgentSession:
             await self._confirm_bargein()
 
     async def _on_client_event(self, event: ClientEvent) -> None:
-        """Join replay, then recording consent (FR-1.27, K45).
+        """Join replay, then recording consent (FR-1.27).
 
         A client may send its consent before ``client.hello``. That also proves
         the caller is there, so the call opens first: the disclosure is always
@@ -888,7 +888,7 @@ class AgentSession:
             await self._asr_stream.finalize()
 
     def _mark_end_of_turn(self, turn_id: int, eot: EndOfTurnPort) -> None:
-        """Record the endpointing marks of a committed turn (interfaces §1).
+        """Record the endpointing marks of a committed turn.
 
         The times are the endpointer's own (capture and decision times), not the
         moment this session processes them, so the endpoint stage is exact.
@@ -1083,7 +1083,7 @@ class AgentSession:
         task.add_done_callback(lambda _task: self._chunk_slots.release())
 
     def _guard_completion_claim(self, turn_id: int, text: str) -> str:
-        """Replace an unconfirmed "it is done" claim with a clarification (K35).
+        """Replace an unconfirmed "it is done" claim with a clarification.
 
         Runs before the chunk reaches the TTS and before history records it, so
         the caller hears the clarification and the history stores exactly what

@@ -3,8 +3,8 @@
 The session is driven entirely by the fakes and a :class:`~duplex.core.clock.FakeClock`:
 ``Harness.pump()`` lets every task step at the current time, advances one
 20 ms frame and lets them step again, so tests read like the real call
-timeline. ``--seeds`` (default 1000) sets the fuzz-test seed count; the
-orchestrator runs ``--seeds 10000`` locally.
+timeline. ``--seeds`` (default 1000) sets the fuzz-test seed count;
+``--seeds 10000`` is for a longer local run.
 """
 
 from __future__ import annotations
@@ -158,7 +158,7 @@ class Harness:
         return self.session.playback
 
     async def start(self, *, join: bool = True) -> None:
-        """Start the session; by default a caller frame joins it (K45).
+        """Start the session; by default a caller frame joins it.
 
         ``join=False`` leaves the room empty: the session must not speak its
         disclosure and must end with ``caller_never_joined`` after 5 s.

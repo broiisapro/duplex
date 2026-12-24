@@ -1,8 +1,8 @@
-"""Session configuration: the PRD's turn-taking and latency defaults (K26).
+"""Session configuration: the PRD's turn-taking and latency defaults.
 
-Decision K26 defers ``config/agent.toml`` to the wave-04 integration; until
-then components take typed dataclasses with the PRD defaults. Everything the
-session times is here so tests can pin it and the eval harness can sweep it.
+Everything the session times is here, so tests can pin it and the eval harness
+can sweep it. :mod:`duplex.agent.settings_file` fills it from
+``config/agent.toml``.
 """
 
 from __future__ import annotations

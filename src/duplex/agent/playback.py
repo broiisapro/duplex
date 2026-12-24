@@ -7,7 +7,7 @@ chunks as ``(turn_id, chunk_index, text, frames)`` where ``frames`` is the
 with at most ``lookahead_ms`` of audio ahead of real time (PRD section 5), and
 tracks exactly what the caller heard.
 
-Frozen rules this class owns (decision K24): the transport only drops frames
+The rule this class guarantees: the transport only drops frames
 older than the newest ``turn_id``, so *Playback itself* must guarantee that
 after ``cancel(turn_id)`` no frame of that turn is ever passed to ``play()``
 again, even while a TTS producer is still yielding. The guarantee is a
@@ -62,8 +62,7 @@ FRAME_NS: Final = 20_000_000
 DEFAULT_LOOKAHEAD_MS: Final = 200
 #: Default bound on registered chunks (the LLM-to-TTS chunk queue, PRD section 5).
 DEFAULT_MAX_CHUNKS: Final = 4
-#: A frame handed to the transport later than this after its play slot is late
-#: (wave-05 interface §2, decision K44).
+#: A frame handed to the transport later than this after its play slot is late.
 LATE_FRAME_NS: Final = 20_000_000
 
 #: How ``_play_chunk`` ended.
