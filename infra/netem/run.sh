@@ -109,7 +109,7 @@ wait_for "http://127.0.0.1:$AGENT_PORT/api/health" "the agent" "$out/agent.log"
 # folder, and a profile that left nothing there counts as failed too.
 for profile in $profiles; do
   code=0
-  netem run --rm -T caller "$profile" "$suite" || code=$?
+  netem run --rm -T caller caller "$profile" "$suite" || code=$?
   echo "eval-netem: $profile ended with exit code $code"
 done
 

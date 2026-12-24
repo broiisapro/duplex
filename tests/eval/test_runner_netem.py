@@ -287,7 +287,7 @@ def test_a_profile_that_never_ran_is_four_failed_calls(tmp_path: Path) -> None:
     missing = [row for row in summary.per_scenario if row.network == "loss_5"]
     assert len(missing) == 4
     assert not any(row.success for row in missing)
-    assert "the network was never measured" in (missing[0].failure_reason or "")
+    assert missing[0].failure_reason == "does not count: the network was never measured"
     assert networks["profiles"]["loss_5"]["problems"] == ["the network was never measured"]
     assert _missed_limits(summary) == ["network.loss_5.sessions_completed_rate"]
 
@@ -383,3 +383,11 @@ def test_old_results_are_removed_before_the_first_container_starts() -> None:
     clear = script.index('rm -rf "${out:?}/$profile"')
     assert clear < script.index("netem build caller") < script.index("netem run --rm")
     assert script.index('rm -f "$out/summary.json"') < script.index("netem build caller")
+
+
+def test_the_script_calls_the_commands_that_exist() -> None:
+    """What follows the service's name replaces the container's whole command."""
+    script = (NETEM / "run.sh").read_text()
+    assert 'run --rm -T caller caller "$profile" "$suite"' in script
+    services = yaml.safe_load((NETEM / "compose.yml").read_text())["services"]
+    assert services["relay"]["command"] == ["relay"]

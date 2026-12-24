@@ -479,6 +479,8 @@ def _load_profile(
         suite=suite,
     )
     summary = compute_summary(records, meta, dict(scenarios))
+    for row in summary.per_scenario:
+        row.failure_reason = f"does not count: {problems[0]}"
     return ProfileResult(profile, summary, records, network, problems, ran=False)
 
 
