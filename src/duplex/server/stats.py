@@ -6,7 +6,8 @@ read these numbers. They come from three places and are never estimated:
 * the pacer (:class:`~duplex.agent.playback.Playback`) counts the frames it
   hands to the transport and how many of those missed their real-time play slot;
 * the transport counts frames it refused (other than by an intentional
-  ``clear_playback()``) and frames a barge-in cleared;
+  ``clear_playback()``) and frames a barge-in cleared, and keeps the frames
+  that did play per turn;
 * the model hosts and the loop-lag monitor report queue-wait p95 per role and
   the event-loop lag p99, and :func:`duplex.telemetry.runtime_stats.process_rss_mb`
   reports the process's peak RSS.
@@ -31,7 +32,7 @@ from duplex.telemetry.runtime_stats import (
 from duplex.telemetry.runtime_stats import (
     snapshot as runtime_snapshot,
 )
-from duplex.transport.counters import TransportFrameCounters
+from duplex.transport.counters import TransportFrameCounters, TurnFrames
 
 __all__ = [
     "ENDED_STATS_TTL_S",
@@ -73,6 +74,7 @@ class SessionRuntimeStats:
     host_queue_wait_p95_ms: dict[str, float]
     loop_lag_p99_ms: float
     rss_mb: float
+    turns: tuple[TurnFrames, ...] = ()
 
     @property
     def late_frame_rate(self) -> float:
@@ -94,6 +96,14 @@ class SessionRuntimeStats:
             "host_queue_wait_p95_ms": dict(self.host_queue_wait_p95_ms),
             "loop_lag_p99_ms": self.loop_lag_p99_ms,
             "rss_mb": self.rss_mb,
+            "turns": [
+                {
+                    "turn_id": turn.turn_id,
+                    "frames_out": turn.frames_out,
+                    "played_ms": turn.played_ms,
+                }
+                for turn in self.turns
+            ],
         }
 
 
@@ -160,6 +170,7 @@ class RuntimeStats:
             host_queue_wait_p95_ms={role: _wait_ms(modelhost.get(role)) for role in HOST_ROLES},
             loop_lag_p99_ms=snap["loop_lag_ms"]["p99"],
             rss_mb=snap["rss_mb"],
+            turns=_turn_frames(transport),
         )
 
 
@@ -205,6 +216,11 @@ def _frame_counters(transport: object | None) -> TransportFrameCounters:
         return TransportFrameCounters()
     counters = getter()
     return counters if isinstance(counters, TransportFrameCounters) else TransportFrameCounters()
+
+
+def _turn_frames(transport: object | None) -> tuple[TurnFrames, ...]:
+    getter = getattr(transport, "turn_frames", None)
+    return tuple(getter()) if getter is not None else ()
 
 
 def _int_attr(source: object | None, name: str) -> int:

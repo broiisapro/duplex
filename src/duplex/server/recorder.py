@@ -42,7 +42,7 @@ from duplex.core.clock import Clock
 from duplex.core.events import ClientEvent, ServerEvent
 from duplex.core.protocols import Transport
 from duplex.core.types import AudioFrame, PlaybackStats
-from duplex.transport.counters import TransportFrameCounters
+from duplex.transport.counters import TransportFrameCounters, TurnFrames
 
 __all__ = [
     "DEFAULT_RECORDINGS_DIR",
@@ -331,6 +331,14 @@ class RecordingTransport:
             return TransportFrameCounters()
         counters: TransportFrameCounters = getter()
         return counters
+
+    def turn_frames(self) -> tuple[TurnFrames, ...]:
+        """The wrapped transport's frames per turn."""
+        getter = getattr(self._inner, "turn_frames", None)
+        if getter is None:
+            return ()
+        turns: tuple[TurnFrames, ...] = getter()
+        return turns
 
     async def send_event(self, event: ServerEvent) -> None:
         await self._inner.send_event(event)

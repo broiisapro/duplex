@@ -13,6 +13,7 @@ from duplex.agent.config import SessionConfig
 from duplex.core.clock import FakeClock
 from duplex.core.config import Settings
 from duplex.core.protocols import Transport
+from duplex.server.engines import EngineProfile
 from duplex.server.session_manager import RoomAssignment, SessionManager
 from duplex.server.tokens import LiveKitCredentials
 from duplex.testing.fakes import FakeTransport
@@ -25,7 +26,7 @@ CREDENTIALS = LiveKitCredentials(api_key="devkey", api_secret="secret", url="ws:
 class FakeEngines:
     """A stand-in for the cross-agent ``EngineSet``."""
 
-    profile: str = "fake"
+    profile: EngineProfile = "fake"
     names: dict[str, str] = field(
         default_factory=lambda: {
             "vad": "silero",
