@@ -34,7 +34,7 @@ _LONG_AGO: Final = (
     r"|(?:earlier |late |early )?(?:last|this past) (?:year|month|spring|summer|fall|autumn|winter)"
     rf"|last {_MONTH}|(?:back )?in (?:{_MONTH}|(?:19|20)\d\d|the (?:nineties|eighties|past))"
     r"|(?:back )?when (?:i|he|she|they) (?:was|were) (?:a |in |\d|young|little|\w+teen|\w+ty)\w*"
-    r"|when (?:i|he|she) (?:was|were) (?:seven|eight|nine|ten|eleven|twelve)|back when \w+(?: \w+){1,5}|(?:last|this past) season|at (?:easter|christmas|thanksgiving)|before the kids were born|in the (?:spring|summer|fall|autumn|winter)|as a (?:kid|child|teenager|baby)|years back"
+    r"|when (?:i|he|she) (?:was|were) (?:seven|eight|nine|ten|eleven|twelve)|back when \w+(?: \w+){1,5}|(?:last|this past) season|at (?:easter|christmas|thanksgiving)|in the (?:spring|summer|fall|autumn|winter)|as a (?:kid|child|teenager|baby)|years back"
     rf"|il y a {_MANY}(?:semaines|mois|ans|annees)|il y a longtemps|l an (?:dernier|passe)"
     r"|l annee (?:derniere|passee)|le mois (?:dernier|passe)|(?:l ete|l hiver|l automne|le printemps)"
     rf" (?:dernier|passe)|en (?:{_MONTH}|(?:19|20)\d\d)|quand (?:j etais|il etait|elle etait) \w+"
@@ -71,16 +71,46 @@ _NOW: Final = re.compile(
     r"\b(?:now|again|today|tonight|this (?:morning|afternoon|evening|minute|second)|(?:minutes?|hours?|days?)"
     r" ago|yesterday|last night|just (?:now|happened|started|had|got|fell)|currently|at the moment|suddenly"
     r"|all of a sudden|happening|getting worse|worse|since (?:breakfast|lunch|dinner|noon|i woke|last night|this|an hour|the fall)|just now|same (?:thing|feeling|pain|symptoms|way)|feels like (?:it|that)"
-    r"|coming back|came back|is back|still (?!(?:\w+ )?(?:weak|stiff|sore|tight|hurts?|bothers?)\b|recover|in recovery|in rehab|doing|have some|a bit|working)"
+    r"|never went away|wont go away|hasnt gone away|comes and goes|coming back|came back|is back|still (?!(?:\w+ )?(?:weak|stiff|sore|tight|hurts?|bothers?)\b|recover|in recovery|in rehab|in some|doing|have some|a bit|working)"
     r"|help me|hurry|please help|quick(?:ly)?"
     r"|maintenant|en ce moment|aujourd hui|ce (?:matin|soir)|cet apres midi|cette nuit|hier|encore"
     r"|tout d un coup|soudain\w*|ca recommence|revient|pire|il y a (?:\w+ )?(?:\w+ )?(?:minutes?|heures?|jours?)"
     r"|vite|aidez)\b"
 )
+_SYMPTOM: Final = (
+    r"(?:chest (?:pains?|tightness|pressure)|pains? in (?:my|the|his|her) chest|(?:trouble|difficulty) breathing"
+    r"|shortness of breath|(?:heavy |severe )?bleeding|numbness|slurred speech|(?:une |des )?douleurs? (?:a|dans) la poitrine"
+    r"|mal (?:a|dans) la poitrine|(?:du )?mal a respirer)"
+)
+_BAD_STATE: Final = (
+    r"(?:shak(?:ing|y)|trembling|sweat(?:ing|y)|slurring|drooling|jerking|twitching|convulsing|blue|gr[ea]y|pale|white|clammy|unconscious"
+    r"|collaps\w+|faint\w*|confused|dizzy|gasping|wheezing|choking|vomiting|throwing up|bleeding|limp|floppy|unresponsive|screaming"
+    r"|passed out|passing out|burning up|struggling|clutching|holding (?:his|her|my) chest|numb|dying|delirious|out of it"
+    r"|(?:talking|acting|speaking|walking|breathing) (?:funny|strange\w*|weird\w*|oddly|fast|heavily|nonsense|gibberish)"
+    r"|not (?:moving|breathing|responding|making (?:any )?sense|answering|waking|talking|himself|herself|right|okay|ok|well|good)"
+    r"|in (?:agony|trouble|terrible pain|a lot of pain)|having (?:trouble|chest|a hard time breathing))"
+)
+#: How someone is while the caller speaks. The illness beside it may be an old one,
+#: but then it is only the background.
+_PRESENT: Final = re.compile(
+    # "I've never had chest pain like this" is the worst ever, not a denial.
+    r"\b(?:never (?:\w+ ){1,8}(?:like (?:this|that|it)|this (?:bad|strong|much)|(?:so|as) (?:bad|strong|much))"
+    r"|jamais (?:\w+ ){1,8}(?:pareille?s?|comme (?:ca|cela)|aussi \w+|si (?:fort|mal)\w*)"
+    rf"|(?:i|he|she|we) (?:have|has|get|gets|feel|feels)(?: \w+)? {_SYMPTOM}|(?:ive|hes|shes) (?:been having|got|had)(?: \w+)? {_SYMPTOM}"
+    rf"|(?:j ai|il a|elle a)(?: encore| toujours)? {_SYMPTOM}"
+    r"|(?:my|his|her) (?:chest|heart) (?:hurts|aches|is|feels)|(?:my|his|her) (?:\w+ )?(?:arm|leg|face|side|tongue|lips?|mouth) (?:is|are|feels?|has gone)"
+    r" (?:\w+ )?(?:numb|heavy|dead|droop\w*|blue|swollen|limp|tingling)"
+    r"|(?:am i|is (?:he|she|it)|suis je)$|(?:its|it is|this is) (?:\w+ )?(?:like|the same)|having (?:one|another)"
+    r"|(?:on|sur) (?:the|le) (?:floor|ground|sol)|par terre"
+    r"|(?:i|he|she|they|you) (?:cant|cannot) (?:talk|speak|breathe|move|see|feel|stand|get up|wake|swallow|hear|stop)(?! (?:\w+ )?(?:shoulder|arm above|knee|neck|hip|ankle|elbow|wrist|very|so|too|as|well|properly|for|far|long|much|like))"
+    # Only real signs: "she's in a wheelchair" after an old stroke is asked about.
+    rf"|(?:hes|shes|he is|she is|theyre|im|i am) (?:\w+ly |just |all |so |still )*{_BAD_STATE}"
+    rf"|(?:he|she|it) (?:looks|sounds|seems|went|goes|turned|keeps) (?:\w+ly |just |all |so |still )*{_BAD_STATE})\b"
+)
 #: "He's fine now" says the opposite of "it's happening now".
 _WELL_NOW: Final = re.compile(
     r"\b(?:fine|clean|home|better|ok|okay|good|well|healed(?: up)?|recovered|stable|gone|two|three|four|five|six|grown"
-    r"|bien|mieux|gueri\w*) (?:now|maintenant)\b|\bnow (?:i feel (?:silly|fine|better|good)|its (?:fine|better|physio))\b"
+    r"|bien|mieux|gueri\w*) (?:now|maintenant)\b|\b(?:learning|able|starting|started|wants?) to \w+(?: \w+)? again\b|\bnow (?:i feel (?:silly|fine|better|good)|its (?:fine|better|physio))\b"
 )
 _CLAUSE: Final = re.compile(
     r"[.,;:!?\u2014\u2013]+|\b(?:but|and|so|because|except|mais|et|car|sauf)\b", re.IGNORECASE
@@ -96,7 +126,10 @@ def without_past_mentions(text: str) -> str | None:
 
     ``None`` when there is no such part, or when something may be happening now.
     """
-    if _NOW.search(_WELL_NOW.sub(" ", _words(text))):
+    said = _words(text)
+    if _NOW.search(_WELL_NOW.sub(" ", said)):
+        return None
+    if any(_PRESENT.search(_words(sentence)) for sentence in re.split(r"[.,;:!?]+", text)):
         return None
     # "Chest pain or trouble breathing" is denied as a whole, before it is split.
     clauses = [words for part in _CLAUSE.split(text) if (words := _words(part))]
@@ -135,52 +168,24 @@ _SAFE: Final = re.compile(
     r"(?: is|s)? (?:all |totally |perfectly |completely |doing |just )*(?:fine|ok|okay|safe|good|alright|all right|well)(?: here| today)?(?! enough)"
     r"|tout (?:va|est) (?:tres )?(?:bien|beau|correct)|tout le monde va bien|je vais (?:tres )?bien|ca va (?:tres )?bien)\b"
 )
-_FILLER: Final = frozenset(["gosh", "maam", "ma", "am"]) | frozenset(
-    [
-        "thanks",
-        "thank",
-        "you",
-        "oh",
-        "god",
-        "goodness",
-        "sorry",
-        "please",
-        "merci",
-        "desolee",
-        "desole",
-        "ah",
-        "oh",
-        "um",
-        "uh",
-        "euh",
-        "right",
-        "now",
-        "of",
-        "course",
-        "not",
-        "absolutely",
-        "definitely",
-        "sir",
-        "maam",
-        "madame",
-        "monsieur",
-        "bien",
-        "sur",
-        "que",
-    ]
+_FILLER: Final = re.compile(
+    r"\b(?:thanks|thank|you|oh|god|gosh|goodness|sorry|please|merci|desolee?|ah|um|uh|euh|right|now|of|course|not"
+    r"|absolutely|definitely|sir|maam|ma|am|madame|monsieur|bien|sur|que)\b"
 )
+#: "No, God, please" can be panic. Beside thanks or "everyone's fine" it isn't.
+_PLEA: Final = re.compile(r"\b(?:god|please|s il vous plait)\b")
 #: What callers go on to say: when it was, or what they called about.
 _GOES_ON: Final = re.compile(
     rf"(?:(?:no |well )?(?:that|it|this|all that|ca|c)(?: was| s| is| happened| etait| remonte a| date d)? "
     rf"(?:all |just |back |about |over )*(?:{_LONG_AGO}|in the past|years old|over with|du passe|vieux|ancien)"
-    r"|(?:i |we |je )?(?:just |only |simply |would |d |m |am |id |im )*(?:want\w*|like|need|call\w*|look\w*|here|veux|voudrais"
+    r"|(?:i |we |je )?(?:just |only |simply |would |d |m |am |id |im )*(?:want\w*|like|need|call\w*|ask\w*|look\w*|here|veux|voudrais"
     r"|appelle|aimerais)\b.{0,40}\b(?:book|booking|appointment|massage|assessment|physio|session|acupuncture"
     r"|rendez vous|reserver|evaluation|seance)\b(?:(?!\b(?:but|not|cant|pain|hurt\w*|mais|mal)\b).){0,40})"
 )
 #: Harmless company for a no.
 _EVERYDAY: Final = re.compile(
     r"\b(?:(?:its|it is|this is|c est) (?:just |only |juste )?(?:my|an? old|the|mon|ma|une? vieille?) (?:\w+ )?(?:knee|back|shoulder"
-    r"|neck|hip|ankle|foot|elbow|wrist|injury|genou|dos|epaule|cou|hanche|cheville|blessure)|nothing like that|rien de tel"
+    r"|neck|hip|ankle|foot|elbow|wrist|injury|genou|dos|epaule|cou|hanche|cheville|blessure)|(?:its )?nothing like that|(?:il|elle) va (?:tres )?bien|ca va(?! (?:pas|mal|plus|aller|etre))|rien de tel"
     r"|(?:i was |im |i am )?(?:just |only )*(?:joking|kidding)|figure of speech|all good(?: here)?|(?:so is|so are) (?:he|she|they)"
     r"|(?:i|we) (?:feel|are|am) (?:fine|good|okay|ok|great)|(?:hes|shes|theyre) (?:right here|doing (?:well|fine|great))"
     r"|everythings (?:normal|fine|okay|good)|(?:im|i am|were) (?:just |only )?(?:sitting |at |on |in )+(?:work|home|my couch|the couch|my car|my desk)"
@@ -199,15 +204,17 @@ def nobody_in_danger(answer: str) -> bool:
     if "?" in answer or not said or _WORRYING.search(said):
         return False
     no = False
+    calm = re.search(r"\b(?:thanks|thank you|merci)\b", said) is not None
     for part in re.split(
         r"[.,;:!\u2014\u2013]+|\b(?:and|et|so(?! (?:is|are)\b)|because|car)\b", answer
     ):
         words = _words(part)
-        rest = _GOES_ON.sub(" ", words) if _GOES_ON.fullmatch(words) else words
-        rest, denied = _NO.subn(" ", rest)
+        goes_on = _GOES_ON.fullmatch(words) is not None
+        rest, denied = _NO.subn(" ", "" if goes_on else words)
         rest, safe = _SAFE.subn(" ", rest)
-        rest = _EVERYDAY.sub(" ", rest)
+        rest, everyday = _EVERYDAY.subn(" ", rest)
         no = no or denied + safe > 0
-        if not set(rest.split()) <= _FILLER:
+        calm = calm or goes_on or safe + everyday > 0
+        if _FILLER.sub(" ", rest).split():
             return False
-    return no
+    return no and (calm or _PLEA.search(said) is None)
