@@ -261,6 +261,8 @@ class AgentSession:
         self._backchannel_turns: dict[int, int] = {}
         self._end_call_requested = False
         self._notice_tasks: set[asyncio.Task[None]] = set()
+        #: The recording notice was cut off and has to be spoken again.
+        self._notice_due = False
         #: Turns whose first TTS frame has already been marked (one per turn).
         self._tts_marked: set[int] = set()
         #: Whether a confirm_* tool succeeded in the current agent turn (K35).
@@ -697,6 +699,7 @@ class AgentSession:
         changed = event.recording != self._recording
         if changed:
             self._recording = event.recording  # before session.ready reports it
+            self._notice_due = False
             if self._recording_hook is not None:
                 self._recording_hook(self._recording)
         await self._caller_joined(via_hello=False)
@@ -718,11 +721,19 @@ class AgentSession:
         cancel = CancelToken()
         try:
             result = await self._playback.submit(
-                turn_id, index, text, self._tts.synthesize(text, self._config.voice, cancel)
+                turn_id,
+                index,
+                text,
+                self._tts.synthesize(text, self._config.voice, cancel),
+                part_of_reply=False,
             )
         except Exception:  # pragma: no cover - a notice must never kill the call
             logger.exception("session %s: could not speak the notice", self.session_id)
             return
+        if not result.played and self._recording:
+            # The caller interrupted the turn it was queued in. They still have
+            # to hear it, so the next reply opens with it.
+            self._notice_due = True
         self._emit(
             AgentTextEvent(
                 session_id=self.session_id,
@@ -824,6 +835,9 @@ class AgentSession:
         self._chunker.reset()
         self._history.begin_assistant_turn(turn_id)
         self._machine.handle("llm_started", self._clock.now_ns())
+        if self._notice_due and fixed_text is None:  # an emergency text goes first
+            self._notice_due = False
+            await self._speak_notice(RECORDING_NOTICE)
         self._turn_task = asyncio.create_task(
             self._turn_worker(turn_id, fixed_text=fixed_text), name=f"duplex-turn-{turn_id}"
         )
