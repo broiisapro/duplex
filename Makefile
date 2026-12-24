@@ -160,8 +160,10 @@ eval-netem:
 # Needs `SIP_ADDRESS=127.0.0.1 make infra-up`. ENGINES=fake checks the line
 # only: its calls complete, but the fake agent has no answers.
 eval-sip:
-	@$(MAKE) --no-print-directory _eval-run SUITE=sip-core SESSIONS=1 TRANSPORT=sip SERVE=--phone OUT=evals/results/sip
-	@$(MAKE) --no-print-directory _eval-run SUITE=sip-core SESSIONS=1 OUT=evals/results/sip-webrtc
+	@failed=0; \
+	$(MAKE) --no-print-directory _eval-run SUITE=sip-core SESSIONS=1 TRANSPORT=sip SERVE=--phone OUT=evals/results/sip || failed=1; \
+	$(MAKE) --no-print-directory _eval-run SUITE=sip-core SESSIONS=1 OUT=evals/results/sip-webrtc || failed=1; \
+	exit $$failed
 
 # Internal: one suite run. `SUITE`, `SESSIONS` and `OUT` are set by `eval-full`
 # and `eval-sip`.
