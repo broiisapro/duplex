@@ -26,6 +26,7 @@ import httpx
 
 from duplex.core.types import ToolError
 from duplex.tools.answers import spoken_day, spoken_time
+from duplex.tools.questions import asked_topics, faq_question, spoken_answer
 from duplex.tools.registry import TOOL_NAMES, tool_specs
 
 __all__ = ["TOOL_ROUTES", "ClinicClient"]
@@ -73,6 +74,10 @@ _FINISH_THE_MOVE: Final = (
     "{booking_id} and proposal_id {old} now, before you say anything."
 )
 _SAY_IT: Final = "Say read_out word for word."
+_ANSWER_IT: Final = (
+    "Say read_out word for word, and add no fact of your own. If the caller asked for something "
+    "else too, do that next."
+)
 _ANYTHING_ELSE: Final = "Is there anything else I can help with?"
 #: The new half of a move may already be booked when the old half fails.
 _NOT_CANCELLED: Final = (
@@ -372,6 +377,14 @@ class ClinicClient:
 
     async def _clinic_faq(self, args: dict[str, Any]) -> dict[str, Any]:
         query = _required_string(args, "clinic_faq", "q")
+        if topics := asked_topics(query):
+            answers = []
+            for topic in topics[:_MAX_FAQ_MATCHES_RETURNED]:
+                found = await self._request("GET", "/faq", params={"q": faq_question(topic)})
+                if found.get("answer"):
+                    answers.append(spoken_answer(topic, str(found["answer"]), query))
+            if answers:
+                return {"query": query, "read_out": " ".join(answers), "next_step": _ANSWER_IT}
         faq = await self._request("GET", "/faq", params={"q": query})
         matches = faq.get("matches") or []
         return {

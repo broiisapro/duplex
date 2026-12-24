@@ -231,8 +231,25 @@ async def test_cancellation_flow(clinic: ClinicClient) -> None:
 
 async def test_clinic_faq_returns_the_best_answer(clinic: ClinicClient) -> None:
     result = await clinic.call("clinic_faq", {"q": "is there parking at the clinic?"})
+    assert result["read_out"] == (
+        "Yes, parking is free in the lot behind the building, with two accessible spots "
+        "beside the front door."
+    )
+    assert "no fact of your own" in result["next_step"]
+
+
+async def test_clinic_faq_answers_two_questions_at_once(clinic: ClinicClient) -> None:
+    asked = "Can you tell me about parking and opening hours?"
+    said = (await clinic.call("clinic_faq", {"q": asked}))["read_out"]
+    assert said.index("parking is free") < said.index("8 AM to 6 PM")
+
+
+async def test_clinic_faq_searches_when_the_question_is_an_unusual_one(
+    clinic: ClinicClient,
+) -> None:
+    result = await clinic.call("clinic_faq", {"q": "vertigo"})
     assert result["answer"]
-    assert len(result["matches"]) <= 3
+    assert 0 < len(result["matches"]) <= 3
 
 
 async def test_clinic_domain_errors_keep_the_clinic_code(clinic: ClinicClient) -> None:
