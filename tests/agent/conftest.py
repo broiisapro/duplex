@@ -69,6 +69,9 @@ class NullPolicy:
     def reset(self) -> None:
         self.resets += 1
 
+    def agreed(self, ctx: object) -> str | None:
+        return None
+
     @property
     def confirmed(self) -> tuple[ConfirmedChange, ...]:
         return ()
