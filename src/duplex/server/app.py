@@ -123,10 +123,15 @@ class RuntimeHealthBody(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    """Readiness: engine profile, models, live sessions, runtime stats and config."""
+    """Readiness: engine profile, models, live sessions, runtime stats and config.
+
+    ``engines`` says which engine has which job, for example ``{"asr":
+    "parakeet", ...}``, or ``{"s2s": "moshi"}`` when one model does it all.
+    """
 
     ok: bool
     profile: EngineProfile
+    engines: dict[str, str]
     models: dict[str, ModelState]
     sessions: dict[str, int]
     runtime: RuntimeHealthBody
@@ -309,6 +314,7 @@ def create_app(
         return HealthResponse(
             ok=all(state == "loaded" for state in models.values()),
             profile=manager.engines.profile,
+            engines=dict(manager.engines.names),
             models=models,
             sessions=sessions.as_dict(),
             runtime=RuntimeHealthBody(**manager.runtime.health(sessions_active=sessions.active)),

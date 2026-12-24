@@ -136,7 +136,7 @@ export async function connect(options: ConnectOptions): Promise<RoomConnection> 
   };
 
   // Start capture first, but do not wait for it: the permission prompt can
-  // take longer than the session's 5 s `caller_never_joined` timeout, and
+  // take longer than the session waits before `caller_never_joined`, and
   // `client.hello` is what tells the agent the caller is in the room.
   const microphone = room.localParticipant.setMicrophoneEnabled(true, {
     echoCancellation: true,

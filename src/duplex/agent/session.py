@@ -117,6 +117,7 @@ from duplex.core.types import (
     ASREvent,
     AudioFrame,
     LLMEvent,
+    Message,
     SpeechEnd,
     SpeechStart,
     TextDelta,
@@ -914,7 +915,11 @@ class AgentSession:
             return
         self._early_started += 1
         self._early = EarlyReply(
-            self._llm, self._history.messages_for_llm(), partial.text, self._tool_specs
+            self._llm,
+            self._history.messages_for_llm(),
+            partial.text,
+            self._tool_specs,
+            hint=self._hint_after_a_yes(partial.text),
         )
 
     def _drop_early(self) -> None:
@@ -1221,7 +1226,7 @@ class AgentSession:
         first_token_seen = False
         while True:
             used_tool = False
-            async for event in self._stream_llm():
+            async for event in self._stream_llm(first=rounds == 0):
                 if self._is_over(group):
                     return
                 self._turn_progress += 1
@@ -1254,10 +1259,32 @@ class AgentSession:
         """Whether the worker with ``group`` was interrupted or let go."""
         return self._turn_group is not group or self._require_cancel().is_set
 
-    def _stream_llm(self) -> AsyncIterator[LLMEvent]:
-        """The model's answer: the early reply if it's the one to this request."""
+    def _hint_after_a_yes(self, last_user_text: str) -> list[Message]:
+        """Tells the model to confirm when the caller has just agreed to a proposal.
+
+        A small model sometimes answers "Yes." to a yes and calls nothing. The
+        rules check the call again like any other.
+        """
+        hint = self._policy.agreed(self._turn_context(last_user_text))
+        return [Message(role="system", content=hint)] if hint else []
+
+    def _turn_context(self, last_user_text: str) -> TurnContext:
+        return TurnContext(
+            previous_agent_text_played=self._history.previous_agent_text_played(),
+            last_user_text=last_user_text,
+        )
+
+    def _stream_llm(self, *, first: bool) -> AsyncIterator[LLMEvent]:
+        """The model's answer: the early reply if it's the one to this request.
+
+        Only the ``first`` request of a turn can carry the hint after a yes.
+        Later ones follow a tool call, and after a confirm that failed it would
+        ask for the same one again. The hint stays out of the history.
+        """
         self.llm_calls += 1
         messages = self._history.messages_for_llm()
+        if first:
+            messages += self._hint_after_a_yes(self._history.last_user_text())
         if self._early is not None and not self._early_used and self._early.answers(messages):
             self._early_used = True
             return self._early.events()
@@ -1358,10 +1385,7 @@ class AgentSession:
         self._history.record_tool_call(call)
         masked = mask_args(args)
         masked_json = json.dumps(masked, sort_keys=True, default=str)
-        context = TurnContext(
-            previous_agent_text_played=self._history.previous_agent_text_played(),
-            last_user_text=self._history.last_user_text(),
-        )
+        context = self._turn_context(self._history.last_user_text())
         started_ns = self._clock.now_ns()
         decision = self._policy.check(event.name, args, context)
         if not decision.allowed:

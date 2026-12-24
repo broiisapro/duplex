@@ -393,3 +393,60 @@ async def test_only_the_original_closes_the_connection() -> None:
     await french.aclose()
     assert not client._client.is_closed
     await client.aclose()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Très bien, merci.",
+        "Oui, très bien.",
+        "Impeccable.",
+        "Je le prends.",
+        "Va pour mercredi.",
+        "Parfait, on fait ça.",
+        "Ça me convient parfaitement.",
+        "Oui, ça fait mon affaire.",
+        "Oui, je confirme le rendez-vous.",
+    ],
+)
+def test_more_ways_to_take_an_appointment(answer: str) -> None:
+    assert ask("new", BOOK_NEW, answer).allowed
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["Je confirme l'annulation.", "Oui, supprimez-le.", "Oui, annulez mon rendez-vous de mardi."],
+)
+def test_more_ways_to_agree_to_a_cancellation(answer: str) -> None:
+    assert ask("cancel", CANCEL_OLD, answer).allowed
+    assert not ask("new", BOOK_NEW, answer).allowed
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Je confirme le rendez-vous.",
+        "Oui, je confirme le rendez-vous.",
+        "Très bien, merci.",
+        "Je le prends.",
+        "Oui, annulez mon rendez-vous de jeudi.",
+        "Annulez-le s'il vous plaît.",
+        "Oui, gardez-le.",
+    ],
+)
+def test_keeping_the_appointment_is_no_cancellation(answer: str) -> None:
+    assert not ask("cancel", CANCEL_OLD, answer).allowed
+
+
+def test_a_yes_to_a_move_may_name_both_days() -> None:
+    for answer in ("Oui, de mardi à mercredi.", "Oui, mercredi au lieu de mardi."):
+        assert ask("new", MOVE, answer).allowed, answer
+    for answer in ("Oui, de mercredi à mardi.", "Oui, mardi au lieu de mercredi.", "Oui, mardi."):
+        assert not ask("new", MOVE, answer).allowed, answer
+
+
+@pytest.mark.parametrize(
+    "answer", ["Va pour jeudi.", "Très bien, mais jeudi.", "Pas très bien.", "Je ne le prends pas."]
+)
+def test_the_new_yeses_stay_strict(answer: str) -> None:
+    assert not ask("new", BOOK_NEW, answer).allowed
