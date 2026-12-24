@@ -15,13 +15,19 @@ SHA-256 are printed at startup and reported by ``GET /api/health``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import typer
 
-__all__ = ["ASR_WARM_UP_FRAMES", "serve_command"]
+if TYPE_CHECKING:
+    from duplex.core.config import Settings
+    from duplex.server.session_manager import SessionManager
+
+__all__ = ["ASR_WARM_UP_FRAMES", "serve_command", "session_manager"]
 
 
 #: One second of silence through the recogniser at startup, so its 2.5 GB
@@ -71,21 +77,26 @@ def _resolve_port(settings: Any, port: int | None) -> int:
     return int(resolved)
 
 
-async def _serve(
-    settings: Any,
+@contextlib.asynccontextmanager
+async def session_manager(
+    command: str,
+    settings: Settings,
     profile: Literal["real", "fake"],
-    host: str,
-    port: int,
+    *,
     clinic_url: str | None = None,
     config_path: Path | None = None,
-) -> int:
-    """Load the config and engines, take the GPU lock if needed and run the API."""
+    **options: Any,
+) -> AsyncIterator[SessionManager]:
+    """Load the config and engines, take the GPU lock if needed and yield a manager.
+
+    ``command`` starts every printed line. ``options`` go to the manager. Exits
+    with code 1 when the config or the engines can't be loaded.
+    """
     from duplex.agent.ports import Tracer
     from duplex.agent.settings_file import ConfigFileError, load_agent_config
     from duplex.cli.gpu import gpu_user
     from duplex.core.clock import MonotonicClock
     from duplex.models.gpu_lock import GpuLock
-    from duplex.server.app import run
     from duplex.server.engines import load_engines
     from duplex.server.session_manager import SessionManager
     from duplex.server.stats import RuntimeStats
@@ -96,12 +107,12 @@ async def _serve(
     try:
         agent_config = load_agent_config(overlay=config_path)
     except ConfigFileError as exc:
-        typer.echo(f"duplex serve: invalid agent config: {exc}", err=True)
-        return 1
+        typer.echo(f"{command}: invalid agent config: {exc}", err=True)
+        raise typer.Exit(1) from exc
     summary = agent_config.summary()
     overlay = summary["overlay"]
     typer.echo(
-        f"duplex serve: config {summary['path']}"
+        f"{command}: config {summary['path']}"
         + (f" + overlay {overlay}" if overlay else "")
         + f" sha256 {summary['sha256']}"
     )
@@ -114,7 +125,7 @@ async def _serve(
     if lock is not None:
         user = gpu_user()
         if user is not None:
-            typer.echo(f"duplex serve: waiting for the GPU, in use by {user}")
+            typer.echo(f"{command}: waiting for the GPU, in use by {user}")
         await lock.acquire_async()
     try:
         try:
@@ -122,15 +133,15 @@ async def _serve(
                 settings, profile, config=agent_config, clinic_url=clinic_url
             )
             if profile == "real":
-                typer.echo("duplex serve: warming up the speech recogniser")
+                typer.echo(f"{command}: warming up the speech recogniser")
                 await _warm_up_asr(engines)
         except Exception as exc:
             typer.echo(
-                f"duplex serve: could not load the {profile} engines: {exc}\n"
-                "duplex serve: run `duplex models pull` first (see `duplex doctor`)",
+                f"{command}: could not load the {profile} engines: {exc}\n"
+                f"{command}: run `duplex models pull` first (see `duplex doctor`)",
                 err=True,
             )
-            return 1
+            raise typer.Exit(1) from exc
 
         def tracer_factory(session_id: str) -> Tracer:
             return TurnTrace(
@@ -143,18 +154,39 @@ async def _serve(
         loop_lag.start()
         runtime = RuntimeStats.from_engines(engines, loop_lag=loop_lag)
         manager = SessionManager(
-            engines, settings, clock=clock, tracer_factory=tracer_factory, runtime=runtime
+            engines,
+            settings,
+            clock=clock,
+            tracer_factory=tracer_factory,
+            runtime=runtime,
+            **options,
         )
-        names = ", ".join(f"{role}={name}" for role, name in engines.names.items())
-        typer.echo(f"duplex serve: http://{host}:{port} (engines: {names})")
-        await run(manager, settings, host=host, port=port)
-        return 0
+        yield manager
     finally:
         if manager is not None:
             await manager.aclose()
         await loop_lag.stop()
         if lock is not None:
             lock.release()
+
+
+async def _serve(
+    settings: Settings,
+    profile: Literal["real", "fake"],
+    host: str,
+    port: int,
+    clinic_url: str | None = None,
+    config_path: Path | None = None,
+) -> None:
+    """Run the API over the engines until it is stopped."""
+    from duplex.server.app import run
+
+    async with session_manager(
+        "duplex serve", settings, profile, clinic_url=clinic_url, config_path=config_path
+    ) as manager:
+        names = ", ".join(f"{role}={name}" for role, name in manager.engines.names.items())
+        typer.echo(f"duplex serve: http://{host}:{port} (engines: {names})")
+        await run(manager, settings, host=host, port=port)
 
 
 def serve_command(
@@ -185,8 +217,8 @@ def serve_command(
     profile = _profile(engines)
     settings = load_settings()
     resolved = _resolve_port(settings, port)
-    try:
-        code = asyncio.run(
+    with contextlib.suppress(KeyboardInterrupt):  # the terminal path
+        asyncio.run(
             _serve(
                 settings,
                 profile,
@@ -196,6 +228,3 @@ def serve_command(
                 Path(config) if config else None,
             )
         )
-    except KeyboardInterrupt:  # pragma: no cover - the terminal path
-        code = 0
-    raise typer.Exit(code)
