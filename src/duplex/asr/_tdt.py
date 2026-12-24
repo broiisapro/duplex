@@ -4,15 +4,20 @@
 confidence nobody here reads. Most steps find no token, and then the prediction
 network's output stays the same, so the next frames can be scored together: one
 round trip per token instead of three per step. The tokens are the same.
+
+The model knows 25 European languages and writes some short sounds, "mm-hm" for
+one, in Cyrillic. :func:`latin_tokens` finds the tokens that can be used without
+leaving the Latin alphabet.
 """
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-__all__ = ["DEFAULT_LOOKAHEAD", "GreedyWalk", "greedy_text"]
+__all__ = ["DEFAULT_LOOKAHEAD", "GreedyWalk", "greedy_text", "latin_tokens"]
 
 #: Encoder frames (80 ms each) scored per round trip.
 DEFAULT_LOOKAHEAD: Final = 8
@@ -59,17 +64,31 @@ class GreedyWalk:
         return None
 
 
+def latin_tokens(vocabulary: Sequence[str]) -> list[bool]:
+    """For each token, whether all its letters are Latin; the blank comes last.
+
+    Digits, punctuation and control tokens have no letters of another alphabet,
+    so they stay.
+    """
+    return [
+        all(not char.isalpha() or "LATIN" in unicodedata.name(char, "") for char in token)
+        for token in vocabulary
+    ] + [True]
+
+
 def greedy_text(
     model: Any,
     features: Any,
     length: int,
     *,
     lookahead: int = DEFAULT_LOOKAHEAD,
+    allowed: Any = None,
     stop: Callable[[], bool] | None = None,
 ) -> str:
     """Decode one utterance's encoder output (batch of one) to text.
 
-    ``stop`` is asked before every round trip; the text so far is returned.
+    ``allowed`` is a boolean array over the tokens and the blank; the others are
+    never chosen. ``stop`` is asked before every round trip; the text so far is returned.
     """
     import mlx.core as mx
     from parakeet_mlx import tokenizer
@@ -85,9 +104,12 @@ def greedy_text(
         for layer in model.joint.joint_net:
             joined = layer(joined)
         scores = joined[0]
+        token_scores = scores[:, : walk.blank + 1]
+        if allowed is not None:
+            token_scores = mx.where(allowed, token_scores, -mx.inf)
         best: Any = mx.stack(
             [
-                mx.argmax(scores[:, : walk.blank + 1], axis=-1),
+                mx.argmax(token_scores, axis=-1),
                 mx.argmax(scores[:, walk.blank + 1 :], axis=-1),
             ]
         )

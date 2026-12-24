@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import random
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 import soundfile as sf
 
-from duplex.asr._tdt import GreedyWalk, greedy_text
+from duplex.asr._tdt import GreedyWalk, greedy_text, latin_tokens
 from duplex.asr.parakeet import ParakeetASR
 from duplex.core.types import Priority
 
@@ -74,6 +75,51 @@ def test_a_frame_that_never_advances_is_left_after_max_symbols() -> None:
     walk = GreedyWalk(2, BLANK, DURATIONS, 3)
     assert walk.advance([BLANK, BLANK], [0, 0]) is None
     assert walk.done
+
+
+def test_only_letters_of_other_alphabets_are_left_out() -> None:
+    kept = ["▁the", "é", "œ", "ß", "▁", "'", "?", "7", "€", "<|3|>"]
+    left_out = [
+        "\N{CYRILLIC CAPITAL LETTER ZHE}",
+        "\N{GREEK SMALL LETTER LAMDA}",
+        "a\N{CYRILLIC SMALL LETTER DE}",
+    ]
+    assert latin_tokens(kept + left_out) == [True] * len(kept) + [False] * len(left_out) + [True]
+
+
+class OneFrameModel:
+    """Hears one frame, in which the Cyrillic token scores best (needs MLX, no weights)."""
+
+    vocabulary = ("\N{CYRILLIC CAPITAL LETTER YA}", "yeah")
+    durations = (0, 1)
+    max_symbols = 10
+
+    def __init__(self) -> None:
+        import mlx.core as mx
+        from parakeet_mlx.audio import PreprocessArgs
+
+        self.preprocessor_config = PreprocessArgs(
+            sample_rate=16000,
+            normalize="per_feature",
+            window_size=0.025,
+            window_stride=0.01,
+            window="hann",
+            features=80,
+            n_fft=512,
+            dither=0.0,
+        )
+        # Scores of the two tokens and the blank, then of the two durations.
+        scores = mx.array([[[3.0, 2.0, 1.0, 0.0, 1.0]]])
+        nothing = mx.zeros((1, 1, 1))
+        self.encoder = lambda mel: (scores, mx.array([1]))
+        self.decoder = lambda token, state: (nothing, (nothing, nothing))
+        self.joint = SimpleNamespace(enc=lambda x: x, pred=lambda x: x, joint_net=[])
+
+
+@pytest.mark.mlx
+def test_the_engine_never_picks_a_cyrillic_token() -> None:
+    model, second_of_audio = OneFrameModel(), np.zeros(16000, dtype=np.int16)
+    assert ParakeetASR()._transcribe_blocking(model, second_of_audio) == "yeah"
 
 
 @pytest.mark.mlx
