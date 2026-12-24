@@ -6,6 +6,11 @@ import pytest
 
 from duplex.tools.policy import PolicyDecision, ToolPolicy, TurnContext
 
+SEARCHED_READ_BACK = (
+    "That's an Initial Assessment with Dana Whitfield on Wednesday, November 4 at 1:00 PM. "
+    "Shall I book it?"
+)
+
 OLD = "Initial Assessment with Priya Chandrasekhar on Tuesday, November 3 at 2:00 PM"
 NEW = "Initial Assessment with Dana Whitfield on Wednesday, November 4 at 1:00 PM"
 
@@ -178,3 +183,47 @@ def test_a_cancellation_may_be_read_back_the_other_way_round() -> None:
     heard = f"I have your {OLD}. Shall I cancel it?"
     assert ask("cancel", heard, "Yes, cancel it please.").allowed
     assert ask("old", heard, "Yes, please.").code == "no_readback"
+
+
+# -- a proposal that came with the slot search ---------------------------------
+
+
+@pytest.fixture
+def searched() -> ToolPolicy:
+    policy = ToolPolicy()
+    found = {
+        "slots": [],
+        "proposal_id": "prop_s",
+        "summary": "an Initial Assessment with Dana Whitfield on Wednesday, November 4 at 1:00 PM",
+    }
+    policy.observe("find_slots", {}, found)
+    return policy
+
+
+@pytest.mark.parametrize(
+    ("played", "answer", "code"),
+    [
+        (SEARCHED_READ_BACK, "Yes, please book it.", None),
+        ("I found a time on Wednesday. Shall I book it?", "Yes, please.", "no_readback"),
+        ("", "Yes, please.", "no_readback"),
+        (SEARCHED_READ_BACK, "Hmm, let me think.", "not_affirmative"),
+        (SEARCHED_READ_BACK, "Yes, but make it Friday.", "not_affirmative"),
+        (SEARCHED_READ_BACK, "Two o'clock works. Yes.", "not_affirmative"),
+    ],
+)
+def test_a_searched_proposal_needs_the_same_read_back_and_yes(
+    searched: ToolPolicy, played: str, answer: str, code: str | None
+) -> None:
+    decision = searched.check(
+        "confirm_booking", {"proposal_id": "prop_s"}, TurnContext(played, answer)
+    )
+    assert (decision.allowed, decision.code) == (code is None, code)
+
+
+def test_a_search_without_a_proposal_teaches_the_policy_nothing() -> None:
+    policy = ToolPolicy()
+    policy.observe("find_slots", {}, {"slots": [{"id": "slot_1"}]})
+    decision = policy.check(
+        "confirm_booking", {"proposal_id": "slot_1"}, TurnContext(SEARCHED_READ_BACK, "Yes.")
+    )
+    assert decision.code == "no_proposal"

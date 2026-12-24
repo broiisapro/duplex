@@ -34,7 +34,9 @@ _CONFIRM_KINDS: Final[dict[str, str]] = {
     "confirm_booking": "booking",
     "confirm_cancellation": "cancellation",
 }
+#: A slot search proposes the slot itself when the caller's choice was clear.
 _PROPOSE_KINDS: Final[dict[str, str]] = {
+    "find_slots": "booking",
     "propose_booking": "booking",
     "propose_cancellation": "cancellation",
 }

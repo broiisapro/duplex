@@ -144,15 +144,27 @@ async def test_early_hours_mean_the_afternoon(november: ClinicClient) -> None:
 
 
 @pytest.mark.parametrize("args", [{"time": "13:00"}, {"after": "12:00"}])
-async def test_a_clear_choice_says_to_propose_it_before_speaking(
+async def test_a_clear_choice_comes_back_proposed(
     november: ClinicClient, args: dict[str, str]
 ) -> None:
-    """A read-back without a proposal can't be confirmed, so the proposal comes first."""
+    """A read-back without a proposal can't be confirmed, so the search makes it."""
     found = await november.call(
         "find_slots", {"service": "initial_assessment", "day": "wednesday", **args}
     )
-    assert "propose_booking" in found["next_step"]
-    assert found["slots"][0]["id"] in found["next_step"]
+    assert (
+        found["summary"]
+        == "an Initial Assessment with Dana Whitfield on Wednesday, November 4 at 1:00 PM"
+    )
+    confirmed = await november.call("confirm_booking", {"proposal_id": found["proposal_id"]})
+    booking = await november.call("get_booking", {"booking_id": confirmed["booking_id"]})
+    assert booking["slot"]["start"].startswith("2026-11-04T13:00")
+
+
+async def test_searching_books_and_holds_nothing(november: ClinicClient) -> None:
+    query = {"service": "initial_assessment", "day": "wednesday", "time": "13:00"}
+    first, second = [await november.call("find_slots", query) for _ in range(2)]
+    assert first["requested_time_free"] is second["requested_time_free"] is True
+    assert first["proposal_id"] != second["proposal_id"]
 
 
 @pytest.mark.parametrize("args", [{}, {"time": "12:00"}])
@@ -163,7 +175,7 @@ async def test_an_open_choice_says_to_offer_two(
         "find_slots", {"service": "initial_assessment", "day": "wednesday", **args}
     )
     assert "at most two" in found["next_step"]
-    assert "propose_booking" not in found["next_step"]
+    assert "proposal_id" not in found
 
 
 async def test_no_free_time_says_to_offer_another_day(november: ClinicClient) -> None:

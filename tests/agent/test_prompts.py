@@ -152,7 +152,7 @@ def test_system_prompt_proposes_the_time_the_caller_named() -> None:
 
 def test_system_prompt_teaches_moving_a_booking() -> None:
     move = PROMPT[PROMPT.index("# Moving") :]
-    steps = ["propose_booking", "propose_cancellation", "confirm_booking", "confirm_cancellation"]
+    steps = ["find_slots", "propose_cancellation", "confirm_booking", "confirm_cancellation"]
     assert [move.index(step) for step in steps] == sorted(move.index(step) for step in steps)
 
 
@@ -173,3 +173,9 @@ def test_system_prompt_holds_no_scenario_answers() -> None:
 def test_system_prompt_holds_no_ids_the_model_could_copy() -> None:
     """The model once passed an example's booking id to a tool as if it were real."""
     assert re.search(r"\b(?:bk|prop)_[0-9a-f]{4,}|\bslot_[a-z]+_", PROMPT) is None
+
+
+def test_system_prompt_says_a_search_can_return_a_proposal() -> None:
+    choosing = PROMPT[PROMPT.index("# Choosing a time") : PROMPT.index("# Booking and")]
+    assert "proposal_id" in choosing
+    assert "already proposed" in choosing

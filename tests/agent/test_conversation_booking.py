@@ -201,7 +201,6 @@ async def test_a_named_time_is_booked_in_two_turns(make_harness: Callable[..., A
         ],
         [
             find("wednesday", time="13:00"),
-            propose_at("T13:00"),
             read_back("Shall I book it?"),
             confirm_booking,
             say("You're all set for Wednesday at one."),

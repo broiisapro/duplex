@@ -50,7 +50,8 @@ TOOL_SPECS: Final[tuple[ToolSpec, ...]] = (
         description=(
             "Find free appointment slots for one service on one day. Returns slot ids "
             "with the practitioner and start time. When the caller named a time, pass "
-            "it as time: a free one comes back alone, otherwise the nearest two do."
+            "it as time: a free one comes back alone and already proposed, with a "
+            "proposal_id and a summary to read back. Otherwise the nearest two do."
         ),
         parameters={
             "type": "object",

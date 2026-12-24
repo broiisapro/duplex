@@ -14,6 +14,7 @@ the clinic always agree on what "Tuesday" means.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 from collections.abc import Mapping
@@ -71,6 +72,14 @@ _FIRST_MORNING_HOUR: Final[int] = 7
 _PHONE_RE: Final[re.Pattern[str]] = re.compile(r"\+?\(?\d[\d\s().-]{7,}\d")
 _MAX_SLOTS_RETURNED: Final[int] = 10
 _MAX_NEARBY_SLOTS: Final[int] = 2
+#: What the model should do with the slots it found.
+_NOTHING_FREE: Final = "Nothing is free then. Say so and offer to look at another day."
+_OFFER_TWO: Final = "Offer at most two of these times in one sentence and ask which one suits."
+_READ_IT_BACK: Final = (
+    "The first slot is already proposed, but not booked. Read the summary out word for word "
+    "and ask for a yes. After a clear yes, call confirm_booking with this proposal_id. If the "
+    "caller is moving a booking, call propose_cancellation for the old one before you speak."
+)
 _MAX_FAQ_MATCHES_RETURNED: Final[int] = 3
 
 
@@ -200,8 +209,16 @@ class ClinicClient:
         found: dict[str, Any] = {"slots": slots[:_MAX_SLOTS_RETURNED]}
         if wanted:
             found = _slots_at(slots, wanted)
-        clear_choice = found.get("requested_time_free", bool(after))
-        return {**found, "next_step": _next_step(found["slots"], clear_choice=clear_choice)}
+        if not found["slots"]:
+            return {**found, "next_step": _NOTHING_FREE}
+        if found.get("requested_time_free", bool(after)):
+            # Left to itself, the local model reads the slot out without proposing it,
+            # and the caller's yes then has nothing to confirm.
+            slot_id = str(found["slots"][0]["id"])
+            with contextlib.suppress(ToolError):  # taken in the meantime: offer the rest
+                proposal = await self._propose_booking({"service": service, "slot_id": slot_id})
+                return {**found, **proposal, "next_step": _READ_IT_BACK}
+        return {**found, "next_step": _OFFER_TWO}
 
     async def _resolve_day(self, day: str) -> date:
         lowered = day.strip().lower()
@@ -325,22 +342,6 @@ def _validated_time(value: str, key: str) -> str:
     elif hour < 12 and (half == "p" or 0 < hour < _FIRST_MORNING_HOUR):
         hour += 12
     return f"{hour:02d}:{minute}"
-
-
-def _next_step(slots: list[dict[str, Any]], *, clear_choice: bool) -> str:
-    """What the model should do with the slots it found.
-
-    Told only in the prompt, the local model read a free slot out first and
-    proposed it after the caller's yes, which then had nothing to confirm.
-    """
-    if not slots:
-        return "Nothing is free then. Say so and offer to look at another day."
-    if clear_choice:
-        return (
-            f"Before you say anything, call propose_booking with slot_id {slots[0]['id']}. "
-            "Then read its summary out and ask for a yes."
-        )
-    return "Offer at most two of these times in one sentence and ask which one suits."
 
 
 def _slots_at(slots: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
