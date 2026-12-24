@@ -88,7 +88,7 @@ def _health_ready(response: Any) -> bool:
 
 
 def web_deps_ready(root: Path = REPO_ROOT) -> bool:
-    """Whether ``pnpm -C web install`` has run."""
+    """Whether ``pnpm install`` has run in ``web/``."""
     return (root / "web" / "node_modules").is_dir()
 
 
@@ -212,15 +212,15 @@ def run_stack(
             "web",
             [
                 *_pnpm_command(),
-                "-C",
-                "web",
                 "dev",
                 "--port",
                 str(ports.web),
                 "--strictPort",
             ],
             env=env,
-            cwd=REPO_ROOT,
+            # Not ``pnpm -C web``: corepack reads the pinned pnpm version from
+            # the working directory, before pnpm sees its own options.
+            cwd=REPO_ROOT / "web",
         )
         web_url = f"http://127.0.0.1:{ports.web}"
         if not _wait_for_url(runner, f"{web_url}/", timeout_s=WEB_TIMEOUT_S):
