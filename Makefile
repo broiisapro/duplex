@@ -11,7 +11,7 @@ SCHEMA_BANNER = /* This file is produced by make schemas from schemas/*.json; do
 
 .DEFAULT_GOAL := setup
 
-.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency _eval-run schemas schemas-check
+.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake ci-suite models-smoke eval-ci eval-full eval-concurrency _eval-run schemas schemas-check
 
 # Install the Python workspace and the web app.
 setup:
@@ -98,8 +98,16 @@ e2e-fake:
 	    sleep 1; \
 	  done; \
 	  curl -sf -X POST "http://127.0.0.1:$$AGENT_PORT/api/session" -H "content-type: application/json" -d "{}" | grep -q "\"token\""; \
-	  echo "e2e-fake: livekit tests and the fake-engine agent smoke passed"; \
-	  echo "e2e-fake: suite not implemented yet (Epic 04)"'
+	  echo "e2e-fake: livekit tests and the fake-engine agent smoke passed"'
+	@$(MAKE) --no-print-directory ci-suite
+
+# The `ci` suite in one process, with recorded answers of the language model and
+# the real voice and end-of-turn detection. Needs no server and no Docker.
+ci-suite:
+	@DUPLEX_EVAL_DETERMINISTIC_IDS=1 $(UV) run duplex-eval run --suite ci --engines fake \
+	  --llm recorded --llm-fixtures-dir evals/fixtures/llm/ci/recorded.jsonl \
+	  --transport loopback --seed 1234 --out evals/results/ci
+	@$(UV) run duplex-eval check evals/results/ci/summary.json --thresholds evals/thresholds/ci.toml
 
 # Export schemas/*.json from the pydantic contracts and regenerate the web
 # TypeScript types (deterministic; see src/duplex/schemas/export.py).
@@ -139,8 +147,7 @@ eval-full:
 eval-concurrency:
 	@$(MAKE) --no-print-directory _eval-run SUITE=concurrency SESSIONS=1,4,8 OUT=evals/results/p1-conc
 
-# The `ci` suite is the fake-engine gate; it owns its own infra and clinic.
-eval-ci: e2e-fake
+eval-ci: ci-suite
 
 # Internal: one real-engine suite run. `SUITE`, `SESSIONS` and `OUT` are set by
 # the two targets above.

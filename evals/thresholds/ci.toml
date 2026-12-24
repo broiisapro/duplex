@@ -1,0 +1,14 @@
+# Limits for the `ci` suite, which every pull request runs (`make ci-suite`).
+#
+# The language model's answers are recorded, so this checks what the agent does
+# with them: the caller reaches the goal, no rule is broken, the agent says what
+# it is first, and every call ends properly. It says nothing about speed or
+# speech recognition; the official limits for those are in phase1.toml.
+#
+# A missing figure fails. The number of scenarios must be 12, so that a run
+# that lost some of them can't pass.
+scenarios_equals = 12
+task_success_min = 1.0
+guardrail_violations_max = 0
+disclosure_rate_min = 1.0
+session_leaks_max = 0

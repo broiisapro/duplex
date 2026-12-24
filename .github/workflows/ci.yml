@@ -156,6 +156,8 @@ jobs:
           curl -sf -X POST "http://127.0.0.1:${AGENT_PORT}/api/session" \
             -H 'content-type: application/json' -d '{}' | grep -q '"token"'
           echo "e2e-fake: agent API healthy and POST /api/session returned a token"
+      - name: The ci suite, with recorded answers of the language model
+        run: make ci-suite
       - name: Stop LiveKit and Jaeger
         if: always()
         run: make infra-down
