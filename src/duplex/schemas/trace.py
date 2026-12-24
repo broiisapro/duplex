@@ -11,8 +11,8 @@ Naming note: this file keeps the PRD section 9 mark names (``llm_first_token``,
 stage names (``llm_ttft``, ``tts_first_audio``).  Consumers of the timeline
 view (``web/src/timeline.ts``) read this file's names.
 
-The shape is frozen after wave 02: changing a field requires an
-orchestrator-approved contract PR.
+The shape is a shared contract: changing a field needs a ``contract:`` pull
+request of its own.
 """
 
 from __future__ import annotations

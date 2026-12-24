@@ -100,7 +100,7 @@ describe("validateServerEvent", () => {
     expect(result.ok).toBe(false);
   });
 
-  it("accepts a partial turn.metrics event (wave-05 K44)", () => {
+  it("accepts a partial turn.metrics event", () => {
     const partial: Record<string, unknown> = {
       type: "turn.metrics",
       v: 1,

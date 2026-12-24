@@ -2,7 +2,7 @@
 
 ``evals/fixtures/llm/*.jsonl`` files make the CI eval suite deterministic:
 each line is one recorded interaction, keyed by a hash of the *request* it
-answers.  ``RecordedProvider`` (wave 03) reads these files and replays the
+answers.  ``RecordedProvider`` reads these files and replays the
 ``events`` list whenever the incoming request hashes to a known key; the
 ``DUPLEX_LLM_RECORD=1`` record mode appends new lines.
 
@@ -134,7 +134,7 @@ def canonical_request(
     """The canonical JSON string a request hash is computed over.
 
     See the module docstring for which fields are included and which are
-    excluded; the format is a contract for wave-03 ``RecordedProvider``.
+    excluded; the format is a contract for ``RecordedProvider``.
     """
     payload: dict[str, Any] = {
         "messages": [

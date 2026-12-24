@@ -86,7 +86,7 @@ diagram for clarity).
 
 ## Frozen interfaces
 
-Source of truth: `src/duplex/core/protocols.py` (methods and semantics), `src/duplex/core/types.py` (value types), `src/duplex/core/events.py` (data-channel events). Frozen after the foundation wave; changes need an orchestrator-approved contract PR.
+Source of truth: `src/duplex/core/protocols.py` (methods and semantics), `src/duplex/core/types.py` (value types), `src/duplex/core/events.py` (data-channel events). A change to them goes through a `contract:` pull request of its own.
 
 | Protocol | Methods | Frozen semantics |
 |---|---|---|
@@ -108,18 +108,18 @@ Client → server: `consent.update`, `client.hello`.
 
 HTTP API: `POST /api/session {voice?} → {session_id, room, token, livekit_url}` (429 `{error:"capacity"}` above 8 local sessions); `GET /api/health → {ok, models, sessions}`.
 
-## Cross-agent interfaces
+## Shared interfaces
 
-Decision K38 fixes these shapes; both sides implement them exactly, and the
+These shapes are fixed: both sides implement them exactly, and the
 contract suites and mypy conformance tests fail if they drift.
 
 | Interface | Module | Implementer | Consumers |
 |---|---|---|---|
-| `EndpointerPort` / `EndOfTurnPort`, `Endpointer`, `EndOfTurn` | `duplex.agent.ports`, `duplex.turn.endpointer` | turn workstream | session, telemetry |
-| `ToolPolicyPort`, `ToolPolicy`, `TurnContext`, `PolicyDecision`, `classify_user_text` | `duplex.agent.ports`, `duplex.tools.policy` | tools workstream | session |
-| `Tracer`, `TurnMetricsData`, `NullTracer` | `duplex.agent.ports` | telemetry workstream | session, eval |
-| `EngineSet`, `load_engines`, `build_session` | `duplex.agent.factory` | session workstream | agent server, eval callers |
-| `loopback_pair`, `LoopbackTransport`, `LoopbackCallerEnd` | `duplex.transport.loopback` | transport workstream | eval callers, session tests |
+| `EndpointerPort` / `EndOfTurnPort`, `Endpointer`, `EndOfTurn` | `duplex.agent.ports`, `duplex.turn.endpointer` | turn detection | session, telemetry |
+| `ToolPolicyPort`, `ToolPolicy`, `TurnContext`, `PolicyDecision`, `classify_user_text` | `duplex.agent.ports`, `duplex.tools.policy` | tools | session |
+| `Tracer`, `TurnMetricsData`, `NullTracer` | `duplex.agent.ports` | telemetry | session, eval |
+| `EngineSet`, `load_engines`, `build_session` | `duplex.agent.factory` | session | agent server, eval callers |
+| `loopback_pair`, `LoopbackTransport`, `LoopbackCallerEnd` | `duplex.transport.loopback` | transport | eval callers, session tests |
 | `Transport`, `VADEngine`, `TurnDetector`, `StreamingASR`, `ASRStream`, `LLMProvider`, `TTSEngine`, `ToolBackend` | `duplex.core.protocols` | frozen contract | every component |
 
 ## Decisions

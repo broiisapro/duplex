@@ -155,7 +155,7 @@ function applyServerEvent(state: SessionState, event: ServerEvent): SessionState
   switch (event.type) {
     case "session.ready": {
       // Idempotent on purpose: the session re-sends `session.ready` on every
-      // `client.hello` (wave-05 K45). Once the session is live, a replay is a
+      // `client.hello`. Once the session is live, a replay is a
       // no-op: it must not reset the transcript or the timeline, and it must
       // not overwrite the caller's recording-consent choice either.
       if (state.phase === "live" && state.sessionId === event.session_id) {

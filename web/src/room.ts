@@ -6,7 +6,7 @@
  *   1. POST /api/session (see api.ts) -> session id, room, token, URL
  *   2. livekit-client Room.connect(livekit_url, token)
  *   3. send `client.hello` immediately, without waiting for the microphone:
- *      it is what tells the agent the caller is present (wave-05 K45), and a
+ *      it is what tells the agent the caller is present, and a
  *      slow permission prompt must not miss the session's join timeout
  *   4. publish the microphone with AEC/NS/AGC explicitly requested
  *   5. subscribe the agent's audio (identity `agent-<session_id>`) into the
@@ -127,7 +127,7 @@ export async function connect(options: ConnectOptions): Promise<RoomConnection> 
 
   // Start capture first, but do not wait for it: the permission prompt can
   // take longer than the session's 5 s `caller_never_joined` timeout, and
-  // `client.hello` is what tells the agent the caller is in the room (K45).
+  // `client.hello` is what tells the agent the caller is in the room.
   const microphone = room.localParticipant.setMicrophoneEnabled(true, {
     echoCancellation: true,
     noiseSuppression: true,

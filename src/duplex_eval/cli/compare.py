@@ -1,7 +1,7 @@
 """``duplex-eval compare``: side-by-side table across several runs.
 
 Implemented in Epic 08 (Phase 3 benchmark comparisons). The command is
-registered now with its frozen options so later workstreams only fill the body.
+registered now with its frozen options so that only the body is left to write.
 """
 
 from __future__ import annotations

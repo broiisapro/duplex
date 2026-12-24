@@ -80,7 +80,7 @@ const EVENT_FIELDS: Record<ServerEventType, Record<string, FieldKind>> = {
   "session.end": { reason: "string" },
 };
 
-// Fields a wave-05 partial `turn.metrics` may omit entirely (K44): a turn
+// Fields a partial `turn.metrics` may omit entirely: a turn
 // interrupted before its first audio frame has no voice-to-voice total, and a
 // turn no barge-in touched has no server pause.
 const OPTIONAL_FIELDS: Partial<Record<ServerEventType, Record<string, FieldKind>>> = {
@@ -135,7 +135,7 @@ function checkStagesMs(value: unknown): string | null {
   }
   for (const key of STAGE_KEYS) {
     const stage = value[key];
-    // Absent and explicit null both mean "not reported" (K44); an explicit
+    // Absent and explicit null both mean "not reported"; an explicit
     // 0 is a measurement and must stay a number.
     if (stage === undefined || stage === null) continue;
     if (typeof stage !== "number" || !Number.isFinite(stage)) {
