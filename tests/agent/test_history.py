@@ -263,3 +263,63 @@ def test_committed_messages_are_not_mutated_by_later_turns() -> None:
     messages = history.messages_for_llm()
     assert [message.content for message in messages] == [SYSTEM, CHUNK_ONE, CHUNK_TWO]
     assert history.version > 0
+
+
+# -- an agent turn nobody heard ----------------------------------------------
+
+
+def read_back_then(line: str) -> History:
+    """The caller heard a read-back, said ``line``, and an agent turn is open."""
+    history = History("sys")
+    history.append_user_turn("Tuesday at two.", turn_id=1)
+    history.begin_assistant_turn(1)
+    history.append_assistant_text("Shall I book it?")
+    history.commit_assistant_turn("Shall I book it?", interrupted=False)
+    history.append_user_turn(line, turn_id=2)
+    history.begin_assistant_turn(2)
+    return history
+
+
+def test_a_silent_interrupted_turn_keeps_the_question_open() -> None:
+    history = read_back_then("Two works")
+    history.append_assistant_text("Great, I'll")
+    history.commit_assistant_turn("", interrupted=True, silent=True)
+    history.append_user_turn("Yes, please.", turn_id=3)
+    assert history.previous_agent_text_played() == "Shall I book it?"
+    assert history.last_user_text() == "Two works. Yes, please."
+
+    history.begin_assistant_turn(3)
+    history.append_assistant_text("Booked.")
+    history.commit_assistant_turn("Booked.", interrupted=False)
+    history.append_user_turn("Thanks.", turn_id=4)
+    assert history.previous_agent_text_played() == "Booked."
+    assert history.last_user_text() == "Thanks."
+
+
+@pytest.mark.parametrize(
+    ("line", "interrupted", "silent"),
+    [
+        ("Two works.", True, False),  # a first sound was heard, though no whole word
+        ("Two works.", False, True),  # the agent finished without a word
+        ("No, wait.", True, True),
+        ("With Dana?", True, True),
+    ],
+)
+def test_otherwise_the_question_is_closed(line: str, interrupted: bool, silent: bool) -> None:
+    history = read_back_then(line)
+    history.commit_assistant_turn("", interrupted=interrupted, silent=silent)
+    history.append_user_turn("Yes, please.", turn_id=3)
+    assert history.previous_agent_text_played() == ""
+    assert history.last_user_text() == "Yes, please."
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_newer_proposal_closes_the_question(answered: bool) -> None:
+    history = read_back_then("Two works.")
+    history.record_tool_call(ToolCall(id="c1", name="propose_booking", args_json="{}"))
+    if answered:
+        history.record_tool_result("c1", "{}")
+    history.commit_assistant_turn("", interrupted=True, silent=True)
+    history.append_user_turn("Yes, please.", turn_id=3)
+    assert history.previous_agent_text_played() == ""
+    assert history.last_user_text() == "Yes, please."

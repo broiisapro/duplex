@@ -1116,7 +1116,8 @@ class AgentSession:
             self._machine.handle("bargein_confirmed", self._clock.now_ns())
         played = self._playback.played_text(turn_id)
         if self._history.in_assistant_turn:
-            self._history.commit_assistant_turn(played, interrupted=interrupted)
+            silent = not any(chunk.played_samples for chunk in self._playback.stats(turn_id))
+            self._history.commit_assistant_turn(played, interrupted=interrupted, silent=silent)
         self._playback.forget(turn_id)
         if self._machine.state != "listening":
             self._machine.handle("playback_finished", self._clock.now_ns())
