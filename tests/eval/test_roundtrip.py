@@ -12,6 +12,7 @@ import pytest
 import soundfile as sf
 from typer.testing import CliRunner
 
+from duplex.core.clock import FakeClock
 from duplex.core.types import ASREvent, AudioFrame
 from duplex_eval.cli import app as duplex_eval_app
 from duplex_eval.records import CallRecord, InjectedUtterance, ReceivedFrame
@@ -153,12 +154,24 @@ def test_agent_turns_are_segmented_by_silence_and_text_spans() -> None:
 
 
 async def test_loopback_fake_roundtrip_end_to_end() -> None:
-    report = await run_roundtrip(transport="loopback", engines="fake", n=1)
-    assert report.turns, report.notes
-    assert report.passed, report.line()
-    assert report.line().startswith("ROUNDTRIP: WER 0.0% duration_err 0.0% PASS")
-    assert report.duration_error is not None
-    assert abs(report.duration_error) <= 0.02
+    # On the fake clock no frame can be late, so every number is exact.
+    clock = FakeClock()
+    call = asyncio.create_task(
+        run_roundtrip(transport="loopback", engines="fake", n=1, clock=clock)
+    )
+    for _ in range(3_000):  # one minute of call time
+        if call.done():
+            break
+        clock.advance(20.0)
+        for _ in range(8):  # let the frame travel from the agent to the caller
+            await asyncio.sleep(0)
+        await clock.settle()
+    assert call.done(), "the call did not end within a minute of its own time"
+    report = await call
+    assert len(report.turns) == 2, report.notes  # the opening and one answer
+    assert report.line() == "ROUNDTRIP: WER 0.0% duration_err 0.0% PASS"
+    assert report.wer == 0.0
+    assert report.duration_error == 0.0
 
 
 def test_roundtrip_command_is_registered() -> None:

@@ -36,6 +36,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from duplex.asr.normalize import normalize_en
+from duplex.core.clock import Clock
 from duplex.core.protocols import StreamingASR
 from duplex.core.types import Done, LLMEvent, TextDelta
 from duplex.schemas.scenario import Scenario
@@ -433,6 +434,7 @@ async def run_roundtrip(
     out_dir: Path | None = None,
     synth: CallerSynthesizer | None = None,
     asr: StreamingASR | None = None,
+    clock: Clock | None = None,
 ) -> RoundtripReport:
     """Run ``n`` short calls and check the received agent audio.
 
@@ -443,6 +445,8 @@ async def run_roundtrip(
     one server-side audio chunk, so ``outbound_frames * 20 ms`` is the sum of
     the server chunk durations. A server without the stats endpoint reports
     the duration as not measured rather than inventing a reference.
+
+    ``clock`` times the loopback calls; the default is the real clock.
     """
     if n < 1:
         raise ValueError(f"n must be at least 1 (got {n})")
@@ -478,7 +482,7 @@ async def run_roundtrip(
             real_engines = await load_engines(Settings.from_env(), "real")
         try:
             loop_caller = LoopbackCaller(
-                MonotonicClock(),
+                clock or MonotonicClock(),
                 engines_factory=engine_factory,
                 engine_profile=engines,
                 real_engines=real_engines,
