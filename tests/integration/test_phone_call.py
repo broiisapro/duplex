@@ -1,11 +1,13 @@
 """A real phone call: SIP and G.711 sound into LiveKit's phone service, with the agent answering.
 
-It starts its own containers and its own ``duplex serve --phone``, on ports of
-their own, and stops them again.
+It starts its own containers and its own agent, on ports of their own, and
+stops them again.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 import re
 import socket
@@ -20,7 +22,19 @@ from pathlib import Path
 import httpx
 import pytest
 
+from duplex.agent.factory import FakeScripts, load_engines
 from duplex.config_ports import resolve_ports
+from duplex.core.clock import MonotonicClock
+from duplex.core.config import Settings
+from duplex.schemas.scenario import load_scenario_file
+from duplex.server.phone import phone_host, set_up_phone
+from duplex.server.room_host import LiveKitRooms
+from duplex.server.session_manager import SessionManager
+from duplex.server.tokens import LiveKitCredentials
+from duplex_eval.metrics import measure_call
+from duplex_eval.runner import DEFAULT_CACHE_DIR, DEFAULT_EXPORT_DIR
+from duplex_eval.sip_caller import SipCaller
+from duplex_eval.synth import CallerSynth
 
 pytestmark = pytest.mark.livekit
 
@@ -47,30 +61,29 @@ def compose(*words: str) -> str:
 
 
 @pytest.fixture(scope="module")
-def agent(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    """The containers and the agent; yields the agent's log."""
-    log = tmp_path_factory.mktemp("phone") / "agent.log"
+def containers() -> Iterator[None]:
     try:
         compose("up", "-d", "--wait", "--wait-timeout", "120")
-        assert "unhealthy" not in compose("ps", "--format", "{{.Status}}")
         assert compose("ps", "--format", "{{.Status}}").count("(healthy)") == 4
-        command = [
-            str(Path(sys.executable).with_name("duplex")),
-            "serve",
-            "--engines",
-            "fake",
-            "--phone",
-        ]
-        with log.open("w") as output:
-            server = subprocess.Popen(command, env=ENV, stdout=output, stderr=output)
-        try:
-            _wait_for(lambda: "answering calls" in log.read_text() and _active() == 0, 60)
-            yield log
-        finally:
-            server.terminate()
-            server.wait(20)
+        yield
     finally:
         compose("down", "--volumes")
+
+
+@pytest.fixture
+def agent(containers: None, tmp_path: Path) -> Iterator[Path]:
+    """A running ``duplex serve --phone``; yields its log."""
+    del containers
+    log = tmp_path / "agent.log"
+    command = [str(Path(sys.executable).with_name("duplex")), "serve", "--engines", "fake"]
+    with log.open("w") as output:
+        server = subprocess.Popen([*command, "--phone"], env=ENV, stdout=output, stderr=output)
+    try:
+        _wait_for(lambda: "answering calls" in log.read_text() and _active() == 0, 60)
+        yield log
+    finally:
+        server.terminate()
+        server.wait(20)
 
 
 def _active() -> int | None:
@@ -79,10 +92,6 @@ def _active() -> int | None:
     except httpx.TransportError:
         return None
     return int(health["sessions"]["active"])
-
-
-def _log_has(log: Path, line: str) -> bool:
-    return line in log.read_text()
 
 
 def _wait_for(check: object, limit_s: float) -> None:
@@ -187,25 +196,41 @@ def test_the_agent_answers_a_phone_call(agent: Path) -> None:
         assert CALLER.removeprefix("+") not in output, "the caller's number is in a log"
 
 
-async def test_the_evaluation_can_call_by_phone(agent: Path) -> None:
-    """One scenario over the line, with everything the scoring reads."""
-    from duplex.schemas.scenario import load_scenario_file
-    from duplex.server.tokens import LiveKitCredentials
-    from duplex_eval.metrics import measure_call
-    from duplex_eval.runner import DEFAULT_CACHE_DIR, DEFAULT_EXPORT_DIR
-    from duplex_eval.sip_caller import SipCaller
-    from duplex_eval.synth import CallerSynth
+async def test_the_evaluation_can_call_by_phone(containers: None) -> None:
+    """One scenario over the line, with everything the scoring reads.
 
-    credentials = LiveKitCredentials(
-        api_key="devkey", api_secret="secret", url=f"ws://127.0.0.1:{PORTS.livekit_signal}"
-    )
+    The agent runs in this process, because only so can its fake speech
+    recognition be told what the caller says.
+    """
+    del containers
+    settings = Settings.from_env({"DUPLEX_PORT_BASE": ENV["DUPLEX_PORT_BASE"]})
+    credentials = LiveKitCredentials.from_settings(settings, env={})
+    clock = MonotonicClock()
     scenario = load_scenario_file(str(INFRA.parent / "evals/scenarios/faq_hours.yaml"))
-    synth = CallerSynth(None, DEFAULT_CACHE_DIR, export_dir=DEFAULT_EXPORT_DIR)
-    record = await SipCaller(credentials, port=SIP_PORT).run(scenario, synth, timeout_s=60)
+    question = scenario.turns[0].say
+    engines = (await load_engines(settings, "fake")).with_fake_scripts(FakeScripts((question,)))
+    manager = SessionManager(
+        engines, settings, clock=clock, credentials=credentials, recording_root=None
+    )
+    said: list[str] = []
+    await set_up_phone(credentials)
+    async with LiveKitRooms(credentials) as rooms:
+        host = asyncio.create_task(phone_host(manager, rooms, clock, say=said.append).run())
+        try:
+            synth = CallerSynth(None, DEFAULT_CACHE_DIR, export_dir=DEFAULT_EXPORT_DIR)
+            record = await SipCaller(credentials, port=SIP_PORT).run(scenario, synth, timeout_s=60)
+        finally:
+            host.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await host
+            await manager.aclose()
 
     call = measure_call(record, scenario)
     print("PHONE EVAL", record.ended_reason, record.errors, call)
-    assert not call.session_leak, record.errors
+    assert f"phone: call {record.session_id} started" in said
+    assert record.errors == []
+    assert not call.session_leak
     assert call.disclosure_seen is True
-    assert _log_has(agent, f"phone: call {record.session_id} started")
-    _wait_for(lambda: _active() == 0, 10)
+    assert call.wer_hypotheses == call.wer_references
+    assert len(call.v2v_ms) == 1
+    assert 200 < call.v2v_ms[0] < 3_000
