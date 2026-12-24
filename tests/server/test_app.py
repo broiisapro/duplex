@@ -130,7 +130,26 @@ async def test_health_names_the_engine_profile_and_adds_nothing_else(
         body = (await client.get("/api/health")).json()
     await manager.aclose()
     assert body["profile"] == profile
-    assert set(body) == {"ok", "profile", "models", "sessions", "runtime", "config"}
+    assert set(body) == {"ok", "profile", "engines", "models", "sessions", "runtime", "config"}
+
+
+@pytest.mark.parametrize("names", [None, {"s2s": "moshi"}])
+async def test_health_says_which_engines_answer(
+    make_manager: Callable[..., SessionManager],
+    settings: Settings,
+    engines: Any,
+    names: dict[str, str] | None,
+) -> None:
+    if names is not None:
+        engines.names = names
+    manager = make_manager()
+    app = create_app(manager, settings, model_status=lambda e, c: {"kokoro": "loaded"})
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://agent") as client:
+        body = (await client.get("/api/health")).json()
+    await manager.aclose()
+    assert body["engines"] == (names or dict(engines.names))
+    assert body["engines"]
 
 
 async def test_cors_allows_the_web_dev_origin(
