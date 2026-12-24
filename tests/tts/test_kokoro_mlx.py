@@ -7,14 +7,18 @@ are ``mlx``-marked and hold the GPU lock through the pytest plugin.
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
 from duplex.audio.levels import windowed_dbfs
 from duplex.core.cancel import CancelToken
+from duplex.models.host import ModelHost
 from duplex.models.registry import registry_from_env
+from duplex.tts import voice_for
 from duplex.tts.kokoro_mlx import DEFAULT_ALLOWLIST_PATH, KokoroTTS, load_allowlist
 
 FIXTURE_TEXT = "I'd like to book an appointment."
@@ -51,6 +55,14 @@ def test_allowlist_equals_the_lock_voice_files() -> None:
     assert set(allowlist) == lock_voice_ids()
     assert allowlist[0] == "af_heart"
     assert len(allowlist) == len(set(allowlist))
+
+
+@pytest.mark.parametrize(
+    ("language", "voice"), [("en", "af_heart"), ("fr", "ff_siwis"), ("de", "af_heart")]
+)
+def test_the_agent_has_a_voice_for_each_language(language: str, voice: str) -> None:
+    assert voice_for(language) == voice
+    assert voice in load_allowlist()
 
 
 def test_allowlist_path_is_the_committed_config_file() -> None:
@@ -161,4 +173,35 @@ async def test_every_allowlisted_voice_synthesizes() -> None:
     for voice in tts.voices():
         pcm = await synthesize(tts, "yes", voice)
         assert pcm.size > 0, f"voice {voice} produced no audio"
+    await tts.aclose()
+
+
+@pytest.mark.mlx
+async def test_french_audio_has_the_right_length() -> None:
+    tts = KokoroTTS()
+    text = "Votre rendez-vous est le mardi 3 mars à 14 h 30, et la séance coûte 85 $."
+    pcm = await synthesize(tts, text, voice_for("fr"))
+    # About 27 syllables, and people say 4 to 7 a second.
+    assert 3.5 <= pcm.size / tts.sample_rate <= 7.5
+    await tts.aclose()
+
+
+class SaysNothing:
+    """Stands in for the model and keeps what it was asked to say (needs MLX, no weights)."""
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[str, str]] = []
+
+    def generate(self, text: str, *, lang_code: str, **_: Any) -> Iterator[Any]:
+        self.asked.append((lang_code, text))
+        return iter(())
+
+
+@pytest.mark.mlx
+async def test_a_french_voice_reads_french_and_the_others_english() -> None:
+    model = SaysNothing()
+    tts = KokoroTTS(host=ModelHost("says-nothing", lambda: model))
+    for voice in ("ff_siwis", "af_heart", "bf_emma"):
+        await synthesize(tts, "21", voice)
+    assert model.asked == [("f", "vingt et un"), ("a", "twenty-one"), ("a", "twenty-one")]
     await tts.aclose()

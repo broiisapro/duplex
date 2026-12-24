@@ -2,8 +2,9 @@
 # `#` starts a comment. The set must equal the voice files pinned in
 # config/models.lock.toml, and no other voice id is ever accepted.
 #
-# Agent voice:
+# Agent voices, English and French:
 af_heart
+ff_siwis
 # Caller voices (the eval harness and the fixtures):
 am_adam
 am_michael
