@@ -56,7 +56,12 @@ from duplex.core.events import (
     server_event_from_json,
 )
 from duplex.core.types import AudioFrame, PlaybackStats
-from duplex.transport.counters import OutboundLedger, TransportFrameCounters, TurnFrames
+from duplex.transport.counters import (
+    OutboundLedger,
+    TransportFrameCounters,
+    TurnFrames,
+    is_audible,
+)
 
 __all__ = [
     "EVENT_QUEUE_MAX",
@@ -247,7 +252,7 @@ class LoopbackTransport:
             return
         play_at_ns = max(self._clock.now_ns(), self._buffer_end_ns)
         self._buffer_end_ns = play_at_ns + _FRAME_NS
-        self._frames.accepted(frame.turn_id)
+        self._frames.accepted(frame.turn_id, audible=is_audible(frame))
         if frame.turn_id is not None:
             self._epoch_turn_id = (
                 frame.turn_id
