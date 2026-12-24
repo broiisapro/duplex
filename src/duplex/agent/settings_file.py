@@ -239,6 +239,8 @@ _SECTION_KEYS: Final[Mapping[str, frozenset[str]]] = {
         {
             "eot_silence_ms",
             "p_complete_threshold",
+            "eot_recheck_ms",
+            "p_complete_first",
             "max_silence_ms",
             "max_detector_audio_s",
             "pre_roll_ms",
@@ -341,6 +343,8 @@ def load_agent_config(
                 {
                     "eot_silence_ms": int,
                     "p_complete_threshold": float,
+                    "eot_recheck_ms": int,
+                    "p_complete_first": float,
                     "max_silence_ms": int,
                     "max_detector_audio_s": float,
                     "pre_roll_ms": int,

@@ -74,6 +74,7 @@ def test_the_committed_file_carries_the_prd_defaults() -> None:
     assert (config.vad.min_speech_ms, config.vad.min_silence_ms) == (120, 200)
     assert config.endpointer.eot_silence_ms == 200
     assert config.endpointer.p_complete_threshold == 0.5
+    assert (config.endpointer.eot_recheck_ms, config.endpointer.p_complete_first) == (400, 0.7)
     assert config.endpointer.max_silence_ms == 1500
     assert config.endpointer.max_detector_audio_s == 8.0
     assert config.endpointer.mode == "semantic"
