@@ -11,7 +11,7 @@ import pytest
 
 from clinic.app import create_app
 from duplex.core.types import ToolError
-from duplex.tools.clinic_client import ClinicClient, _mask_phone
+from duplex.tools.clinic_client import ClinicClient, _mask_phone, _two_of
 
 TODAY = date(2026, 10, 18)  # a Sunday; Tuesday is the 20th
 BASE = "http://clinic.test"
@@ -140,7 +140,7 @@ async def test_a_named_time_respects_the_practitioner(november: ClinicClient) ->
 async def test_early_hours_mean_the_afternoon(november: ClinicClient) -> None:
     """The clinic opens at eight, so "after one" is never one in the morning."""
     assert await hours(november, after="01:00") == ["13:00", "14:00"]
-    assert await hours(november, after="09:00") == ["10:30", "13:00", "14:00"]
+    assert await hours(november, after="09:00") == ["10:30", "13:00"]
 
 
 @pytest.mark.parametrize("args", [{"time": "13:00"}, {"after": "12:00"}])
@@ -353,3 +353,27 @@ async def test_moving_an_unknown_booking_is_an_error(clinic: ClinicClient) -> No
                 "moving_booking_id": "bk_nope",
             },
         )
+
+
+async def test_a_day_alone_brings_one_morning_and_one_afternoon_time(
+    clinic: ClinicClient, http_client: httpx.AsyncClient
+) -> None:
+    day = {"service": "initial_assessment", "from": "2026-10-20", "to": "2026-10-20"}
+    free = [slot["start"][11:16] for slot in (await http_client.get("/slots", params=day)).json()]
+    assert len(free) > 2
+    found = await clinic.call("find_slots", {"service": "initial_assessment", "day": "tuesday"})
+    offered = [slot["start"][11:16] for slot in found["slots"]]
+    assert offered == [free[0], next(time for time in free if time >= "12:00")]
+    assert found["more_times_free"] is True
+    assert "find_slots" in found["next_step"]
+
+
+async def test_two_free_times_or_fewer_come_back_as_they_are(clinic: ClinicClient) -> None:
+    clinic_slots = (
+        {"id": "s", "start": "2026-10-20T09:00:00"},
+        {"id": "t", "start": "2026-10-20T10:00:00"},
+    )
+    assert _two_of(list(clinic_slots)) == list(clinic_slots)
+    assert _two_of([]) == []
+    morning = [{"start": f"2026-10-20T{hour:02d}:00:00"} for hour in (8, 9, 10)]
+    assert _two_of(morning) == morning[:2]

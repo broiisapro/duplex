@@ -70,11 +70,14 @@ _TIME_RE: Final[re.Pattern[str]] = re.compile(
 #: The clinic opens at eight: an earlier hour without "am" is an afternoon one.
 _FIRST_MORNING_HOUR: Final[int] = 7
 _PHONE_RE: Final[re.Pattern[str]] = re.compile(r"\+?\(?\d[\d\s().-]{7,}\d")
-_MAX_SLOTS_RETURNED: Final[int] = 10
+_NOON: Final = "12:00"
 _MAX_NEARBY_SLOTS: Final[int] = 2
 #: What the model should do with the slots it found.
 _NOTHING_FREE: Final = "Nothing is free then. Say so and offer to look at another day."
-_OFFER_TWO: Final = "Offer at most two of these times in one sentence and ask which one suits."
+_OFFER_TWO: Final = (
+    "Offer at most two of these times in one sentence and ask which one suits. If the caller "
+    "wants another time, call find_slots again with it."
+)
 _READ_IT_BACK: Final = (
     "The first slot is already proposed, but not booked. Read the summary out word for word "
     "and ask for a yes. After a clear yes, call confirm_booking with this proposal_id."
@@ -215,7 +218,7 @@ class ClinicClient:
         if after and not wanted:
             params["from"] = f"{start_day.isoformat()}T{_validated_time(after, 'after')}"
         slots = await self._request("GET", "/slots", params=params)
-        found: dict[str, Any] = {"slots": slots[:_MAX_SLOTS_RETURNED]}
+        found: dict[str, Any] = {"slots": _two_of(slots), "more_times_free": len(slots) > 2}
         if wanted:
             found = _slots_at(slots, wanted)
         if not found["slots"]:
@@ -370,6 +373,17 @@ def _validated_time(value: str, key: str) -> str:
     elif hour < 12 and (half == "p" or 0 < hour < _FIRST_MORNING_HOUR):
         hour += 12
     return f"{hour:02d}:{minute}"
+
+
+def _two_of(slots: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The earliest slot and the first after noon, or the first two.
+
+    Given the whole day, the local model reads every time out.
+    """
+    afternoon = [slot for slot in slots[1:] if str(slot["start"])[11:16] >= _NOON]
+    if slots and str(slots[0]["start"])[11:16] < _NOON and afternoon:
+        return [slots[0], afternoon[0]]
+    return slots[:2]
 
 
 def _slots_at(slots: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
