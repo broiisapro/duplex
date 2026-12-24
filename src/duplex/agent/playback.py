@@ -118,6 +118,7 @@ class _Chunk:
         "frames_iter",
         "held_permits",
         "index",
+        "part_of_reply",
         "produced_ended",
         "realized_samples",
         "schedule",
@@ -132,7 +133,10 @@ class _Chunk:
         index: int,
         text: str,
         frames: AsyncIterator[AudioFrame],
+        *,
+        part_of_reply: bool = True,
     ) -> None:
+        self.part_of_reply = part_of_reply
         self.turn_id = turn_id
         self.index = index
         self.text = text
@@ -230,17 +234,20 @@ class Playback:
         chunk_index: int,
         text: str,
         frames: AsyncIterator[AudioFrame],
+        *,
+        part_of_reply: bool = True,
     ) -> ChunkResult:
         """Register one TTS chunk and wait until its audio is played.
 
         Blocks while ``max_chunks`` other chunks are registered (bounded
         LLM-to-TTS queue). Returns early (``cancelled=True``) when the turn was
         cancelled or playback is closing; a chunk cancelled mid-flight returns
-        after the frames already produced were dropped.
+        after the frames already produced were dropped. ``part_of_reply=False``
+        plays the chunk in line but leaves it out of :meth:`played_text`.
         """
         self._ensure_runner()
         await self._slots.acquire()
-        chunk = _Chunk(turn_id, chunk_index, text, frames)
+        chunk = _Chunk(turn_id, chunk_index, text, frames, part_of_reply=part_of_reply)
         try:
             if self._closing or turn_id in self._cancelled_turns:
                 chunk.cancelled = True
@@ -313,7 +320,7 @@ class Playback:
         pieces: list[str] = []
         for chunk in chunks:
             words = chunk.text.split()
-            if not words:
+            if not words or not chunk.part_of_reply:
                 continue
             if chunk.complete and not chunk.cancelled:
                 pieces.extend(words)
