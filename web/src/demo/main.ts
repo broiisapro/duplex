@@ -8,10 +8,10 @@
 
 import "../style.css";
 
-import { buildHudLayout, renderHud } from "../hud";
 import { connect, type RoomConnection } from "../room";
 import { initialSessionState, reduceSession, type SessionAction, type SessionState } from "../state";
 import { AI_BANNER_TEXT, byId, renderAgentTranscript, renderCallerTranscript } from "../ui";
+import { latencyLine } from "./latency";
 import { loadTurnstile, type Turnstile } from "./turnstile";
 import { DemoRefusedError, fetchLive, requestDemoSession } from "./worker";
 
@@ -74,7 +74,9 @@ function render(): void {
   renderCallerTranscript(state);
   renderAgentTranscript(state);
   const metrics = state.turns.flatMap((turn) => (turn.metrics === null ? [] : [turn.metrics]));
-  renderHud(byId<HTMLElement>("hud"), buildHudLayout(metrics));
+  const line = latencyLine(metrics);
+  byId("latency").textContent = line;
+  byId("latency").hidden = line === "";
 }
 
 function apply(action: SessionAction): void {

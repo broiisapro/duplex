@@ -51,6 +51,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import partial
 from pathlib import Path
 from typing import Any, Final, Literal
 from urllib.parse import urlparse
@@ -63,6 +64,7 @@ from duplex.core.protocols import LLMProvider
 from duplex.schemas.eval_summary import EvalSummary
 from duplex.schemas.scenario import Scenario, load_scenario_file
 from duplex_eval.caller import LiveKitCaller, fetch_clinic_state
+from duplex_eval.cloud import CALLS_AT_ONCE, CloudError, HostedDemo
 from duplex_eval.driver import Hearer, TurnSource
 from duplex_eval.loopback_caller import (
     LoopbackCaller,
@@ -184,6 +186,8 @@ class RunOptions:
     start_clinic: bool = True
     llm_fixtures_dir: Path | None = None
     require_gpu_free: bool = False
+    #: ``cloud`` calls the hosted demo instead of a local agent server.
+    target: str = "local"
     #: Scenario ids to run; empty runs the whole suite.
     only: tuple[str, ...] = ()
 
@@ -535,6 +539,15 @@ def validate_options(options: RunOptions) -> None:
         )
     if options.caller_hears not in ("audio", "text"):
         raise RunError(f"--caller-hears must be audio or text (got {options.caller_hears!r})")
+    if options.target not in ("local", "cloud"):
+        raise RunError(f"--target must be local or cloud (got {options.target!r})")
+    if options.target == "cloud":
+        if options.engines != "real":
+            raise RunError("--target cloud needs --engines real; that is what answers there")
+        if options.transport != "livekit":
+            raise RunError("--target cloud needs --transport livekit")
+        if max(options.sessions, default=1) > CALLS_AT_ONCE:
+            raise RunError(f"--target cloud takes at most {CALLS_AT_ONCE} calls at once")
     if options.repeat < 1:
         raise RunError(f"--repeat must be at least 1 (got {options.repeat})")
     if not options.sessions or any(level < 1 for level in options.sessions):
@@ -1124,6 +1137,8 @@ async def run_suite(
     stats: dict[int, LevelStats] = {}
     session_stats_by_id: dict[str, SessionRuntimeStats] = {}
     health_payload: dict[str, Any] | None = None
+    demo: HostedDemo | None = None
+    local_server = options.transport == "livekit" and options.target == "local"
     # Read before the first call, so an edit during the run can't change it.
     agent_config_sha256 = _local_config_sha256() if options.transport == "loopback" else None
 
@@ -1188,7 +1203,13 @@ async def run_suite(
             if clinic_handle.error:
                 warnings.append(f"clinic: {clinic_handle.error}")
         async with httpx.AsyncClient(timeout=10.0) as client:
-            if options.transport == "livekit":
+            if options.target == "cloud":
+                try:
+                    demo = HostedDemo.from_env()
+                    await demo.require_live()
+                except CloudError as exc:
+                    raise RunError(str(exc)) from exc
+            elif options.transport == "livekit":
                 health_payload = await server_health(client, agent_url)
                 if health_payload is None:
                     raise RunError(
@@ -1249,6 +1270,7 @@ async def run_suite(
                                 level=level,
                                 repeat=repeat,
                                 ordinal=copy_index,
+                                demo=demo,
                             )
                             for copy_index in range(level)
                         ]
@@ -1272,7 +1294,7 @@ async def run_suite(
                                 session_stats_by_id[result.record.session_id] = result.stats
                             if result.stats_error:
                                 level_stats_errors.append(result.stats_error)
-                        if options.transport == "livekit":
+                        if local_server:
                             left = await _wait_until_ended(client, agent_url, open_before)
                             if left:
                                 stopped = (
@@ -1282,7 +1304,7 @@ async def run_suite(
                                 )
                                 warnings.append(f"the run stopped early: {stopped}")
                 level_health = health_payload
-                if options.transport == "livekit":
+                if local_server:
                     level_health = await server_health(client, agent_url) or health_payload
                 stats[level] = replace(
                     compute_level_stats(
@@ -1339,6 +1361,7 @@ async def _one_call(
     level: int,
     repeat: int,
     ordinal: int,
+    demo: HostedDemo | None = None,
 ) -> CallRun:
     """Run one simulated call and return its record (errors become a record)."""
     session_id = f"eval-{scenario.id}-l{level}-r{repeat}-n{ordinal}"
@@ -1350,6 +1373,7 @@ async def _one_call(
             clinic_base_url=clinic_url,
             llm_fixtures_dir=options.llm_fixtures_dir,
             eval_scripts=options.engines == "fake",
+            ask=None if demo is None else partial(demo.ask, suite=True),
         )
         record = await live_caller.run(
             scenario,
@@ -1358,6 +1382,9 @@ async def _one_call(
             hearer=hearer,
             timeout_s=options.timeout_s,
         )
+        if demo is not None:
+            # The computer behind the demo shows its numbers to nobody.
+            return CallRun(record=record)
         stats, stats_error = await fetch_session_stats(agent_url, record.session_id)
         return CallRun(record=record, stats=stats, stats_error=stats_error)
 
@@ -1619,6 +1646,7 @@ def _write_run_files(
         "engines": options.engines,
         "llm": options.llm,
         "transport": options.transport,
+        "target": options.target,
         "sessions": list(options.sessions),
         "repeat": options.repeat,
         "only": list(options.only),

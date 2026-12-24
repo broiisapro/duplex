@@ -30,6 +30,7 @@ from duplex.core.types import AudioFrame, Priority
 from duplex.models.host import Cancelled, ModelHost
 from duplex.tts._silence import FRAME_SAMPLES, trim_silence
 from duplex.tts.textnorm import normalize_for_tts
+from duplex.tts.voices import voice_language
 
 if TYPE_CHECKING:
     from duplex.models.registry import Registry
@@ -106,13 +107,14 @@ class KokoroTTS:
         """Stream one utterance as 480-sample 24 kHz int16 frames.
 
         ``text`` is normalized for speech (numbers, dates, abbreviations) before
-        synthesis; ``voice`` must be in the allowlist. Raises ``ValueError`` for
+        synthesis, in the language of the voice; ``voice`` must be in the
+        allowlist. Raises ``ValueError`` for
         an unknown voice (the caller hears nothing).
         """
         if voice not in self._allowlist:
             msg = f"unknown voice {voice!r}; allowed voices: {', '.join(self._allowlist)}"
             raise ValueError(msg)
-        normalized = normalize_for_tts(text)
+        normalized = normalize_for_tts(text, language=voice_language(voice))
         return self._synthesize(normalized, voice, cancel)
 
     async def warm_up(self) -> None:
@@ -166,7 +168,9 @@ class KokoroTTS:
         # deterministic (same text and voice -> identical audio every call).
         mx.random.seed(self._seed)
         pieces: list[np.ndarray] = []
-        for result in model.generate(text, voice=str(voice_path), speed=1.0):
+        # "a" stands for English pronunciation, "f" for French.
+        lang_code = "f" if voice_language(voice_path.stem) == "fr" else "a"
+        for result in model.generate(text, voice=str(voice_path), speed=1.0, lang_code=lang_code):
             if cancel is not None and cancel.is_set:
                 return None
             pieces.append(np.asarray(result.audio, dtype=np.float32).reshape(-1))
