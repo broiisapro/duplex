@@ -32,7 +32,8 @@ def mu_law(pcm: np.ndarray) -> np.ndarray:
     biased = np.minimum(np.abs(samples), _LOUDEST) + _BIAS
     step = 1 << (np.frexp(biased)[1] - 5)
     decoded = biased // step * step + step // 2 - _BIAS
-    return np.where(samples < 0, -decoded, decoded).astype(np.int16)
+    heard: np.ndarray = np.where(samples < 0, -decoded, decoded).astype(np.int16)
+    return heard
 
 
 def phone_quality(pcm: np.ndarray, sample_rate: int) -> np.ndarray:
