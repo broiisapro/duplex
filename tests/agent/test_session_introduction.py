@@ -28,14 +28,15 @@ async def talk_over_the_greeting(
     *,
     after_ms: int = 0,
     recording: bool = False,
-    **kwargs: Any,
+    languages: list[str] | None = None,
 ) -> Any:
     harness = make_harness(
         transcripts=said,
         scripts=[[TextDelta(OPEN), Done({}, "stop")]] * len(said),
         tts_frame_delay_ms=5.0,
-        **kwargs,
     )
+    if languages is not None:
+        harness.asr._languages = languages
     await harness.start()
     if recording:
         harness.transport.inject_client_event(
@@ -135,6 +136,15 @@ async def test_it_comes_before_please_say_it_again(make_harness: Callable[..., A
     harness.session._asr_stream.finalize = broken
     await next_answer(harness, 1)
     assert heard(harness) == [IT_IS_AN_AI, NO_REPLY_TEXT]
+    await harness.close()
+
+
+async def test_a_french_caller_hears_it_in_french(make_harness: Callable[..., Any]) -> None:
+    harness = await talk_over_the_greeting(
+        make_harness, ["Vous ouvrez à quelle heure ?"], languages=["fr"]
+    )
+    await next_answer(harness, 1)
+    assert heard(harness) == ["Je suis une assistante IA pour cette clinique fictive.", OPEN]
     await harness.close()
 
 

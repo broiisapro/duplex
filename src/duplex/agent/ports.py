@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, Self, runtime_checkable
 
 import numpy as np
 from numpy.typing import NDArray
@@ -32,6 +32,7 @@ from duplex.tools.policy import ConfirmedChange
 __all__ = [
     "EndOfTurnPort",
     "EndpointerPort",
+    "Multilingual",
     "NullTracer",
     "PolicyDecisionPort",
     "ToolPolicyPort",
@@ -110,6 +111,17 @@ class ToolPolicyPort(Protocol):
     def confirmed(self) -> tuple[ConfirmedChange, ...]:
         """The changes the clinic confirmed in this call."""
         ...
+
+
+@runtime_checkable
+class Multilingual(Protocol):
+    """A part whose sentences depend on the caller's language.
+
+    ``speaking`` returns a view in that language which shares all state with
+    the original, and leaves the original alone: other calls may be using it.
+    """
+
+    def speaking(self, language: str) -> Self: ...
 
 
 class ToolRegistryPort(Protocol):
