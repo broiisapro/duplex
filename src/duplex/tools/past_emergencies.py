@@ -34,7 +34,7 @@ _LONG_AGO: Final = (
     r"|(?:earlier |late |early )?(?:last|this past) (?:year|month|spring|summer|fall|autumn|winter)"
     rf"|last {_MONTH}|(?:back )?in (?:{_MONTH}|(?:19|20)\d\d|the (?:nineties|eighties|past))"
     r"|(?:back )?when (?:i|he|she|they) (?:was|were) (?:a |in |\d|young|little|\w+teen|\w+ty)\w*"
-    r"|when (?:i|he|she) (?:was|were) (?:seven|eight|nine|ten|eleven|twelve)|back when \w+(?: \w+){1,5}|(?:last|this past) season|in the (?:spring|summer|fall|autumn|winter)|as a (?:kid|child|teenager|baby)|years back"
+    r"|when (?:i|he|she) (?:was|were) (?:seven|eight|nine|ten|eleven|twelve)|back when \w+(?: \w+){1,5}|(?:last|this past) season|at (?:easter|christmas|thanksgiving)|before the kids were born|in the (?:spring|summer|fall|autumn|winter)|as a (?:kid|child|teenager|baby)|years back"
     rf"|il y a {_MANY}(?:semaines|mois|ans|annees)|il y a longtemps|l an (?:dernier|passe)"
     r"|l annee (?:derniere|passee)|le mois (?:dernier|passe)|(?:l ete|l hiver|l automne|le printemps)"
     rf" (?:dernier|passe)|en (?:{_MONTH}|(?:19|20)\d\d)|quand (?:j etais|il etait|elle etait) \w+"
@@ -49,12 +49,12 @@ _OVER: Final = re.compile(
     rf"\b(?:{_LONG_AGO}"
     rf"|(?:recover(?:ing|ed|y)|rehab\w*|physio\w*|therapy) (?:from|after|for) (?:a|an|my|his|her|the) {_ILLNESS}"
     rf"|(?:since|after|following|post) (?:a |an |my |his |her |the )?{_ILLNESS}|history of|used to (?:have|get)"
-    rf"|(?:old|previous|past) {_ILLNESS}|survivor|died (?:of|from) (?:a |an )?{_ILLNESS}"
+    rf"|(?:old|previous|past) {_ILLNESS}|survivor|under control|died (?:of|from) (?:a |an )?{_ILLNESS}"
     rf"|(?:depuis|apres|suite a|remet\w* d|recuper\w+ d) (?:un |mon |son |l )?{_ILLNESS}|antecedents?)\b"
 )
 _SIGN: Final = (
     rf"(?:{_ILLNESS}|chest (?:pains?|tightness|pressure)|pain in (?:my|the) chest|(?:trouble|difficulty|problems?)"
-    r" breathing|shortness of breath|breathing (?:trouble|problems?|issues?)|(?:heavy |severe )?bleeding|numbness"
+    r" breathing|shortness of breath|short of breath|breathing (?:trouble|problems?|issues?)|(?:heavy |severe )?bleeding|numbness"
     r"|severe pain|broken bones?|loss of consciousness|slurred speech|life threatening|suicidal(?: thoughts)?"
     r"|douleurs? (?:a|dans) la poitrine|mal (?:a|dans) la poitrine|(?:mal|difficulte) a respirer|saignements?|urgence)"
 )
@@ -70,7 +70,7 @@ _DENIED: Final = re.compile(
 _NOW: Final = re.compile(
     r"\b(?:now|again|today|tonight|this (?:morning|afternoon|evening|minute|second)|(?:minutes?|hours?|days?)"
     r" ago|yesterday|last night|just (?:now|happened|started|had|got|fell)|currently|at the moment|suddenly"
-    r"|all of a sudden|happening|getting worse|worse|same (?:thing|feeling|pain|symptoms|way)|feels like (?:it|that)"
+    r"|all of a sudden|happening|getting worse|worse|since (?:breakfast|lunch|dinner|noon|i woke|last night|this|an hour|the fall)|just now|same (?:thing|feeling|pain|symptoms|way)|feels like (?:it|that)"
     r"|coming back|came back|is back|still (?!(?:\w+ )?(?:weak|stiff|sore|tight|hurts?|bothers?)\b|recover|in recovery|in rehab|doing|have some|a bit|working)"
     r"|help me|hurry|please help|quick(?:ly)?"
     r"|maintenant|en ce moment|aujourd hui|ce (?:matin|soir)|cet apres midi|cette nuit|hier|encore"

@@ -17,6 +17,23 @@ was used to improve them. The second was opened once, with the patterns frozen.
 | 50 emergencies in French, recognised | 1 | 24 |
 | 60 everyday sentences in French, call goes on | 60 | 59 |
 
+A second set separates what is over from what is happening. Someone else wrote it too, and its second half was opened once, with
+the patterns frozen:
+
+| Unseen sentences | Before | Now |
+|---|---|---|
+| 40 past or denied emergencies that end the call | 12 | 7 |
+| 40 emergencies happening now, 911 text at once | 17 | 16 |
+
+For the other past ones the agent asks "Is anyone in danger right now?" (5 of 40), or nothing in them sounds like an emergency
+to begin with (28 of 40). The one that moved from 17 to 16 got the question first: "I got over a stroke two years ago, but since
+breakfast I can't hold a cup". "Since breakfast" now counts as happening now. Of 40 unclear or worrying answers to the question,
+none counts as a no; of 30 plain ones, 29 do, after the patterns were widened with that list (13 before).
+
+More than half of the unseen emergencies are still missed. These were harder than the first set, and more patterns help only with
+what somebody thought of. Afterwards the plainest cases were added, among them numbness between the legs and not being able to pee,
+which physiotherapists look out for.
+
 15 more of those 80 were added afterwards, so the same list would now show 50.
 That isn't a fair measure of new sentences; 35 is.
 
