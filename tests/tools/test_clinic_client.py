@@ -155,6 +155,7 @@ async def test_a_clear_choice_comes_back_proposed(
         found["summary"]
         == "an Initial Assessment with Dana Whitfield on Wednesday, November 4 at 1:00 PM"
     )
+    assert found["read_out"] == f"That's {found['summary']}. Shall I book it?"
     confirmed = await november.call("confirm_booking", {"proposal_id": found["proposal_id"]})
     booking = await november.call("get_booking", {"booking_id": confirmed["booking_id"]})
     assert booking["slot"]["start"].startswith("2026-11-04T13:00")
@@ -168,20 +169,24 @@ async def test_searching_books_and_holds_nothing(november: ClinicClient) -> None
 
 
 @pytest.mark.parametrize("args", [{}, {"time": "12:00"}])
-async def test_an_open_choice_says_to_offer_two(
+async def test_an_open_choice_offers_two_times(
     november: ClinicClient, args: dict[str, str]
 ) -> None:
     found = await november.call(
         "find_slots", {"service": "initial_assessment", "day": "wednesday", **args}
     )
-    assert "at most two" in found["next_step"]
+    sorry = "That time isn't free. " if args else ""
+    two = {"read_out": f"{sorry}I have 10:30 AM or 1:00 PM. Which suits you?"}
+    earliest = {"read_out": "I have 8:30 AM or 1:00 PM. Which suits you?"}
+    assert found["read_out"] == (two if args else earliest)["read_out"]
+    assert "find_slots" in found["next_step"]
     assert "proposal_id" not in found
 
 
 async def test_no_free_time_says_to_offer_another_day(november: ClinicClient) -> None:
     found = await november.call("find_slots", {"service": "initial_assessment", "day": "sunday"})
     assert found["slots"] == []
-    assert "another day" in found["next_step"]
+    assert "another day" in found["read_out"]
 
 
 async def test_propose_then_confirm_creates_a_booking(clinic: ClinicClient) -> None:
@@ -377,3 +382,38 @@ async def test_two_free_times_or_fewer_come_back_as_they_are(clinic: ClinicClien
     assert _two_of([]) == []
     morning = [{"start": f"2026-10-20T{hour:02d}:00:00"} for hour in (8, 9, 10)]
     assert _two_of(morning) == morning[:2]
+
+
+@pytest.mark.parametrize("said", ["half past ten", "10:30", "10:30 AM", "ten thirty"])
+async def test_the_time_may_be_passed_on_as_the_caller_said_it(
+    november: ClinicClient, said: str
+) -> None:
+    found = await november.call(
+        "find_slots", {"service": "initial_assessment", "day": "wednesday", "time": said}
+    )
+    assert found["requested_time_free"] is True
+    assert found["summary"].endswith("at 10:30 AM")
+
+
+async def test_a_time_nobody_can_read_is_an_error(november: ClinicClient) -> None:
+    with pytest.raises(ToolError, match="half past ten"):
+        await november.call(
+            "find_slots", {"service": "initial_assessment", "day": "wednesday", "time": "soon"}
+        )
+
+
+@pytest.mark.parametrize(
+    ("part", "first"),
+    [
+        ("morning", "08:30"),
+        ("afternoon", "13:00"),
+        ("the afternoon", "13:00"),
+        ("two in the afternoon", "14:00"),
+    ],
+)
+async def test_after_takes_a_part_of_the_day(november: ClinicClient, part: str, first: str) -> None:
+    assert (await hours(november, after=part))[0] == first
+
+
+async def test_nothing_is_free_in_the_evening(november: ClinicClient) -> None:
+    assert await hours(november, after="evening") == []
