@@ -1,0 +1,137 @@
+# Repeats and long runs with the fake engines, started by hand:
+#
+#   gh workflow run on-demand.yml -f branch=<branch> -f repeat=20 \
+#     -f what="tests/eval/test_roundtrip.py -k end_to_end"
+#   gh workflow run on-demand.yml -f branch=<branch> -f kind=eval -f repeat=3 \
+#     -f livekit=true -f what="--suite smoke --llm scripted"
+#
+# Every run counts: one failure makes the job red, and nothing is tried again.
+# The output of every run is kept as an artifact for 14 days.
+
+name: On demand
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch, tag or commit to test
+        required: true
+        default: main
+      kind:
+        description: "tests: what is passed to pytest. eval: what is passed to duplex-eval run"
+        type: choice
+        options: [tests, eval]
+        default: tests
+      what:
+        description: The arguments, for example "tests/eval -k roundtrip" or "--suite smoke --llm scripted"
+        required: true
+      repeat:
+        description: How many times to run it (1 to 200)
+        required: true
+        default: "1"
+      livekit:
+        description: Start LiveKit first (an eval then calls a running agent over it)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      # Below Linux's ephemeral ports, so no outgoing connection can hold one.
+      DUPLEX_PORT_BASE: "20000"
+      # The scripts read the inputs from here. Written into a script directly,
+      # an input could add commands of its own.
+      KIND: ${{ inputs.kind }}
+      WHAT: ${{ inputs.what }}
+      REPEAT: ${{ inputs.repeat }}
+      LIVEKIT: ${{ inputs.livekit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.branch }}
+          persist-credentials: false
+      - name: uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.1"
+      - name: Python workspace
+        run: uv sync --all-packages --frozen
+      - name: ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+      - name: Cache the CI models
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/duplex/models
+          key: models-ci-${{ hashFiles('config/models.lock.toml') }}
+      - name: CI models (Silero and Smart Turn, about 11 MB)
+        run: uv run duplex models pull --profile ci
+      - name: Start LiveKit and Jaeger
+        if: inputs.livekit
+        run: make infra-up
+      - name: Run it
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/on-demand"
+          mkdir -p "$out"
+          if ! [[ "$REPEAT" =~ ^[0-9]{1,3}$ ]] || [ "$REPEAT" -lt 1 ] || [ "$REPEAT" -gt 200 ]; then
+            echo "repeat must be a number from 1 to 200, not '$REPEAT'" >&2
+            exit 2
+          fi
+          # Split as a shell would, without running anything.
+          python3 -c 'import os, shlex; print("\n".join(shlex.split(os.environ["WHAT"])))' > "$RUNNER_TEMP/words"
+          mapfile -t words < "$RUNNER_TEMP/words"
+
+          server=""
+          trap 'if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi' EXIT
+          transport=loopback
+          if [ "$LIVEKIT" = true ]; then
+            transport=livekit
+            # A missing server fails the livekit tests instead of skipping them.
+            export DUPLEX_REQUIRE_LIVEKIT=1
+          fi
+          if [ "$KIND" = eval ] && [ "$LIVEKIT" = true ]; then
+            eval "$(sh infra/ports.sh)"
+            # The day every suite is written for.
+            export CLINIC_TODAY=2026-11-02
+            uv run duplex serve --engines fake > "$out/agent.log" 2>&1 &
+            server=$!
+            for _ in $(seq 1 90); do
+              if curl -sf "http://127.0.0.1:${AGENT_PORT}/api/health" | grep -q '"ok":true'; then break; fi
+              sleep 1
+            done
+          fi
+
+          failed=0
+          for i in $(seq 1 "$REPEAT"); do
+            if [ "$KIND" = eval ]; then
+              command=(uv run duplex-eval run --engines fake --transport "$transport" --out "$out/run-$i" "${words[@]}")
+            else
+              command=(uv run pytest -q "${words[@]}")
+            fi
+            code=0
+            "${command[@]}" > "$out/run-$i.log" 2>&1 || code=$?
+            if [ "$code" -eq 0 ]; then
+              echo "run $i of $REPEAT: passed"
+            else
+              failed=$((failed + 1))
+              echo "run $i of $REPEAT: FAILED (exit $code)"
+              tail -n 40 "$out/run-$i.log"
+            fi
+          done
+          echo "$((REPEAT - failed)) of $REPEAT runs passed" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$failed" -eq 0 ]
+      - name: Keep the output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: on-demand
+          path: ${{ runner.temp }}/on-demand
+          retention-days: 14
+      - name: Stop LiveKit and Jaeger
+        if: always() && inputs.livekit
+        run: make infra-down
