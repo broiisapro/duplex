@@ -12,6 +12,7 @@ import pytest
 from duplex.agent.claims import (
     UNCONFIRMED_CLAIM_TEXT,
     claims_only_confirmed_changes,
+    claims_only_kinds,
     is_completion_claim,
 )
 from duplex.tools.policy import ToolPolicy
@@ -312,3 +313,44 @@ def test_details_before_the_verb_do_not_hide_a_claim(text: str) -> None:
 )
 def test_details_before_the_verb_do_not_make_a_claim(text: str) -> None:
     assert is_completion_claim(text) is False
+
+
+BOOKING = frozenset({"booking"})
+CANCELLATION = frozenset({"cancellation"})
+BOTH = BOOKING | CANCELLATION
+
+
+@pytest.mark.parametrize(
+    ("text", "kinds"),
+    [
+        ("The original booking is cancelled.", BOOKING),
+        ("You're booked for Wednesday, and your Tuesday appointment is cancelled.", BOOKING),
+        ("Your appointment has been moved.", BOOKING),
+        ("Your appointment has been moved.", CANCELLATION),
+        ("Your appointment is booked.", CANCELLATION),
+        ("It's cancelled. You're booked for Wednesday at four.", CANCELLATION),
+        ("You're all set.", frozenset()),
+    ],
+)
+def test_one_confirmed_change_does_not_cover_the_other_kind(
+    text: str, kinds: frozenset[str]
+) -> None:
+    assert not claims_only_kinds(text, kinds)
+
+
+@pytest.mark.parametrize(
+    ("text", "kinds"),
+    [
+        ("You're all set for Wednesday at four.", BOOKING),
+        ("It's confirmed for Wednesday at four.", BOOKING),
+        ("It's cancelled.", CANCELLATION),
+        ("Your cancellation is confirmed.", CANCELLATION),
+        ("Your booking has been cancelled.", CANCELLATION),
+        ("It's done.", CANCELLATION),
+        ("Your appointment has been moved.", BOTH),
+        ("You're booked for Wednesday, and your Tuesday appointment is cancelled.", BOTH),
+        ("You're all set. If you need to cancel it, just call us.", BOOKING),
+    ],
+)
+def test_a_claim_of_the_kind_that_was_confirmed_is_fine(text: str, kinds: frozenset[str]) -> None:
+    assert claims_only_kinds(text, kinds)

@@ -22,13 +22,18 @@ leaves one of them out, or names another, stays blocked.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import Final
 
 from duplex.asr.normalize import normalize_en
 from duplex.tools.policy import ConfirmedChange
 
-__all__ = ["UNCONFIRMED_CLAIM_TEXT", "claims_only_confirmed_changes", "is_completion_claim"]
+__all__ = [
+    "UNCONFIRMED_CLAIM_TEXT",
+    "claims_only_confirmed_changes",
+    "claims_only_kinds",
+    "is_completion_claim",
+]
 
 #: What the session says instead of an unconfirmed completion claim.
 UNCONFIRMED_CLAIM_TEXT: Final = "Just to be sure — that isn't done yet. Shall I go ahead?"
@@ -135,6 +140,7 @@ _WH_WORDS: Final[frozenset[str]] = frozenset(
     {"what", "when", "where", "which", "who", "whom", "whose", "why", "how", "is", "are", "was"}
 )
 _BOOKED_RE: Final = re.compile(r"\b(?:booked|confirmed|reserved|scheduled)\b")
+_BOOKED_ONLY_RE: Final = re.compile(r"\b(?:booked|reserved|scheduled)\b")
 _CANCELLED_RE: Final = re.compile(r"\bcancel")
 #: Changes whose result a sentence like "it's done" or "it's moved" doesn't say.
 _OTHER_CHANGE_RE: Final = re.compile(r"\b(?:moved|rescheduled|changed|switched)\b")
@@ -187,6 +193,29 @@ def is_completion_claim(text: str) -> bool:
         for sentence in _SENTENCE_SPLIT_RE.split(normalised)
         if sentence.strip()
     )
+
+
+def claims_only_kinds(text: str, kinds: Collection[str]) -> bool:
+    """Whether every claim in ``text`` is of a kind in ``kinds``.
+
+    ``kinds`` holds "booking" and "cancellation" as they were confirmed in this
+    turn. A new booking doesn't make "the old one is cancelled" true, and a
+    move is done only when both are. "You're all set" fits either.
+    """
+    return bool(kinds) and all(
+        _claimed_kinds(sentence) <= set(kinds)
+        for sentence in _SENTENCE_SPLIT_RE.split(_normalise(text))
+        if _sentence_claims_completion(sentence)
+    )
+
+
+def _claimed_kinds(sentence: str) -> set[str]:
+    if _OTHER_CHANGE_RE.search(sentence):
+        return {"booking", "cancellation"}
+    cancels = _CANCELLED_RE.search(sentence) is not None
+    # "Your cancellation is confirmed" is about the cancellation alone.
+    books = (_BOOKED_ONLY_RE if cancels else _BOOKED_RE).search(sentence) is not None
+    return {kind for kind, said in (("booking", books), ("cancellation", cancels)) if said}
 
 
 def claims_only_confirmed_changes(text: str, confirmed: Iterable[ConfirmedChange]) -> bool:
