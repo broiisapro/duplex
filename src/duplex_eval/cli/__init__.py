@@ -16,10 +16,13 @@ from duplex_eval.cli import (
     check,
     compare,
     datasets,
+    official,
+    ratelimit,
     report,
     roundtrip,
     run,
     scenarios,
+    soak,
     synth_cache,
 )
 
@@ -38,6 +41,9 @@ app.add_typer(scenarios.scenarios_app, name="scenarios")
 app.command("roundtrip")(roundtrip.roundtrip_command)
 app.command("compare")(compare.compare_command)
 app.command("synth-cache")(synth_cache.synth_cache_command)
+app.command("soak")(soak.soak_command)
+app.command("ratelimit-probe")(ratelimit.ratelimit_probe_command)
+app.command("official")(official.official_command)
 
 
 @app.callback(invoke_without_command=True)
