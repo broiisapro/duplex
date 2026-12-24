@@ -6,7 +6,7 @@ track and registers for the caller's audio and data-channel events. The caller
 end is whatever joins the same room (the browser client or the eval harness's
 Python caller).
 
-SDK facts this module relies on (measured in the wave-02 spike, decision K18):
+SDK facts this module relies on (measured with the scripts in ``spikes/livekit``):
 
 * ``rtc.AudioStream.from_track(track, sample_rate=16000, num_channels=1,
   frame_size_ms=20, capacity=N)`` delivers exactly 320-sample 16 kHz frames.
@@ -22,13 +22,13 @@ SDK facts this module relies on (measured in the wave-02 spike, decision K18):
 
 Everything that can be decided from the injected clock is: the inbound frame
 timestamp is the local monotonic time at receipt, and outbound playout is
-scheduled at ``max(now, buffer end)`` with the frozen 200 ms lookahead. The SDK
+scheduled at ``max(now, buffer end)`` with the fixed 200 ms lookahead. The SDK
 queue is never allowed to grow beyond 100 ms.
 
 Frame accounting (:meth:`LiveKitTransport.frame_counters`) counts the frames
 accepted by the audio source, the frames refused by the epoch/closed rules and
 the frames an intentional ``clear_playback()`` removed, for the agent server's
-per-session stats (decision K44).
+per-session stats.
 """
 
 from __future__ import annotations
@@ -90,15 +90,15 @@ atexit.register(_let_sdk_callbacks_finish)
 
 #: Reliable data-channel topic carrying the agent's server events.
 EVENTS_TOPIC: Final = "duplex.events"
-#: Inbound audio queue bound: 50 frames of 20 ms (frozen semantics).
+#: Inbound audio queue bound: 50 frames of 20 ms, as ``Transport`` requires.
 INBOUND_QUEUE_FRAMES: Final = 50
-#: Outbound playback lookahead: 200 ms (frozen semantics).
+#: Outbound playback lookahead: 200 ms, as ``Transport`` requires.
 PLAYBACK_LOOKAHEAD_NS: Final = 200_000_000
 #: One 20 ms frame at 24 kHz.
 OUTBOUND_FRAME_SAMPLES: Final = 480
 #: One 20 ms frame at 16 kHz.
 INBOUND_FRAME_SAMPLES: Final = 320
-#: The SDK audio queue stays short: Duplex's pacer owns the lookahead (K18).
+#: The SDK audio queue stays short: Duplex's pacer owns the lookahead.
 SDK_QUEUE_MS: Final = 100
 #: Client-to-agent events are bounded like the loopback's.
 CLIENT_QUEUE_MAX: Final = 256
@@ -481,7 +481,7 @@ class LiveKitTransport:
         self._outbound = keep
 
     def frame_counters(self) -> TransportFrameCounters:
-        """Accepted, dropped and cleared outbound frames (decision K44)."""
+        """Accepted, dropped and cleared outbound frames."""
         return self._frames.snapshot()
 
     def turn_frames(self) -> tuple[TurnFrames, ...]:

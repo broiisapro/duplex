@@ -1,9 +1,9 @@
 """The span tree and stage waterfall of a scripted turn (PRD FR-1.25).
 
 The exact numbers are asserted, not ranges: marks are injected on a
-``FakeClock`` and the stage definitions in interfaces.md section 1 are pure
-arithmetic.  The trace file is checked against the same data the
-``turn.metrics`` event would carry, so the two measurement paths cannot drift.
+``FakeClock`` and the stage definitions in ``turn_trace`` are pure arithmetic.
+The trace file is checked against the same data the ``turn.metrics`` event
+would carry, so the two measurement paths cannot drift.
 """
 
 from __future__ import annotations
@@ -303,7 +303,7 @@ def test_partial_turn_omits_missing_stages(tmp_path: Path) -> None:
 
 
 def test_partial_waterfall_serialises_as_a_partial_turn_metrics_event(tmp_path: Path) -> None:
-    """The tracer's partial waterfall is exactly what the event can carry (K44)."""
+    """The tracer's partial waterfall is exactly what the event can carry."""
     trace, clock, handle = make_trace(tmp_path)
     trace.begin_turn(0, user_text="Hello?")
     trace.mark("speech_end", 0, 500 * MS)
@@ -352,7 +352,7 @@ def test_out_of_order_marks_never_produce_negative_stages(tmp_path: Path) -> Non
     assert metrics.stages_ms["tts_first_audio"] == 0.0
     assert metrics.stages_ms["first_frame_out"] == 0.0
     assert metrics.v2v_server_ms == 100.0
-    # The written trace still satisfies the frozen schema's ordering rule.
+    # The written trace still satisfies the schema's ordering rule.
     trace_file = validate_trace(json.loads(_trace_path(tmp_path).read_text()))
     assert trace_file.turns[0].t.speech_end is not None
     handle.shutdown()

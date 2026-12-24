@@ -1,10 +1,10 @@
 """Outbound frame accounting: the transport ledger and the pacer's late frames.
 
-Decision K44 splits the numbers at the boundary that can see them: the pacer
-knows a frame's scheduled real-time slot, the transport knows which frames it
-refused and which an intentional ``clear_playback()`` removed. These tests
-drive both with a :class:`~duplex.core.clock.FakeClock`, so every count is a
-consequence of clock time, never of scheduler luck.
+Each number is counted where it can be seen: the pacer knows a frame's scheduled
+real-time slot, the transport knows which frames it refused and which an
+intentional ``clear_playback()`` removed. These tests drive both with a
+:class:`~duplex.core.clock.FakeClock`, so every count is a consequence of clock
+time, never of scheduler luck.
 """
 
 from __future__ import annotations
