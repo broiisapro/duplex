@@ -8,7 +8,7 @@ round trip per token instead of three per step. The tokens are the same.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -60,9 +60,17 @@ class GreedyWalk:
 
 
 def greedy_text(
-    model: Any, features: Any, length: int, *, lookahead: int = DEFAULT_LOOKAHEAD
+    model: Any,
+    features: Any,
+    length: int,
+    *,
+    lookahead: int = DEFAULT_LOOKAHEAD,
+    stop: Callable[[], bool] | None = None,
 ) -> str:
-    """Decode one utterance's encoder output (batch of one) to text."""
+    """Decode one utterance's encoder output (batch of one) to text.
+
+    ``stop`` is asked before every round trip; the text so far is returned.
+    """
     import mlx.core as mx
     from parakeet_mlx import tokenizer
 
@@ -70,7 +78,7 @@ def greedy_text(
     found: list[int] = []
     encoded = model.joint.enc(features)
     output, state = model.decoder(None, None)
-    while not walk.done:
+    while not walk.done and not (stop is not None and stop()):
         joined = encoded[:, walk.step : min(walk.step + lookahead, length)] + model.joint.pred(
             output.astype(features.dtype)
         )
