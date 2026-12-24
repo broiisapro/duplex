@@ -4,8 +4,9 @@ The session consumes three things implemented by other agents in the same
 wave: the ``Endpointer`` (agent-a, ``duplex.turn.endpointer``), the
 ``ToolPolicy`` (agent-d, ``duplex.tools.policy``) and the ``Tracer`` that the
 telemetry workstream implements in wave 04. Only the policy's
-``ConfirmedChange`` record is imported here -- the session is built against these ``Protocol`` shapes, and a mypy
-assignment test proves the real implementations conform once they are on main.
+``ConfirmedChange`` record is imported here -- the session is built against
+these ``Protocol`` shapes, and a mypy assignment test proves the real
+implementations conform once they are on main.
 
 Two typing notes, because the components live in modules that cannot be
 imported from here (they land on main in the same wave):
