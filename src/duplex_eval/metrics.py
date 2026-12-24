@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -75,6 +76,7 @@ __all__ = [
     "TurnLatency",
     "compute_metrics",
     "measure_call",
+    "normalize_fr",
     "percentiles",
     "window_level_dbfs",
 ]
@@ -137,6 +139,54 @@ _WEEKDAYS: Final = (
     "saturday",
     "sunday",
 )
+
+
+# --- French word-error normalization ----------------------------------------
+
+_FR_CURRENCY_WORDS: Final = {"$": "dollars", "\u20ac": "euros"}
+_FR_SYMBOL_WORDS: Final = {**_FR_CURRENCY_WORDS, "%": "pour cent"}
+#: A currency sign written before its amount ("$5"), not after one ("5 $").
+_FR_CURRENCY_FIRST_RE: Final = re.compile(
+    "(?<!\\d)(?<!\\d\\s)([$\u20ac])\\s*(\\d+(?:[\\s.,]\\d{3}(?!\\d))*(?:[.,]\\d+)?)"
+)
+#: Ligatures written out, and the modifier apostrophe (a letter to Unicode).
+_FR_SPELLING: Final = str.maketrans({"\u0153": "oe", "\u00e6": "ae", "\u02bc": " "})
+#: Digits grouped in thousands, by one space (plain or non-breaking), "," or "."
+#: with the next digits directly after it. "120, 105" is two numbers.
+_FR_THOUSANDS_RE: Final = re.compile(r"(?<!\w)(?<!\d[.,])\d{1,3}(?:[ \u00a0\u202f.,]\d{3})+(?!\d)")
+_FR_HOURS_RE: Final = re.compile(r"(?<!\S)(\d+) ?(?:heures?|h)(?![^\W\d_])")
+
+
+def normalize_fr(text: str) -> str:
+    """Canonical French form for word-error comparison; apply it once.
+
+    * NFC and case folding; accents are kept, "\u0153" and "\u00e6" are written "oe"
+      and "ae";
+    * apostrophes (typographic or plain), hyphens and all other punctuation
+      separate words: "l'assurance" -> "l assurance";
+    * "$" and "\u20ac" become "dollars" and "euros" after their amount, "%" becomes
+      "pour cent";
+    * digits stay digits and number words stay words; digits grouped in
+      thousands are joined ("10 000", "10,000", "10.000" -> "10000"), while a
+      decimal mark separates like other punctuation ("6,5" -> "6 5");
+    * "9 h", "9h", "9 heure" and "9 heures" all become "9 heures".
+
+    Not idempotent for numbers that punctuation keeps apart: "120, 105" gives
+    "120 105", and that on its own reads as one grouped number.
+    """
+    text = unicodedata.normalize("NFC", unicodedata.normalize("NFC", text).casefold())
+    text = _FR_CURRENCY_FIRST_RE.sub(lambda m: f"{m[2]} {_FR_CURRENCY_WORDS[m[1]]} ", text)
+    for symbol, word in _FR_SYMBOL_WORDS.items():
+        text = text.replace(symbol, f" {word} ")
+    # Before punctuation goes, so that a list of numbers is not joined.
+    text = _FR_THOUSANDS_RE.sub(lambda m: re.sub(r"\D", "", m[0]), text)
+    text = "".join(
+        char if char.isalnum() or unicodedata.category(char).startswith("M") else " "
+        for char in text.translate(_FR_SPELLING)
+    )
+    text = " ".join(text.split())
+    text = _FR_HOURS_RE.sub(r"\1 heures ", text)
+    return " ".join(text.split())
 
 
 # --- percentile arithmetic --------------------------------------------------
