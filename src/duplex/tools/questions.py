@@ -14,11 +14,14 @@ from __future__ import annotations
 import re
 from typing import Final
 
+from duplex.tools.french import plain_words
+
 __all__ = [
     "asked_topics",
     "asks_about_the_clinic",
     "asks_only_about_the_clinic",
     "faq_question",
+    "french_answer",
     "spoken_answer",
 ]
 
@@ -100,6 +103,50 @@ _TOPICS: Final[dict[str, tuple[str, str]]] = {
         r"|\bhow (?:do|can) i (?:contact|reach|call|email) (?:you|the clinic)\b",
     ),
 }
+_CLINIC_FR: Final = r"(?:vous|la clinique|le bureau)"
+#: The same questions in French, without accents, apostrophes and punctuation.
+_TOPICS_FR: Final[dict[str, str]] = {
+    "hours": r"\bheures? d ouverture\b|\b(?:vos|les) heures\b|\bhoraires?\b(?! de rendez)"
+    r"|\b(?:etes vous|vous etes|est elle|clinique est) (?:ouverte?s?|fermee?s?)\b"
+    r"|\b(?:ouvrez|fermez)(?: vous)?\b|\bvous (?:ouvrez|fermez)\b|\bclinique (?:ouvre|ferme)\b",
+    "location": r"\bou (?:etes vous|est ce que vous etes|se trouve|est (?:situee )?la clinique|vous trouvez)"
+    r"|\bou est ce que (?:la clinique|c est situe)|\bvous etes (?:ou|situes?)\b|\b(?:votre|l) adresse\b"
+    r"|\bcomment (?:je fais pour )?(?:se rendre|me rendre|venir|y aller)\b",
+    "parking": r"\bstationne\w*|\bparking\b|\bme garer\b|\bse garer\b",
+    "prices": r"\b(?:combien|c est combien)\b.{0,20}\b(?:coute\w*|pour|un|une|l|le|la)\b(?! (?:ca|cela|temps|heure))"
+    r"|\b(?:vos|les|quels sont les) (?:prix|tarifs)\b|\b(?:le )?(?:prix|tarif) (?:d|de|du|pour)\b",
+    "direct_billing": r"\bassurances?\b(?! maladie de)|\bassureurs?\b|\bfactur\w+ direct\w*|\breclamation\b",
+    "what_to_bring": r"\b(?:quoi|qu est ce que|que|quelque chose)\b.{0,25}\b(?:apporter|amener|porter|mettre)\b"
+    r"|\b(?:dois je|je dois|faut il)\b.{0,12}\b(?:apporter|amener)\b",
+    "cancellation_policy": r"\bpolitique d annulation\b|\bfrais d annulation\b|\bsi j(?: annule| arrive en retard| e manque)\b"
+    r"|\bannuler\b.{0,20}\b(?:sans frais|a la derniere minute)\b",
+    "first_visit": r"\b(?:premiere visite|premier rendez vous|premiere fois)\b.{0,30}\b(?:passe|deroule|dure)\w*"
+    r"|\b(?:passe|deroule)\w*\b.{0,30}\b(?:premiere visite|premier rendez vous|premiere fois)\b",
+    "accessibility": r"\bfauteuil roulant\b|\baccessible\b|\bascenseur\b|\bescaliers?\b|\bmobilite reduite\b",
+    "practitioners": r"\bqui travaille\b|\bvotre equipe\b|\bcombien de (?:physio|therapeute|masso)\w*"
+    r"|\bqui sont (?:les|vos) (?:physio|therapeute|masso)\w*",
+    "services": r"\bquels? (?:services|traitements|soins|types? de)\b|\b(?:vos|les) services\b"
+    rf"|\bqu est ce que {_CLINIC_FR} (?:offre\w*|fait\w*|propose\w*)\b",
+    "real_clinic": r"\b(?:vraie|veritable|fausse|fictive) clinique\b|\bclinique (?:reelle|fictive)\b"
+    r"|\bexiste\w* (?:vraiment|pour vrai)\b",
+    "payment": r"\bcomment\b.{0,20}\bpayer\b|\b(?:acceptez|prenez)(?: vous)?\b.{0,20}\b(?:cartes?|comptant|cash|debit|credit"
+    r"|visa|interac)\b|\bpayer (?:par|en|avec)\b",
+    "contact": r"\bvotre (?:numero|courriel|email|telephone)\b|\bcomment vous (?:joindre|contacter|rejoindre)\b",
+}
+_PATTERNS_FR: Final = {topic: re.compile(asked) for topic, asked in _TOPICS_FR.items()}
+_GENERAL_FR: Final = re.compile(
+    r"\b(?:avez vous|vous avez|offrez vous|vendez vous|traitez vous|parlez vous|est ce qu il y a|y a t il) "
+    r"(?:un|une|des|du|de l|les)\b"
+)
+_SCHEDULING_FR: Final = re.compile(
+    r"\b(?:\w+di|dimanche|demain|aujourd hui|matin|midi|soir|heures?|\d+|semaine|places?|rendez vous|disponib\w+"
+    r"|libres?|autres?|quelque chose|plus tard|plus tot|massages?|acupuncture|evaluations?|suivi"
+    r"|dana|priya|marcus|yusuf|reservation|creneaux?|trous?)\b"
+)
+_WANTS_MORE_FR: Final = re.compile(
+    r"\b(?:oui|ouais|non|d accord|attendez|(?<!d )(?:reserv|deplac|report)\w+|annulez|rendez vous (?:pour|avec|le|\w+di)"
+    r"|prendre (?:un )?rendez vous|je (?:voudrais|veux|prefere)|j aimerais|j ai besoin|libres?|disponib\w+)\b"
+)
 _PATTERNS: Final = {topic: re.compile(asked) for topic, (_, asked) in _TOPICS.items()}
 
 #: "Do you have a pool?": no known topic, but still a question about the clinic.
@@ -137,6 +184,13 @@ def asked_topics(text: str) -> tuple[str, ...]:
     """The facts about the clinic that ``text`` asks for, in the order they come up."""
     said = _plain(text)
     found = [(match.start(), topic) for topic, p in _PATTERNS.items() if (match := p.search(said))]
+    french = plain_words(text)
+    known = {topic for _, topic in found}
+    found += [
+        (match.start(), topic)
+        for topic, p in _PATTERNS_FR.items()
+        if topic not in known and (match := p.search(french))
+    ]
     return tuple(topic for _, topic in sorted(found))
 
 
@@ -144,12 +198,16 @@ def asks_about_the_clinic(text: str) -> bool:
     """Whether the clinic should be asked, even if it may not know the answer."""
     said = _plain(text)
     general = _GENERAL.search(said) is not None and _SCHEDULING.search(said) is None
+    french = plain_words(text)
+    if _GENERAL_FR.search(french) is not None and _SCHEDULING_FR.search(french) is None:
+        general = True
     return general or bool(asked_topics(text))
 
 
 def asks_only_about_the_clinic(text: str) -> bool:
     """Whether ``text`` is such a question, and the caller wants nothing else."""
-    return asks_about_the_clinic(text) and _WANTS_MORE.search(_plain(text)) is None
+    wants_more = _WANTS_MORE.search(_plain(text)) or _WANTS_MORE_FR.search(plain_words(text))
+    return asks_about_the_clinic(text) and wants_more is None
 
 
 def _plain(text: str) -> str:
@@ -185,3 +243,20 @@ def _prices(answer: str, asked: str) -> str:
     said = [f"{name} is {price}" for name, price in named]
     text = " and ".join([", ".join(said[:-1]), said[-1]] if len(said) > 1 else said)
     return f"{text[0].upper()}{text[1:]}, before tax."
+
+
+def french_answer(topic: str, answer: str, asked: str) -> str:
+    """The clinic's French ``answer``; of the price list, only what was ``asked`` for."""
+    if topic != "prices":
+        return answer
+    said = plain_words(asked)
+    items = re.findall(
+        r"([^\W\d][\w ]*?) (\d+ dollars)", answer.split(": ")[-1].replace(" et ", ", ")
+    )
+    exact = [item for item in items if plain_words(item[0]) in said]
+    groups = [g for g in ("massage", "evaluation", "suivi") if g in said]
+    named = exact or [item for item in items if any(g in plain_words(item[0]) for g in groups)]
+    if not named:
+        return answer
+    text = ", ".join(f"{name} : {price}" for name, price in named)
+    return f"{text[0].upper()}{text[1:]}, avant taxes."

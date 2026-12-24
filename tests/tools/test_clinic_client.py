@@ -13,9 +13,11 @@ import pytest
 from clinic.app import create_app
 from duplex.agent.claims import is_completion_claim
 from duplex.core.types import ToolError
-from duplex.tools.clinic_client import ClinicClient, _about, _done, _mask_phone, _two_of
+from duplex.tools.clinic_client import ClinicClient, _mask_phone, _two_of
+from duplex.tools.read_outs import read_outs
 from duplex.tts.chunker import SentenceChunker
 
+SAY = read_outs("en")
 TODAY = date(2026, 10, 18)  # a Sunday; Tuesday is the 20th
 BASE = "http://clinic.test"
 
@@ -486,7 +488,7 @@ async def test_the_price_list_is_read_once(
 
 
 def test_a_price_with_cents_is_spoken_in_full() -> None:
-    assert _about({"name": "Massage", "duration_min": 30, "price_cents": 7250}) == (
+    assert SAY.about({"name": "Massage", "duration_min": 30, "price_cents": 7250}) == (
         "Massage takes 30 minutes and costs 72 dollars and 50 cents."
     )
 
@@ -566,7 +568,7 @@ async def test_the_sentences_are_spoken_in_one_piece(clinic: ClinicClient) -> No
     names = [p["name"] for p in (await clinic.call("get_services", {}))["practitioners"]]
     for name in names:
         when = f"an Initial Assessment with {name} on Wednesday, November 4 at 10:30 AM"
-        booked, cancelled = _done(when, cancelled=False), _done(when, cancelled=True)
+        booked, cancelled = SAY.done(when, cancelled=False), SAY.done(when, cancelled=True)
         assert pieces(f"{booked} {ANYTHING_ELSE}") == [booked, ANYTHING_ELSE]
         assert pieces(f"{cancelled} {ANYTHING_ELSE}") == [cancelled, ANYTHING_ELSE]
 
@@ -599,7 +601,10 @@ async def test_the_first_half_of_a_move_says_to_go_on(clinic: ClinicClient) -> N
     done = await clinic.call(
         "confirm_cancellation", {"booking_id": booking_id, "proposal_id": old["proposal_id"]}
     )
-    new, before = _done(found["summary"], cancelled=False), _done(old["summary"], cancelled=True)
+    new, before = (
+        SAY.done(found["summary"], cancelled=False),
+        SAY.done(old["summary"], cancelled=True),
+    )
     assert done["read_out"] == f"{new} {before} {ANYTHING_ELSE}"
 
 
@@ -642,7 +647,7 @@ async def test_a_lost_connection_halfway_names_the_new_appointment(
             "confirm_cancellation", {"booking_id": booking_id, "proposal_id": "prop_1"}
         )
     assert "not known" in failed.value.message
-    assert _done(found["summary"], cancelled=False) in failed.value.message
+    assert SAY.done(found["summary"], cancelled=False) in failed.value.message
     assert "both" not in failed.value.message
 
 
