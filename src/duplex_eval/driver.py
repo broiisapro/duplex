@@ -44,6 +44,7 @@ from duplex.audio.frames import frame_dbfs
 from duplex.audio.resample import resample
 from duplex.core.clock import Clock
 from duplex.core.events import (
+    AgentStateEvent,
     AgentTextEvent,
     ServerEvent,
     SessionEndEvent,
@@ -57,6 +58,7 @@ from duplex_eval.synth import CallerClip, CallerSynthesizer
 
 __all__ = [
     "AGENT_SILENCE_HANGOVER_MS",
+    "ANSWER_PATIENCE_MS",
     "DEFAULT_TIMEOUT_S",
     "ECHO_DELAY_MS",
     "ECHO_GAIN_DB",
@@ -85,8 +87,10 @@ AGENT_SAMPLE_RATE: Final = 24_000
 SPEECH_THRESHOLD_DBFS: Final = -45.0
 #: Silence needed to close an agent speech run (bridges 20 ms dropouts).
 AGENT_SILENCE_HANGOVER_MS: Final = 100.0
-#: Wait this long after all scenario turns for the agent's final response.
+#: After the last turn has been answered, hang up when it stays quiet this long.
 TAIL_SILENCE_MS: Final = 1_500.0
+#: How long the caller waits for an answer to begin before giving up on it.
+ANSWER_PATIENCE_MS: Final = 10_000.0
 #: Default whole-call timeout.
 DEFAULT_TIMEOUT_S: Final = 120.0
 #: If the agent never becomes audible after ``session.ready``, start turn 1
@@ -248,6 +252,10 @@ class _RunState:
 
     next_frame: int = 0
     last_injection_end_ns: int | None = None
+    #: When the caller finished the turn that still has no answer.
+    unanswered_since_ns: int | None = None
+    #: The agent said it is thinking or speaking, and hasn't said it is done.
+    agent_busy: bool = False
     sent_frames: int = 0
     late_frames: int = 0
     injections: list[_Injection] = field(default_factory=list)
@@ -257,6 +265,8 @@ class _RunState:
 
     # Agent speech-run tracking (caller-clock ns, from received frames).
     run_start_ns: int | None = None
+    #: Like ``run_start_ns``, but kept after the run ends.
+    last_run_start_ns: int | None = None
     run_start_frame: int | None = None
     last_voiced_end_ns: int | None = None
     last_voiced_frame: int | None = None
@@ -518,6 +528,8 @@ class ScenarioDriver:
             await self._wait_change(state)
         if injection.done.is_set():
             state.last_injection_end_ns = self._clock.now_ns()
+            if planned.kind in ("turn", "interruption"):
+                state.unanswered_since_ns = state.last_injection_end_ns
             state.wake_now()
 
     async def _clip_for(self, text: str) -> CallerClip:
@@ -558,6 +570,7 @@ class ScenarioDriver:
         if level > SPEECH_THRESHOLD_DBFS:
             if state.run_start_ns is None:
                 state.run_start_ns = t_ns
+                state.last_run_start_ns = t_ns
                 state.run_start_frame = frame_index
                 state.agent_runs += 1
             state.last_voiced_end_ns = t_ns + FRAME_NS
@@ -607,6 +620,8 @@ class ScenarioDriver:
                 state.note_ready(t_ns)
             elif isinstance(event, AgentTextEvent):
                 state.chunk_events.append((t_ns, event))
+            elif isinstance(event, AgentStateEvent):
+                state.agent_busy = event.state in ("thinking", "speaking")
             elif isinstance(event, SessionEndEvent):
                 state.note_end(event.reason, t_ns)
                 return
@@ -625,7 +640,10 @@ class ScenarioDriver:
     async def _await_agent_offset(self, offset_ms: int, state: _RunState) -> None:
         offset_ns = int(offset_ms * 1_000_000)
         while not state.finished.is_set():
-            if self._agent_spoke_since_caller(state):
+            if self._answer_pending(state):
+                if self._gave_up(state, self._clock.now_ns()):
+                    return
+            elif self._agent_spoke_since_caller(state):
                 target = (state.run_start_ns or 0) + offset_ns
                 if self._clock.now_ns() >= target:
                     return
@@ -636,8 +654,11 @@ class ScenarioDriver:
         grace_ns = int(READY_GRACE_MS * 1_000_000)
         while not state.finished.is_set():
             now = self._clock.now_ns()
-            if self._agent_spoke_since_caller(state) and state.last_voiced_end_ns is not None:
-                if now >= state.last_voiced_end_ns + silence_ns:
+            if self._answer_pending(state):
+                if self._gave_up(state, now):
+                    return
+            elif state.last_voiced_end_ns is not None:
+                if now >= state.last_voiced_end_ns + silence_ns and self._agent_done(state, now):
                     return
             elif state.ready_ns is not None and now - state.ready_ns >= grace_ns:
                 # The disclosure was probably missed while joining; speak anyway.
@@ -647,19 +668,61 @@ class ScenarioDriver:
     async def _wait_tail(self, state: _RunState) -> None:
         while not state.finished.is_set():
             now = self._clock.now_ns()
-            if not self._agent_spoke_since_caller(state):
-                if state.last_injection_end_ns is not None:
-                    if now - state.last_injection_end_ns >= self._tail_ns:
-                        return
-                elif now - state.started_ns >= self._tail_ns:
+            if self._answer_pending(state):
+                if self._gave_up(state, now):
                     return
-            elif (
-                state.last_voiced_end_ns is not None
-                and now >= state.last_voiced_end_ns + self._tail_ns
-                and state.run_start_ns is None
-            ):
-                return
+            elif state.run_start_ns is None:
+                quiet_since = max(
+                    state.started_ns,
+                    state.last_injection_end_ns or 0,
+                    state.last_voiced_end_ns or 0,
+                )
+                if now >= quiet_since + self._tail_ns and self._agent_done(state, now):
+                    return
             await self._wait_change(state)
+
+    def _answer_pending(self, state: _RunState) -> bool:
+        """True while the agent hasn't answered the caller's last real turn.
+
+        Backchannels and noise ask for nothing, so they never start a wait.
+        """
+        since = state.unanswered_since_ns
+        if since is None:
+            return False
+        # Speech that began before the caller finished is not the answer.
+        answered = state.last_run_start_ns is not None and state.last_run_start_ns > since
+        if answered:
+            state.unanswered_since_ns = None
+        return not answered
+
+    def _gave_up(self, state: _RunState, now: int) -> bool:
+        """Stop waiting for an answer that never came, and say so in the record."""
+        since = state.unanswered_since_ns
+        if since is None or now < since + int(ANSWER_PATIENCE_MS * 1_000_000):
+            return False
+        self._note_unanswered(state, "answer")
+        state.unanswered_since_ns = None
+        return True
+
+    def _agent_done(self, state: _RunState, now: int) -> bool:
+        """False while a quiet agent still has more to say, up to a limit.
+
+        "One moment, let me check." is followed by silence, but a caller waits
+        for the rest. The agent's own state says whether there is any.
+        """
+        if not state.agent_busy or state.last_voiced_end_ns is None:
+            return True
+        if now < state.last_voiced_end_ns + int(ANSWER_PATIENCE_MS * 1_000_000):
+            return False
+        self._note_unanswered(state, "finish answering")
+        state.agent_busy = False
+        return True
+
+    def _note_unanswered(self, state: _RunState, what: str) -> None:
+        turn = sum(u.kind in ("turn", "interruption") for u in state.injected)
+        state.errors.append(
+            f"the agent didn't {what} caller turn {turn} within {ANSWER_PATIENCE_MS / 1000:.0f} s"
+        )
 
     def _agent_spoke_since_caller(self, state: _RunState) -> bool:
         """True when the current/last agent speech began after the caller's last turn."""
