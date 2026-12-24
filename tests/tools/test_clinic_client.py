@@ -567,6 +567,18 @@ async def test_the_first_half_of_a_move_says_to_go_on(clinic: ClinicClient) -> N
     assert done["read_out"] == f"{new} {before} {ANYTHING_ELSE}"
 
 
+async def test_a_move_cut_off_halfway_still_says_to_go_on(clinic: ClinicClient) -> None:
+    """The caller spoke before the second half, so the model confirms the first one again."""
+    booking_id, found, first = await start_move(clinic)
+    again = await clinic.call("confirm_booking", {"proposal_id": found["proposal_id"]})
+    assert again == first
+    old = {"booking_id": booking_id, "proposal_id": found["cancellation"]["proposal_id"]}
+    await clinic.call("confirm_cancellation", old)
+    after = await clinic.call("confirm_booking", {"proposal_id": found["proposal_id"]})
+    assert after["read_out"].startswith("You're booked with")
+    assert "confirm_cancellation" not in after["next_step"]
+
+
 async def test_half_a_move_names_both_appointments(clinic: ClinicClient) -> None:
     booking_id, found, _ = await start_move(clinic)
     with pytest.raises(ToolError) as failed:

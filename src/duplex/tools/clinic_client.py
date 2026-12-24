@@ -344,7 +344,8 @@ class ClinicClient:
         proposal_id = _required_string(args, "confirm_booking", "proposal_id")
         body = {"proposal_id": proposal_id}
         booked = _as_object(await self._request("POST", "/bookings/confirm", json_body=body))
-        move = self._moves.pop(proposal_id, None)
+        # Kept until the old one is cancelled: after an interruption this can come again.
+        move = self._moves.get(proposal_id)
         if move is not None:
             self._half_moved[move.booking_id] = move
             finish = _FINISH_THE_MOVE.format(booking_id=move.booking_id, old=move.old_proposal)
@@ -381,6 +382,9 @@ class ClinicClient:
                 stands += " " + _BOTH_STAND.format(new=move.new_summary, old=old)
             raise ToolError(error.code, f"{error.message}. {stands}") from error
         self._half_moved.pop(booking_id, None)
+        for new, planned in list(self._moves.items()):
+            if planned.booking_id == booking_id:
+                del self._moves[new]
         parts = [_done(self._summaries.get(proposal_id, ""), cancelled=True)]
         if move is not None:
             parts.insert(0, _done(move.new_summary, cancelled=False))
