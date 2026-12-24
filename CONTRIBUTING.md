@@ -25,7 +25,7 @@ make web                                    # web type check, lint, tests and bu
 
 - `make e2e-fake` runs the calls through a real LiveKit server with stand-in engines.
 - `cd web && pnpm e2e` runs the browser tests while `make dev-fake` is running. Once, before the first time: `cd web && pnpm exec playwright install chromium`.
-- `make test-mlx` runs the tests that need the real models.
+- Plain `pytest` leaves out the tests that need the real models. Run those with `make test-mlx`. If you pass your own `-m`, add `and not mlx` to it.
 
 Run `pnpm` from inside `web/`; from the repository root it may pick a different version and stop.
 
