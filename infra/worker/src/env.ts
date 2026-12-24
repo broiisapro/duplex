@@ -1,0 +1,12 @@
+import type { Calls } from "./calls.ts";
+
+export interface Env {
+  CALLS: DurableObjectNamespace<Calls>;
+  ALLOWED_ORIGIN: string;
+  /** The wss:// address of the LiveKit project. */
+  LIVEKIT_URL: string;
+  LIVEKIT_API_KEY: string;
+  LIVEKIT_API_SECRET: string;
+  TURNSTILE_SECRET: string;
+  HEARTBEAT_SECRET: string;
+}
