@@ -107,6 +107,8 @@ CHUNK_GRACE_MS: Final = 200.0
 #: Echo-leak mix (the PRD's acoustic echo scenario).
 ECHO_GAIN_DB: Final = -20.0
 ECHO_DELAY_MS: Final = 60.0
+#: Agent audio this much late is uneven arrival, not a pause in its speech.
+ECHO_JITTER_SAMPLES: Final = round(0.04 * SAMPLE_RATE)
 
 type UtteranceKind = Literal["turn", "interruption", "backchannel", "noise"]
 
@@ -311,11 +313,19 @@ class _RunState:
             self.finished.set()
             self.wake_now()
 
-    def write_agent16(self, pcm: NDArray[np.int16]) -> None:
-        end = min(self.agent16_len + pcm.size, self.agent16.size)
-        if end <= self.agent16_len:
+    def write_agent16(self, pcm: NDArray[np.int16], t_ns: int) -> None:
+        """Keep what the agent said at the time it arrived, for the echo.
+
+        No audio arrives while the agent is silent, so the gaps count. A frame
+        that is only a little late follows the one before it without a hole.
+        """
+        start = round((t_ns - self.t0_ns) * SAMPLE_RATE / 1_000_000_000)
+        if start - self.agent16_len <= ECHO_JITTER_SAMPLES:
+            start = self.agent16_len
+        end = min(start + pcm.size, self.agent16.size)
+        if end <= start:
             return
-        self.agent16[self.agent16_len : end] = pcm[: end - self.agent16_len]
+        self.agent16[start:end] = pcm[: end - start]
         self.agent16_len = end
 
     def outcome(self) -> DriverOutcome:
@@ -597,7 +607,9 @@ class ScenarioDriver:
             )
             state.frame_parts.append(frame.pcm)
             if self._echo and frame.sample_rate == AGENT_SAMPLE_RATE:
-                state.write_agent16(resample(frame.pcm, AGENT_SAMPLE_RATE, SAMPLE_RATE))
+                state.write_agent16(
+                    resample(frame.pcm, AGENT_SAMPLE_RATE, SAMPLE_RATE), frame.t_mono_ns
+                )
             self._on_agent_audio(frame.t_mono_ns, level, frame_index, state)
             state.wake_now()
 

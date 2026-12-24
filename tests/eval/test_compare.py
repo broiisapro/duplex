@@ -141,3 +141,28 @@ def test_one_folder_is_not_a_comparison(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert "two or more" in result.stderr
+
+
+def test_a_phone_run_and_a_webrtc_run_give_rows_for_both(tmp_path: Path) -> None:
+    engines = {"asr": "parakeet", "llm": "mlx", "tts": "kokoro"}
+    webrtc = _folder(tmp_path, "webrtc", suite="sip-core", engines=engines)
+    phone = _folder(
+        tmp_path,
+        "sip",
+        suite="sip-core",
+        engines={**engines, "transport": "sip"},
+        metrics={
+            "v2v_ms": {"p50": 900.0, "p95": 1400.0, "n": 40},
+            "caller_wer": 0.2,
+            "task_success_rate": 0.75,
+        },
+    )
+
+    result = runner.invoke(app, ["compare", webrtc, phone])
+
+    assert result.exit_code == 0, result.output
+    rows = _rows(result.output)
+    assert rows["Transport"] == ["livekit", "sip"]
+    assert rows["Voice-to-voice p95"] == ["1200.0 ms", "1400.0 ms"]
+    assert rows["Caller WER"] == ["—", "20.0%"]
+    assert "like for like" not in result.output

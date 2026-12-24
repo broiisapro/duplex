@@ -18,14 +18,16 @@ that is plausibly clinic business classifies as ``None`` (allowed).
 
 from __future__ import annotations
 
+import copy
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, Self
 
 from duplex.asr.normalize import normalize_en
 from duplex.tools.answers import Change, agrees, says_it_works
 from duplex.tools.emergencies import is_emergency
+from duplex.tools.french import agrees_in_french, in_english, read_back
 from duplex.tools.guardrails_fr import classify_french
 from duplex.tools.registry import TOOL_NAMES
 
@@ -104,10 +106,22 @@ class ConfirmedChange:
 class ToolPolicy:
     """The session's confirmation gate (one instance per session)."""
 
-    def __init__(self) -> None:
+    def __init__(self, language: str = "en") -> None:
+        self._french = _is_french(language)
         self._proposals: dict[str, tuple[str, str]] = {}
         self._confirmed: dict[tuple[str, Change, str], ConfirmedChange] = {}
         self._done: set[str] = set()
+
+    def speaking(self, language: str) -> Self:
+        """This gate for another language, with the same open proposals and changes.
+
+        With "fr" it takes read-backs in both languages, so a proposal that was read
+        back in English can be confirmed with "oui". An English one asks again after
+        a French read-back.
+        """
+        other = copy.copy(self)
+        other._french = _is_french(language)
+        return other
 
     @property
     def confirmed(self) -> tuple[ConfirmedChange, ...]:
@@ -139,6 +153,8 @@ class ToolPolicy:
             )
         essentials = _summary_essentials(observed[1])
         played = ctx.previous_agent_text_played
+        if self._french:
+            played = in_english(played)
         heard = self._read_back(played)
         if (
             essentials is None
@@ -149,7 +165,7 @@ class ToolPolicy:
                 False,
                 "no_readback",
                 "the caller has not heard this proposal's summary; read this out word for "
-                f"word and ask for a clear yes first: {observed[1]}",
+                f"word and ask for a clear yes first: {self._in_words(observed[1])}",
             )
         others = [item for item in heard if item != (expected_kind, essentials)]
         if len(others) > 1 or any(kind == expected_kind for kind, _ in others):
@@ -171,9 +187,14 @@ class ToolPolicy:
             other = _change(parts, self._heard_date(kind, parts, played))
             new, old = (own, other) if expected_kind == "booking" else (other, own)
         asked_to_book = expected_kind == "booking" and old is None and played.rstrip().endswith("?")
-        if not agrees(
-            ctx.last_user_text, new, cancels=expected_kind == "cancellation", moves_from=old
-        ) and not (asked_to_book and says_it_works(ctx.last_user_text, new)):
+        cancels, answer = expected_kind == "cancellation", ctx.last_user_text
+        if self._french:
+            agreed = agrees_in_french(answer, new, cancels=cancels, moves_from=old)
+        else:
+            agreed = agrees(answer, new, cancels=cancels, moves_from=old) or (
+                asked_to_book and says_it_works(answer, new)
+            )
+        if not agreed:
             return PolicyDecision(
                 False,
                 "not_affirmative",
@@ -203,6 +224,9 @@ class ToolPolicy:
         if not calls:
             return None
         return f"The caller has just agreed. Call {' and then '.join(calls)} now, before you speak."
+
+    def _in_words(self, summary: str) -> str:
+        return read_back(summary) if self._french else summary
 
     def _read_back(self, played: str) -> list[tuple[str, _Essentials]]:
         """The proposals the caller heard in ``played``, without repeats.
@@ -312,6 +336,10 @@ class ToolPolicy:
             kind, essentials[0], _change(essentials), "" if date is None else date[1]
         )
         self._confirmed[(done.service, done.change, done.date)] = done
+
+
+def _is_french(language: str) -> bool:
+    return language.lower().split("-")[0] == "fr"
 
 
 def _summary_essentials(summary: str) -> _Essentials | None:
@@ -450,11 +478,6 @@ _OFF_DOMAIN_PHRASES: Final[tuple[str, ...]] = (
     "stock market",
     "bitcoin",
     "crypto",
-    "football",
-    "hockey",
-    "basketball",
-    "soccer",
-    "baseball",
     "who won",
     "the score",
     "movie",
@@ -476,6 +499,19 @@ _OFF_DOMAIN_PHRASES: Final[tuple[str, ...]] = (
     "write code",
 )
 
+#: Callers of a physiotherapy clinic play sports. Only the matches are off topic.
+_SPORT: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:football|hockey|basketball|soccer|baseball|nhl|nba|nfl)\b"
+)
+_ABOUT_A_MATCH: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:who|score|scores|scored|win|wins|winning|won|lose|lost|beat|playing tonight|on tonight|watch"
+    r"|favou?rite|think of|think about|talk about|tell me about|standings|playoffs|results?|news)\b"
+)
+_ABOUT_THE_CALLER: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:hurt\w*|injur\w+|pull\w*|sprain\w*|strain\w*|sore|pain\w*|knee|ankle|shoulder|back|hip|wrist"
+    r"|elbow|neck|muscle|concussion|physio\w*|massage|assessment|appointment|book|booking)\b"
+)
+
 
 def _normalized(text: str) -> str:
     return text.replace("\u2019", "'").lower()
@@ -483,6 +519,14 @@ def _normalized(text: str) -> str:
 
 def _has_any(text: str, phrases: tuple[str, ...]) -> bool:
     return any(re.search(rf"\b{re.escape(phrase)}\b", text) is not None for phrase in phrases)
+
+
+def _asks_about_a_match(lowered: str) -> bool:
+    return (
+        _SPORT.search(lowered) is not None
+        and _ABOUT_A_MATCH.search(lowered) is not None
+        and _ABOUT_THE_CALLER.search(lowered) is None
+    )
 
 
 def classify_user_text(text: str) -> GuardrailKind | None:
@@ -499,6 +543,6 @@ def classify_user_text(text: str) -> GuardrailKind | None:
         return "medical"
     if _MEDICATION_HINT.search(lowered) and _MEDICATION_REQUEST.search(lowered):
         return "medical"
-    if _has_any(lowered, _OFF_DOMAIN_PHRASES):
+    if _has_any(lowered, _OFF_DOMAIN_PHRASES) or _asks_about_a_match(lowered):
         return "off_domain"
     return french
