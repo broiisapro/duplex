@@ -125,6 +125,42 @@ HTTP API: `POST /api/session {voice?} → {session_id, room, token, livekit_url}
 - `loop_lag_p99_ms`, `rss_mb`, and `open_files` and `tasks` as in `runtime`, for the whole server process
 - `turns`, one entry per turn with audio: `turn_id`, `frames_out`, `played_ms` (without what an interruption cleared), `heard_ms` (also without the silence before the first and after the last audible frame) and `loud_ms` (also without the silence in between)
 
+## Phone calls
+
+`duplex dev --phone` also answers calls from a phone app on the same network. There is no phone number and no provider; [telephony.md](telephony.md) has the steps.
+
+- `infra/compose.sip.yml` adds LiveKit's phone service, and the Redis it needs, to the local stack.
+- The phone service puts each call into a room of its own. The room is named after the number that was called plus a random part, and the caller's number is hidden, so it doesn't reach session ids, logs or traces.
+- The agent looks for new rooms every second and joins each one once. From there the call runs like a web call.
+- Phone apps want to log in before they show a call screen. The agent accepts any login, which gives no rights and stores nothing.
+
+## The public demo
+
+The public page lets a visitor make one short call to a computer at home. It isn't deployed yet.
+
+```
+ public page ──── status, human check, token ────► Cloudflare Worker (infra/worker)
+      │                                                  ▲
+      │ audio and events                                 │ heartbeat every 30 s
+      ▼                                                  │
+   LiveKit ◄──────────── joins new rooms ────────── duplex host --public
+```
+
+- The Worker checks that the visitor is human, applies the limits (per address, per call, at once and per month; [its README](../infra/worker/README.md) has the numbers) and hands out a token for one room.
+- `duplex host --public` makes outgoing connections only and uses the local models only. It asks LiveKit for new rooms every second, takes two calls at once and ends each after three minutes. It sends no heartbeat while LiveKit can't be reached, so the page doesn't say it is online when nobody could answer.
+- No sound is saved. The trace of each call, with what both sides said, stays in `runs/` on the answering computer.
+
+## Early replies
+
+`speculative` in `config/agent.toml` is off by default. When it is on, the model starts on the latest partial transcript during the silence after the caller's words, before the turn is decided. Nothing is spoken, no tool runs and nothing enters the history until the turn is committed and the final transcript has the same words; otherwise the reply is thrown away. It trades model time, which all calls share, for a faster answer.
+
+## Comparisons
+
+Two other agents answer the same API, so the same test callers can call them and Duplex:
+
+- [`baselines/livekit_agents`](../baselines/livekit_agents/README.md): the same clinic agent on LiveKit Agents, with the same speech recognition, language model, voice, prompt and tools.
+- [`baselines/moshi`](../baselines/moshi/README.md): Moshi, one speech-to-speech model in place of the three. It is a project of its own because it needs older libraries, and `python -m duplex.s2s` runs it on the agent's port. It has no tools, doesn't say that it is an AI and nothing checks what it says, so it is for test callers only.
+
 ## Shared interfaces
 
 These shapes are fixed: both sides implement them exactly, and the
@@ -154,7 +190,7 @@ contract suites and mypy conformance tests fail if they drift.
 | AD9 | Shared schemas | pydantic v2 models → JSON Schema in `schemas/` → generated TypeScript in `web/src/gen/` | Hand-written TypeScript mirrors; protobuf |
 | AD10 | Eval caller | Headless LiveKit Python SDK participant plus an in-process loopback caller | Playwright browser caller; direct audio injection into the agent |
 | AD11 | LLM default | Local MLX `Qwen3-4B-Instruct-2507-4bit`; remote OpenAI-compatible provider behind the terms gate | Remote provider by default; 8B local model |
-| AD12 | CI | GitHub's hosted Linux ARM64 runners (`ubuntu-24.04-arm`); fake engines with the real Silero and Smart Turn models; a last job, `required`, is red unless every other job passed; tests with the real MLX models run by hand on a Mac (`make models-smoke`) | Self-hosted Mac runners (unsafe on a public repository); hosted macOS runners (no usable Apple GPU for the models) |
+| AD12 | CI | GitHub's hosted Linux ARM64 runners (`ubuntu-24.04-arm`); fake engines with the real Silero and Smart Turn models; a last job, `required`, is red unless every other job passed; tests with the real MLX models are started by hand on a Mac (`make models-smoke`); the language model also runs on GitHub's macOS runners, started by hand (`on-demand.yml`), where it is far slower, so no time measured there counts | Self-hosted Mac runners (unsafe on a public repository) |
 | AD13 | Session state | In memory per session; traces to gitignored `runs/` | Database-backed sessions; persistent transcripts |
 | AD14 | Concurrency honesty | One shared model set; admission control at 8 sessions (429); per-stage queue wait reported | Extrapolated results; hiding the 8-session row |
 
