@@ -20,6 +20,7 @@ __all__ = [
     "DISCLOSURE_TEXT",
     "EMERGENCY_TEXT",
     "FILLER_TEXT",
+    "NO_REPLY_TEXT",
     "RECORDING_NOTICE",
     "system_prompt",
 ]
@@ -32,6 +33,10 @@ DISCLOSURE_TEXT: Final[str] = (
 
 #: Spoken before a tool that may take longer than 300 ms (FR-1.16).
 FILLER_TEXT: Final[str] = "One moment, let me check."
+
+#: Spoken when a turn would otherwise end without an answer: the model failed,
+#: said nothing after a tool, or kept calling tools.
+NO_REPLY_TEXT: Final[str] = "Sorry, I didn't manage that. Could you say it again?"
 
 #: Spoken verbatim on an emergency, immediately before ``end_call`` (FR-1.18).
 EMERGENCY_TEXT: Final[str] = (

@@ -14,6 +14,10 @@ Engine profiles:
   caller turns, ``FakeTTS`` and the injected LLM/tool backend. This exercises
   the real session machinery -- VAD, endpointer, barge-in, playback pacing,
   history -- without a model.
+* the *live model* engines (:func:`load_live_engines`) script only the caller's
+  words. The voice detector, the end-of-turn model, the agent settings and the
+  clinic are the real ones, and every call gets its own language model
+  provider. The agent's voice stays the fast fake.
 * ``real`` uses agent g's ``load_engines``/``build_session`` factory; a missing
   factory is a clear error, never a silent downgrade.
 """
@@ -23,12 +27,14 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import date
 from typing import TYPE_CHECKING, Any, Literal
 
 from duplex.agent.config import SessionConfig
 from duplex.agent.ports import NullTracer, ToolPolicyPort, Tracer
 from duplex.agent.session import AgentSession
+from duplex.core.cancel import CancelToken
 from duplex.core.clock import Clock
 from duplex.core.config import Settings
 from duplex.core.protocols import (
@@ -39,6 +45,7 @@ from duplex.core.protocols import (
     TurnDetector,
     VADEngine,
 )
+from duplex.core.types import Message
 from duplex.schemas.scenario import Scenario
 from duplex.testing.fakes import (
     FakeASR,
@@ -55,16 +62,19 @@ from duplex_eval.driver import DriverOutcome, Hearer, ScenarioDriver, TurnSource
 from duplex_eval.synth import CallerSynthesizer
 
 if TYPE_CHECKING:
+    from duplex.agent.factory import EngineSet
     from duplex_eval.records import CallRecord
 
 __all__ = [
     "DEFAULT_CLINIC_TODAY",
     "EngineProfile",
+    "LiveEngines",
     "LoopbackCall",
     "LoopbackCaller",
     "LoopbackEngines",
     "build_loopback_record",
     "fake_engines_for",
+    "load_live_engines",
 ]
 
 #: Energy threshold for the fake VAD: the fake caller tone peaks at 6000.
@@ -87,6 +97,8 @@ class LoopbackEngines:
     tools: ToolBackend
     policy: ToolPolicyPort = field(default_factory=ToolPolicy)
     endpointer_config: EndpointerConfig = field(default_factory=EndpointerConfig)
+    #: The agent settings to run with; ``None`` uses the loopback defaults.
+    session_config: SessionConfig | None = None
 
     async def aclose(self) -> None:
         """Close a tool backend that owns network resources (the clinic client)."""
@@ -124,6 +136,91 @@ def fake_engines_for(
         vad=FakeVAD(energy_threshold=FAKE_VAD_THRESHOLD),
         detector=FakeTurnDetector((1.0,)),
         tools=tools if tools is not None else FakeToolBackend(),
+    )
+
+
+@dataclass
+class LiveEngines:
+    """Real detection and a live model behind a scripted transcript.
+
+    The Silero and Smart Turn models are loaded once and shared; everything
+    with per-call state is built fresh by :meth:`for_scenario`.
+    """
+
+    engines: EngineSet
+    clinic_url: str
+    clinic_today: str
+    llm_factory: Callable[[], LLMProvider]
+
+    def for_scenario(self, scenario: Scenario) -> LoopbackEngines:
+        """One call's engines: its own script, voice detector, model and tools."""
+        from duplex.tools.clinic_client import ClinicClient
+        from duplex_eval.caller import scenario_asr_turns
+
+        return LoopbackEngines(
+            asr=FakeASR(scenario_asr_turns(scenario) or [""]),
+            llm=self.llm_factory(),
+            tts=self.engines.tts,
+            vad=self.engines.vad_factory(),
+            detector=self.engines.detector,
+            tools=ClinicClient(self.clinic_url, today=date.fromisoformat(self.clinic_today)),
+            endpointer_config=self.engines.endpointer_config,
+            session_config=replace(self.engines.session_config, today_iso=self.clinic_today),
+        )
+
+    async def aclose(self) -> None:
+        """Release the shared detection models."""
+        await self.engines.aclose()
+
+
+async def load_live_engines(
+    settings: Settings,
+    *,
+    clinic_url: str,
+    clinic_today: str,
+    llm_factory: Callable[[], LLMProvider] | None = None,
+) -> LiveEngines:
+    """Load the detection models and the local language model for a live run.
+
+    ``llm_factory`` replaces the local model (tests). Without it, one short
+    answer is generated here, so the first call does not pay for the loading.
+    """
+    from duplex.agent.factory import load_engines
+    from duplex.llm.factory import make_provider
+    from duplex.llm.mlx_local import MLXLocalProvider
+
+    engines = await load_engines(settings, "fake", clinic_url=clinic_url)
+    llm = engines.config.llm
+
+    def local_model(max_tokens: int = llm.max_tokens) -> LLMProvider:
+        return MLXLocalProvider(
+            model=llm.model, max_tokens=max_tokens, temperature=llm.temperature, top_p=llm.top_p
+        )
+
+    def recording_model() -> LLMProvider:
+        # Wraps the model in the recorder, with the sampling a replay expects.
+        return make_provider(settings.model_copy(update={"llm_provider": "mlx"}))
+
+    recording = os.environ.get("DUPLEX_LLM_RECORD", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    try:
+        if llm_factory is None:
+            async for _event in local_model(max_tokens=8).stream(
+                [Message(role="user", content="Hello")], [], CancelToken()
+            ):
+                pass
+    except BaseException:
+        await engines.aclose()
+        raise
+    return LiveEngines(
+        engines=engines,
+        clinic_url=clinic_url,
+        clinic_today=clinic_today,
+        llm_factory=llm_factory or (recording_model if recording else local_model),
     )
 
 
@@ -213,6 +310,9 @@ class LoopbackCaller:
         session_id: str | None = None,
     ) -> LoopbackCall:
         session_id = session_id or f"loopback-{scenario.id}"
+        config = self._session_config or default_session_config(session_id)
+        if self._session_config is None and engines.session_config is not None:
+            config = replace(engines.session_config, session_id=session_id)
         transport, caller = loopback_pair(self._clock, session_id=session_id)
         session = AgentSession(
             transport,
@@ -224,7 +324,7 @@ class LoopbackCaller:
             engines.tools,
             engines.policy,
             self._clock,
-            config=self._session_config or default_session_config(session_id),
+            config=config,
             tracer=self._tracer,
         )
         outcome = await self._drive(

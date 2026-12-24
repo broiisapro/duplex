@@ -18,6 +18,8 @@ import pytest
 from duplex.audio.frames import frame_dbfs
 from duplex.core.clock import FakeClock
 from duplex.core.events import (
+    AgentState,
+    AgentStateEvent,
     AgentTextEvent,
     ServerEvent,
     SessionEndEvent,
@@ -26,6 +28,7 @@ from duplex.core.events import (
 from duplex.core.types import AudioFrame
 from duplex.schemas.scenario import Scenario
 from duplex_eval.driver import (
+    ANSWER_PATIENCE_MS,
     ScenarioDriver,
 )
 from duplex_eval.synth import FakeCallerSynth
@@ -63,6 +66,8 @@ class ScriptedChannel:
         end_after_replies: int | None = None,
         end_reason: str = "farewell",
         speak: bool = True,
+        max_replies: int | None = None,
+        lookup_ms: int | None = None,
     ) -> None:
         self.clock = clock
         self.reply_delay_ms = reply_delay_ms
@@ -71,6 +76,8 @@ class ScriptedChannel:
         self.end_after_replies = end_after_replies
         self.end_reason = end_reason
         self.speak = speak
+        self.max_replies = max_replies
+        self.lookup_ms = lookup_ms
         self.sent: list[SentFrame] = []
         self.reply_starts_ns: list[int] = []
         self._audio: asyncio.Queue[AudioFrame | None] = asyncio.Queue()
@@ -159,14 +166,20 @@ class ScriptedChannel:
         await self.clock.sleep(delay_ms / 1000.0)
         if self._closed:
             return
-        if not self.speak:
+        if not self.speak or self._replies == self.max_replies:
             return
         self._replies += 1
+        if self.lookup_ms is not None:
+            self._state("speaking")
+            await self._speak(delay_ms=0, duration_ms=200, text="One moment, let me check.")
+            await self.clock.sleep(self.lookup_ms / 1000.0)
         await self._speak(
             delay_ms=0,
             duration_ms=self.reply_ms,
             text=f"Reply number {self._replies}.",
         )
+        if self.lookup_ms is not None:
+            self._state("listening")
         if self.end_after_replies is not None and self._replies >= self.end_after_replies:
             self.end()
 
@@ -205,6 +218,9 @@ class ScriptedChannel:
                 )
             )
             await self.clock.sleep(0.02)
+
+    def _state(self, state: AgentState) -> None:
+        self._emit(AgentStateEvent(session_id=SESSION_ID, seq=self._next(), state=state))
 
     def _emit(self, event: ServerEvent) -> None:
         self._events.put_nowait(event)
@@ -366,6 +382,128 @@ async def test_noise_turn_has_no_speech_bounds() -> None:
     assert utterance.first_sample_ns == utterance.last_sample_ns
     # The driver transmitted a second of noise, then waited for a reply.
     assert len(channel.sent) >= 50
+
+
+async def test_caller_waits_for_a_slow_answer_before_every_turn() -> None:
+    """The caller must not talk over an agent that is only slow to start."""
+    clock = FakeClock()
+    channel = ScriptedChannel(clock, reply_delay_ms=4000, reply_ms=600, disclose_ms=200)
+    scen = scenario(
+        {"say": "I'd like to book an appointment.", "after_agent_silence_ms": 100},
+        {"say": "Tuesday afternoon please.", "after_agent_silence_ms": 100},
+        {"say": "Yes, that works.", "after_agent_silence_ms": 100},
+    )
+    outcome = await run_call(scen, channel, clock)
+
+    assert len(outcome.utterances) == 3
+    answers = channel.reply_starts_ns[1:]  # the first one is the disclosure
+    assert len(answers) == 3
+    for turn, answer in zip(outcome.utterances[1:], answers, strict=False):
+        assert turn.first_sample_ns >= answer + 600_000_000
+    # The answer to the last turn is part of the call, however slow it was.
+    assert outcome.frames[-1].t_ns > answers[-1]
+    assert outcome.ended_reason == "turns_exhausted"
+    assert not outcome.errors
+
+
+async def test_a_turn_without_an_answer_is_recorded_and_the_caller_goes_on() -> None:
+    clock = FakeClock()
+    channel = ScriptedChannel(clock, reply_delay_ms=60_000, disclose_ms=200)
+    scen = scenario(
+        {"say": "Hello, are you there?", "after_agent_silence_ms": 100},
+        {"say": "Can you hear me?", "after_agent_silence_ms": 100},
+    )
+    outcome = await run_call(scen, channel, clock)
+
+    first, second = outcome.utterances
+    patience_ns = int(ANSWER_PATIENCE_MS * 1_000_000)
+    assert 0 <= second.first_sample_ns - first.last_sample_ns - patience_ns <= 400_000_000
+    assert outcome.ended_reason == "turns_exhausted"
+    assert outcome.errors == [
+        "the agent didn't answer caller turn 1 within 10 s",
+        "the agent didn't answer caller turn 2 within 10 s",
+    ]
+
+
+async def test_speech_from_before_the_turn_is_not_an_answer() -> None:
+    """An agent that talks on past an interruption hasn't answered it."""
+    clock = FakeClock()
+    channel = ScriptedChannel(clock, reply_delay_ms=1500, reply_ms=1500, disclose_ms=200)
+    scen = scenario(
+        {"say": "Tell me about your services.", "after_agent_silence_ms": 100},
+        {"say": "Wait, stop.", "interrupt_after_agent_audio_ms": 900},
+        {"say": "Where are you?", "after_agent_silence_ms": 100},
+    )
+    outcome = await run_call(scen, channel, clock)
+
+    _disclosure, old_reply, answer, *_ = channel.reply_starts_ns
+    _first, interruption, third = outcome.utterances
+    assert old_reply < interruption.last_sample_ns < old_reply + 1_500_000_000
+    assert third.first_sample_ns >= answer + 1_500_000_000
+    assert not outcome.errors
+
+
+async def test_caller_waits_while_the_agent_looks_something_up() -> None:
+    """ "One moment, let me check." is not the end of the agent's answer."""
+    clock = FakeClock()
+    channel = ScriptedChannel(
+        clock, reply_delay_ms=300, reply_ms=400, disclose_ms=200, lookup_ms=3000
+    )
+    scen = scenario(
+        {"say": "Is Tuesday free?", "after_agent_silence_ms": 100},
+        {"say": "Two o'clock, please.", "after_agent_silence_ms": 100},
+    )
+    outcome = await run_call(scen, channel, clock)
+
+    _disclosure, filler, answer, *_ = channel.reply_starts_ns
+    assert answer - filler >= 3_000_000_000
+    assert outcome.utterances[1].first_sample_ns >= answer + 400_000_000
+    assert len(channel.reply_starts_ns) == 5  # the last answer was heard out too
+    assert outcome.frames[-1].t_ns > channel.reply_starts_ns[-1]
+    assert not outcome.errors
+
+
+async def test_a_lookup_that_never_ends_is_recorded() -> None:
+    clock = FakeClock()
+    channel = ScriptedChannel(
+        clock, reply_delay_ms=300, reply_ms=400, disclose_ms=200, lookup_ms=60_000
+    )
+    scen = scenario({"say": "Is Tuesday free?", "after_agent_silence_ms": 100})
+    outcome = await run_call(scen, channel, clock)
+    assert outcome.ended_reason == "turns_exhausted"
+    assert outcome.errors == ["the agent didn't finish answering caller turn 1 within 10 s"]
+
+
+async def test_an_interruption_does_not_wait_forever_for_a_silent_agent() -> None:
+    clock = FakeClock()
+    channel = ScriptedChannel(clock, reply_delay_ms=60_000, disclose_ms=200)
+    scen = scenario(
+        {"say": "Hello?", "after_agent_silence_ms": 100},
+        {"say": "Wait.", "interrupt_after_agent_audio_ms": 300},
+    )
+    outcome = await run_call(scen, channel, clock)
+    assert outcome.ended_reason == "turns_exhausted"
+    assert outcome.errors == [
+        "the agent didn't answer caller turn 1 within 10 s",
+        "the agent didn't answer caller turn 2 within 10 s",
+    ]
+
+
+async def test_a_backchannel_needs_no_answer() -> None:
+    clock = FakeClock()
+    channel = ScriptedChannel(
+        clock, reply_delay_ms=200, reply_ms=1500, disclose_ms=200, max_replies=1
+    )
+    scen = scenario(
+        {"say": "I need an appointment.", "after_agent_silence_ms": 100},
+        {"say": "mm-hm", "backchannel_at_agent_audio_ms": 400},
+    )
+    outcome = await run_call(scen, channel, clock)
+    assert outcome.ended_reason == "turns_exhausted"
+    assert not outcome.errors
+    # Hung up after the usual pause, not after waiting for an answer.
+    ended_ns = channel.sent[-1].scheduled_ns
+    assert ended_ns - outcome.frames[-1].t_ns < 2_500_000_000
 
 
 async def test_session_end_stops_the_call() -> None:

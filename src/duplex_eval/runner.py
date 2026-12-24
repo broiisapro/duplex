@@ -10,7 +10,13 @@ Transports:
   server's ``GET /api/health`` is probed before the run so a missing server
   fails with a readable message instead of a pile of failed calls.
 * ``loopback`` builds the agent sessions in-process (see
-  :mod:`duplex_eval.loopback_caller`), so no server or network is needed.
+  :mod:`duplex_eval.loopback_caller`), so no server or network is needed. With
+  ``--engines fake --llm mlx`` only the caller's words are scripted: the audio
+  is real speech, and the voice detector, the end-of-turn model, the local
+  language model and the clinic are the real ones. The run holds the GPU lock.
+
+``--only`` runs part of a suite. ``--repeat`` runs every scenario that many
+times, and every run counts in the result.
 
 Concurrency: ``--sessions 1,4,8`` runs the whole suite once per level, with
 ``level`` concurrent callers per scenario. Every record carries the level it
@@ -22,7 +28,9 @@ explicitly "not reported").
 
 Calibration: the clinic is reset before every scenario with the suite's pinned
 calendar (``clinic_seed``/``clinic_today``) through ``POST /admin/reset``; a
-missing clinic is reported as a run warning and the calls still run.
+missing clinic is reported as a run warning and the calls still run. With
+``DUPLEX_EVAL_DETERMINISTIC_IDS=1`` the clinic this run starts also gives the
+same booking ids and times on every run.
 """
 
 from __future__ import annotations
@@ -31,10 +39,11 @@ import asyncio
 import contextlib
 import itertools
 import json
+import logging
 import os
 import subprocess
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
@@ -45,6 +54,7 @@ import httpx
 
 from duplex.core.clock import Clock, MonotonicClock
 from duplex.core.config import Settings
+from duplex.core.protocols import LLMProvider
 from duplex.schemas.scenario import Scenario, load_scenario_file
 from duplex_eval.caller import LiveKitCaller, fetch_clinic_state
 from duplex_eval.driver import Hearer, TurnSource
@@ -52,6 +62,7 @@ from duplex_eval.loopback_caller import (
     LoopbackCaller,
     LoopbackEngines,
     fake_engines_for,
+    load_live_engines,
 )
 from duplex_eval.metrics import measure_call
 from duplex_eval.records import CallRecord, RunMeta
@@ -76,9 +87,12 @@ __all__ = [
     "ensure_clinic",
     "fetch_session_stats",
     "gpu_lock_holder",
+    "hold_model_lock",
     "load_suite_plan",
     "parse_levels",
+    "parse_only",
     "run_suite",
+    "select_scenarios",
     "validate_options",
 ]
 
@@ -87,6 +101,12 @@ DEFAULT_SUITES_DIR: Final = REPO_ROOT / "evals" / "suites"
 DEFAULT_SCENARIOS_DIR: Final = REPO_ROOT / "evals" / "scenarios"
 DEFAULT_EXPORT_DIR: Final = REPO_ROOT / "evals" / "fixtures" / "audio" / "ci"
 DEFAULT_CACHE_DIR: Final = REPO_ROOT / ".cache" / "duplex-eval" / "synth"
+#: Starts the clinic with ids and times that repeat (see ``FIXED_IDS_ENV``).
+FIXED_IDS_CLINIC: Final = (
+    REPO_ROOT / "evals" / "fixtures" / "llm" / "support" / "clinic_fixed_ids.py"
+)
+#: Set to 1 to make the clinic this run starts give the same ids every time.
+FIXED_IDS_ENV: Final = "DUPLEX_EVAL_DETERMINISTIC_IDS"
 #: The clinic calendar pinned by the eval suites (a Monday).
 DEFAULT_CLINIC_TODAY: Final = "2026-11-02"
 DEFAULT_SEED: Final = 1234
@@ -94,6 +114,8 @@ DEFAULT_SEED: Final = 1234
 FRAME_NS: Final = 20_000_000
 #: Gaps longer than this are turn boundaries, not dropped frames.
 MAX_INTRA_TURN_GAP_NS: Final = 400_000_000
+
+logger = logging.getLogger("duplex_eval.runner")
 
 type EngineProfile = Literal["fake", "real"]
 type TransportName = Literal["livekit", "loopback"]
@@ -149,6 +171,13 @@ class RunOptions:
     start_clinic: bool = True
     llm_fixtures_dir: Path | None = None
     require_gpu_free: bool = False
+    #: Scenario ids to run; empty runs the whole suite.
+    only: tuple[str, ...] = ()
+
+    @property
+    def live_model(self) -> bool:
+        """The local language model behind an otherwise scripted loopback call."""
+        return self.engines == "fake" and self.llm == "mlx" and self.transport == "loopback"
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,10 +305,22 @@ class RunResult:
         """The human-readable run summary, including every failure."""
         state = "PASS" if self.passed == self.total else "FAIL"
         lines = [f"SUITE {self.plan.name}: {self.passed}/{self.total} {state}"]
-        for result in self.summary.per_scenario:
+        for record, result in zip(self.records, self.summary.per_scenario, strict=True):
             if not result.success:
                 reason = result.failure_reason or "failed"
-                lines.append(f"  FAIL {result.scenario_id}: {reason}")
+                if record.ended_reason == "error" and record.errors:
+                    # A call that broke fails its checks too; say what broke.
+                    reason = record.errors[0]
+                lines.append(f"FAIL {result.scenario_id}: {reason}")
+        # A call can pass its checks although the agent left a turn unanswered.
+        lines.extend(
+            f"  warning: {record.scenario_id}: {error}"
+            for record in self.records
+            for error in record.errors
+            if error.startswith("the agent didn't ")
+        )
+        if self.options.only:
+            lines.append(f"  part of the suite only: {', '.join(self.options.only)}")
         lines.extend(f"  warning: {warning}" for warning in self.warnings)
         if self.load_avg_start or self.load_avg_end:
             start = _format_load(self.load_avg_start)
@@ -382,6 +423,30 @@ def load_suite_plan(
     return _fallback_suite(suite_file, scenarios_dir=scenario_root)
 
 
+def parse_only(raw: str | None) -> tuple[str, ...]:
+    """Parse ``--only`` (``faq_hours,booking_basic_tuesday``) into unique ids."""
+    if raw is None:
+        return ()
+    ids = tuple(dict.fromkeys(part.strip() for part in raw.split(",") if part.strip()))
+    if not ids:
+        raise RunError("--only needs at least one scenario id")
+    return ids
+
+
+def select_scenarios(plan: SuitePlan, only: Sequence[str]) -> SuitePlan:
+    """The part of ``plan`` that ``--only`` names, in suite order."""
+    if not only:
+        return plan
+    known = [scenario.id for scenario in plan.scenarios]
+    unknown = [identifier for identifier in only if identifier not in known]
+    if unknown:
+        raise RunError(
+            f"--only names scenarios that suite {plan.name!r} doesn't have: "
+            f"{', '.join(unknown)} (it has: {', '.join(known)})"
+        )
+    return replace(plan, scenarios=tuple(s for s in plan.scenarios if s.id in only))
+
+
 def parse_levels(raw: str) -> tuple[int, ...]:
     """Parse ``--sessions`` (``1``, ``1,4,8``) into sorted unique positive levels."""
     parts = [part.strip() for part in raw.split(",") if part.strip()]
@@ -429,10 +494,11 @@ def build_synth(options: RunOptions) -> CallerSynthesizer:
 
     Fake-engine LiveKit runs need real speech for the server's Silero VAD, so
     the committed FLAC export is preferred. Loopback fake runs use the fast
-    deterministic fake (their VAD is the energy fake). Real engines always use
-    Kokoro directly.
+    deterministic fake (their VAD is the energy fake). Real engines and live
+    model runs need real speech too: cached clips are used first, and Kokoro
+    loads only when a clip is missing.
     """
-    if options.engines == "real":
+    if options.engines == "real" or options.live_model:
         from duplex.tts.kokoro_mlx import KokoroTTS
 
         return CallerSynth(KokoroTTS(), DEFAULT_CACHE_DIR)
@@ -547,7 +613,12 @@ async def ensure_clinic(
     """
     url = clinic_url.rstrip("/")
     async with httpx.AsyncClient(timeout=5.0) as client:
+        fixed_ids = os.environ.get(FIXED_IDS_ENV, "").strip() == "1"
         if await _clinic_healthy(client, url):
+            if fixed_ids:
+                logger.warning(
+                    "%s=1 has no effect: the clinic at %s was already running", FIXED_IDS_ENV, url
+                )
             return ClinicProcess(url=url)
         if not _is_loopback_url(url):
             return ClinicProcess(
@@ -559,10 +630,12 @@ async def ensure_clinic(
         parsed = urlparse(url)
         host = parsed.hostname or "127.0.0.1"
         port = parsed.port or 8100
+        start_clinic = (
+            [str(FIXED_IDS_CLINIC)] if fixed_ids else ["-c", "from clinic.cli import main; main()"]
+        )
         command = [
             sys.executable,
-            "-c",
-            "from clinic.cli import main; main()",
+            *start_clinic,
             "serve",
             "--seed",
             str(seed),
@@ -608,9 +681,9 @@ def _engine_names(options: RunOptions) -> dict[str, str]:
         "tts": "fake" if options.engines == "fake" else "kokoro",
         "transport": options.transport,
         "vad": "energy"
-        if options.engines == "fake" and options.transport == "loopback"
+        if options.engines == "fake" and options.transport == "loopback" and not options.live_model
         else "silero",
-        "eot": "scripted" if options.engines == "fake" else "smart-turn",
+        "eot": "scripted" if options.engines == "fake" and not options.live_model else "smart-turn",
     }
 
 
@@ -689,6 +762,25 @@ def gpu_lock_holder(path: Path | None = None) -> int | None:
 
 class GpuLockHeld(RunError):
     """A real-engine run was asked to start while another process holds the GPU."""
+
+
+@contextlib.asynccontextmanager
+async def hold_model_lock(path: Path | None = None) -> AsyncIterator[None]:
+    """Hold ``~/.cache/duplex/gpu.lock``, waiting for whoever has it.
+
+    A lock this process already holds is enough: ``flock`` would make a second
+    handle in the same process wait for the first one forever.
+    """
+    from duplex.models.gpu_lock import GpuLock
+
+    holder = gpu_lock_holder(path)
+    if holder == os.getpid():
+        yield
+        return
+    if holder is not None:
+        logger.warning("waiting for gpu.lock held by pid %s", holder)
+    async with GpuLock(path):
+        yield
 
 
 def _git_sha() -> str:
@@ -842,11 +934,19 @@ async def run_suite(
     clock: Clock | None = None,
     synth: CallerSynthesizer | None = None,
     engines_factory: Callable[[Scenario], LoopbackEngines] | None = None,
+    live_llm_factory: Callable[[], LLMProvider] | None = None,
 ) -> RunResult:
-    """Run one suite at every requested concurrency level and write the results."""
+    """Run one suite at every requested concurrency level and write the results.
+
+    ``engines_factory`` replaces the loopback engines. ``live_llm_factory``
+    replaces only the local language model of a live run, once per call.
+    """
     validate_options(options)
-    plan = load_suite_plan(
-        options.suite, suites_dir=options.suites_dir, scenarios_dir=options.scenarios_dir
+    plan = select_scenarios(
+        load_suite_plan(
+            options.suite, suites_dir=options.suites_dir, scenarios_dir=options.scenarios_dir
+        ),
+        options.only,
     )
     if not plan.scenarios:
         raise RunError(f"suite {plan.name!r} has no scenarios")
@@ -871,7 +971,8 @@ async def run_suite(
             )
     options = replace(options, llm_fixtures_dir=llm_fixtures_dir)
     factory = engines_factory
-    if factory is None and options.transport == "loopback":
+    live = factory is None and options.live_model
+    if factory is None and options.transport == "loopback" and not live:
         factory = _default_engines_factory(
             options,
             loopback_settings,
@@ -910,14 +1011,32 @@ async def run_suite(
                 "stop the other model process before a real-engine run"
             )
 
-    clinic_handle: ClinicProcess | None = None
-    if options.reset_clinic and options.start_clinic:
-        clinic_handle = await ensure_clinic(
-            clinic_url, seed=plan.clinic_seed, today=plan.clinic_today
-        )
-        if clinic_handle.error:
-            warnings.append(f"clinic: {clinic_handle.error}")
-    try:
+    # A livekit run's models belong to the server, which holds the lock itself.
+    loads_models = options.transport == "loopback" and (
+        options.engines == "real" or (live and live_llm_factory is None)
+    )
+    async with contextlib.AsyncExitStack() as cleanup:
+        if loads_models:
+            await cleanup.enter_async_context(hold_model_lock())
+        if live:
+            try:
+                live_engines = await load_live_engines(
+                    loopback_settings,
+                    clinic_url=clinic_url,
+                    clinic_today=plan.clinic_today,
+                    llm_factory=live_llm_factory,
+                )
+            except Exception as exc:
+                raise RunError(f"the live model engines did not load: {exc}") from exc
+            cleanup.push_async_callback(live_engines.aclose)
+            factory = live_engines.for_scenario
+        if options.reset_clinic and options.start_clinic:
+            clinic_handle = await ensure_clinic(
+                clinic_url, seed=plan.clinic_seed, today=plan.clinic_today
+            )
+            cleanup.push_async_callback(asyncio.to_thread, clinic_handle.stop)
+            if clinic_handle.error:
+                warnings.append(f"clinic: {clinic_handle.error}")
         async with httpx.AsyncClient(timeout=10.0) as client:
             if options.transport == "livekit":
                 health_payload = await _health(client, agent_url)
@@ -962,13 +1081,13 @@ async def run_suite(
                             for copy_index in range(level)
                         ]
                         results = await asyncio.gather(*tasks, return_exceptions=True)
-                        for result in results:
+                        for copy_index, result in enumerate(results):
                             if isinstance(result, BaseException):
                                 level_records.append(
                                     _with_level(
                                         _failed_record(
                                             scenario,
-                                            f"eval-{scenario.id}-l{level}-r{repeat}",
+                                            f"eval-{scenario.id}-l{level}-r{repeat}-n{copy_index}",
                                             f"{type(result).__name__}: {result}",
                                         ),
                                         level,
@@ -996,9 +1115,6 @@ async def run_suite(
                 )
                 records.extend(level_records)
             load_end = _load_avg()
-    finally:
-        if clinic_handle is not None:
-            await asyncio.to_thread(clinic_handle.stop)
 
     engines = _engine_names(options)
     if isinstance(health_payload, dict) and isinstance(health_payload.get("engines"), dict):
@@ -1315,6 +1431,7 @@ def _write_run_files(
         "transport": options.transport,
         "sessions": list(options.sessions),
         "repeat": options.repeat,
+        "only": list(options.only),
         "caller_hears": options.caller_hears,
         "llm_fixtures_dir": None
         if options.llm_fixtures_dir is None
