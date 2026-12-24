@@ -347,6 +347,7 @@ class AgentSession:
         #: Caller turns made only of backchannels so far: speech start -> last end.
         self._backchannel_turns: dict[int, int] = {}
         self._end_call_requested = False
+        self._sender_task: asyncio.Task[None] | None = None
         self._notice_tasks: set[asyncio.Task[None]] = set()
         #: The recording notice was cut off and has to be spoken again.
         self._notice_due = False
@@ -424,7 +425,7 @@ class AgentSession:
             try:
                 await self._transport.start()
                 self._asr_stream = self._asr.open(self._config.session_id)
-                group.create_task(self._sender_loop(), name="duplex-events")
+                self._sender_task = group.create_task(self._sender_loop(), name="duplex-events")
                 group.create_task(self._asr_loop(), name="duplex-asr")
                 group.create_task(self._client_loop(), name="duplex-client")
                 group.create_task(self._eot_loop(), name="duplex-eot")
@@ -1688,11 +1689,14 @@ class AgentSession:
             with contextlib.suppress(asyncio.CancelledError):
                 await notice
         self._notice_tasks.clear()
+        # The transport drops what is sent after it is closed, session.end too.
+        self._post(self._outbox, None, "dropped_events")
+        if self._sender_task is not None:
+            await asyncio.wait({self._sender_task}, timeout=0.2)
         with contextlib.suppress(Exception):
             await self._transport.close()
         with contextlib.suppress(Exception):
             await self._playback.aclose()
-        self._post(self._outbox, None, "dropped_events")
         self._machine.handle("session_closed", self._clock.now_ns())
         try:
             self._tracer.close(session_end_reason=self._closing_reason)
