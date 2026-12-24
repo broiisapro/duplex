@@ -107,17 +107,25 @@ export interface ToolResultEvent {
  * ``clear_playback()`` latency of the barge-in that paused or ended this turn
  * (the latest one), omitted when no barge-in touched the turn.  Both are
  * measured on the server clock only.
+ *
+ * The last three fields describe an early reply, one started before the end
+ * of the turn was decided: whether one was started, whether it became the
+ * answer, and how many generated tokens were thrown away.  Each is omitted
+ * when it was not recorded; ``False`` and ``0`` are real values and are sent.
  */
 export interface TurnMetricsEvent {
   interrupted: boolean;
   seq: number;
   server_pause_ms?: number | null;
   session_id: string;
+  speculative_started?: boolean | null;
+  speculative_used?: boolean | null;
   stages_ms: StagesMs;
   turn_id: number;
   type?: "turn.metrics";
   v?: 1;
   v2v_server_ms?: number | null;
+  wasted_tokens?: number | null;
 }
 /**
  * Per-stage server durations in milliseconds for one agent turn.
