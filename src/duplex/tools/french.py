@@ -245,6 +245,7 @@ def read_back(summary: str) -> str:
     )
 
 
+_DAYS: Final = "|".join(_WEEKDAYS.values())
 #: A clear yes, to anything that was read back.
 _YES: Final = re.compile(
     r"\b(?:oui|ouais|yes|yeah|ok|okay|d accord|parfait|excellent|entendu|volontiers|avec plaisir"
@@ -255,9 +256,16 @@ _YES: Final = re.compile(
 _SUITS: Final = re.compile(
     r"\b(?:c est (?:bon|beau|correct)|ca (?:marche|me va|me convient|fonctionne)|me convient)\b"
 )
+#: The same, but clear enough to stand beside a "merci".
+_TAKES_IT: Final = re.compile(
+    r"\b(?:(?:oui |parfait )?tres bien|impeccable|super|je (?:le|la) prends|on fait ca|va pour(?: (?:ca|le))?"
+    r"|ca (?:fait mon affaire|me convient (?:parfaitement|tres bien))"
+    r"|(?:je )?confirme[rz]? (?:le|mon|ce) rendez vous|(?:je )?confirme[rz]? la reservation)\b"
+)
+_CONFIRMS_THE_CANCELLATION: Final = re.compile(r"\b(?:je )?confirme[rz]? l annulation\b")
 _IT: Final = r"(?: (?:le|la|l|ca|cela|(?:le|mon|ce) rendez vous))?"
 _BOOK: Final = re.compile(rf"\b(?:l )?reserve[rz]?{_IT}\b")
-_CANCEL: Final = re.compile(rf"\b(?:l )?annule[rz]?{_IT}\b")
+_CANCEL: Final = re.compile(rf"\b(?:l )?(?:annule|supprime)[rz]?{_IT}(?: de(?= (?:{_DAYS})\b))?")
 _MOVE: Final = re.compile(rf"\b(?:l )?(?:deplace|change|reporte)[rz]?{_IT}\b")
 #: Words that change nothing beside a yes.
 _FILLER: Final = frozenset(
@@ -305,10 +313,16 @@ def agrees_in_french(
         return False
     said = plain_words(answer)
     # "avec plaisir" and "pas de problème" must go before "avec" and "pas" are read.
-    rest, yes = _YES.subn(" ", said)
+    books = not cancels and moves_from is None
+    first = _TAKES_IT if books else _CONFIRMS_THE_CANCELLATION if cancels else None
+    rest, clear = first.subn(" ", said) if first else (said, 0)
+    rest, yes = _YES.subn(" ", rest)
+    yes += clear
+    if moves_from is not None:  # "de jeudi à mardi", "mardi au lieu de jeudi"
+        old = _WEEKDAYS.get(moves_from.weekday.capitalize(), "")
+        rest = re.sub(rf"\b(?:au lieu )?de {old}\b(?: a(?= (?:{_DAYS})\b))?", " ", rest)
     if change.differs(normalize_en(in_english(rest, by_caller=True))):
         return False
-    books = not cancels and moves_from is None
     if books:
         rest, suits = _SUITS.subn(" ", rest)
         # "C'est bon, merci." alone can be a polite no.
