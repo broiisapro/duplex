@@ -229,6 +229,9 @@ async def test_an_emergency_over_the_question_counts_at_once(
         "Vous pouvez répéter ?",
         "J'ai pas compris.",
         "Allô ?",
+        "Um.",
+        "Hang on.",
+        "Attendez.",
     ],
 )
 async def test_who_did_not_understand_is_asked_once_more(
@@ -237,6 +240,27 @@ async def test_who_did_not_understand_is_asked_once_more(
     harness = await call(make_harness, [PAST, what, "No."])
     assert heard(harness)[:2] == [EN.danger_question] * 2
     assert " ".join(heard(harness)[2:]) == HELP
+    await harness.close()
+
+
+@pytest.mark.parametrize(
+    "answer", ["What? No.", "Sorry? Oh, no.", "Quoi ? Non.", "Pardon ? Non, non."]
+)
+async def test_a_no_after_asking_back_goes_on(
+    make_harness: Callable[..., Any], answer: str
+) -> None:
+    harness = await call(make_harness, [PAST, answer])
+    assert heard(harness)[0] == EN.danger_question
+    assert " ".join(heard(harness)[1:]) == HELP
+    await harness.close()
+
+
+@pytest.mark.parametrize(
+    "answer", ["What? Yes!", "Sorry? No, he's not breathing.", "Hello? Can you help me?"]
+)
+async def test_asking_back_hides_no_danger(make_harness: Callable[..., Any], answer: str) -> None:
+    harness = await call(make_harness, [PAST, answer])
+    await assert_it_ends_as_an_emergency(harness)
     await harness.close()
 
 

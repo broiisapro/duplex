@@ -56,7 +56,7 @@ from duplex.agent.claims import (
     is_completion_claim,
 )
 from duplex.agent.config import SessionConfig, resolve_today_iso
-from duplex.agent.danger import is_no_answer_yet
+from duplex.agent.danger import is_no_answer_yet, without_asking_back
 from duplex.agent.history import History
 from duplex.agent.playback import Playback
 from duplex.agent.ports import (
@@ -1140,16 +1140,17 @@ class AgentSession:
         asked, self._danger_task = self._danger_task, None
         if asked is not None:
             asked.cancel()
+            nobody = nobody_in_danger(without_asking_back(text))
             if (
                 self._may_ask_again
-                and not nobody_in_danger(text)
+                and not nobody
                 and is_no_answer_yet(text, heard_it_all=self._heard_the_danger_question())
             ):
                 self._may_ask_again = False
                 await self._ask_about_danger(turn_id)
                 return
             # The answer decides alone: "No, there's no emergency." is a no.
-            kind = None if nobody_in_danger(text) else "emergency"
+            kind = None if nobody else "emergency"
         elif kind == "emergency" and not self._emergency and emergency_is_over(text):
             self._may_ask_again = True
             await self._ask_about_danger(turn_id)

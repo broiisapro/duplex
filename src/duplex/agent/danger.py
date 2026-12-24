@@ -12,7 +12,7 @@ from typing import Final
 
 from duplex.tools.policy import classify_user_text, emergency_is_over
 
-__all__ = ["didnt_understand", "is_no_answer_yet"]
+__all__ = ["didnt_understand", "is_no_answer_yet", "without_asking_back"]
 
 _WHAT: Final = (
     r"(?:(?:im |i am )?sorry|pardon(?: me)?|excuse me|huh|hello|hi|come again|one more time"
@@ -22,7 +22,9 @@ _WHAT: Final = (
     r"(?: you| that| it| the question)?"
     r"|(?:je suis )?desolee?|excusez moi|quoi|comment|hein|allo|vous dites|vous etes (?:encore )?la"
     r"|(?:est ce que )?(?:vous )?(?:pouvez|pourriez)(?: vous)? (?:repeter|redire)(?: ca| la question)?"
-    r"|repetez|(?:je n |j )ai (?:pas|rien|mal) (?:bien )?(?:compris|entendu)(?: la question)?)"
+    r"|repetez|(?:je n |j )ai (?:pas|rien|mal) (?:bien )?(?:compris|entendu)(?: la question)?"
+    r"|um+|uh+|euh+|(?:please )?(?:wait|hang on|hold on)|(?:just )?(?:a|one) (?:moment|second|sec|minute)"
+    r"|attendez|(?:un|une|deux) (?:instants?|moments?|secondes?|minutes?))"
 )
 _DIDNT_UNDERSTAND: Final = re.compile(rf"{_WHAT}(?: (?:{_WHAT}|please|s il vous plait))*")
 _YES: Final = re.compile(
@@ -38,8 +40,17 @@ def _words(text: str) -> str:
 
 
 def didnt_understand(answer: str) -> bool:
-    """Whether the caller only asks to hear it again: "Sorry, what?", "Pardon ?"."""
+    """Whether the caller only asks back or asks for time: "Sorry, what?", "Euh."."""
     return _DIDNT_UNDERSTAND.fullmatch(_words(answer)) is not None
+
+
+def without_asking_back(answer: str) -> str:
+    """``answer`` without a "What?" or "Sorry," before the answer itself."""
+    while (parts := re.match(r"([^.,!?]+)[.,!?\s]+(.*\w.*)", answer, re.DOTALL)) and (
+        didnt_understand(parts[1])
+    ):
+        answer = parts[2]
+    return answer
 
 
 def is_no_answer_yet(answer: str, *, heard_it_all: bool) -> bool:
