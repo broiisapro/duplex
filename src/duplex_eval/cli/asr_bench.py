@@ -17,7 +17,7 @@ import typer
 def asr_bench_command(
     dataset: Annotated[
         str,
-        typer.Option(help="Dataset name: librispeech-test-clean."),
+        typer.Option(help="Dataset name: librispeech-test-clean or fleurs-fr."),
     ],
     n: Annotated[
         int,
