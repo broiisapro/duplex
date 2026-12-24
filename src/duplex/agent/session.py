@@ -660,16 +660,22 @@ class AgentSession:
             await self._confirm_bargein()
 
     async def _on_client_event(self, event: ClientEvent) -> None:
-        """Join replay, then recording consent (FR-1.27, K45)."""
+        """Join replay, then recording consent (FR-1.27, K45).
+
+        A client may send its consent before ``client.hello``. That also proves
+        the caller is there, so the call opens first: the disclosure is always
+        the first sentence, and the recording notice queues behind it.
+        """
         if isinstance(event, ClientHelloEvent):
             await self._caller_joined(via_hello=True)
             return
-        if event.recording == self._recording:
-            return
-        self._recording = event.recording
-        if self._recording_hook is not None:
-            self._recording_hook(self._recording)
-        if self._recording:
+        changed = event.recording != self._recording
+        if changed:
+            self._recording = event.recording  # before session.ready reports it
+            if self._recording_hook is not None:
+                self._recording_hook(self._recording)
+        await self._caller_joined(via_hello=False)
+        if changed and self._recording:
             await self._speak_notice(RECORDING_NOTICE)
 
     async def _speak_notice(self, text: str) -> None:
