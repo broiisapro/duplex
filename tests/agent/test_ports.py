@@ -28,7 +28,7 @@ from duplex.agent.ports import (
 from duplex.core.clock import FakeClock
 from duplex.core.types import AudioFrame, SpeechEnd, SpeechStart
 from duplex.testing.fakes import FakeTurnDetector
-from duplex.tools.policy import PolicyDecision, ToolPolicy, TurnContext
+from duplex.tools.policy import ConfirmedChange, PolicyDecision, ToolPolicy, TurnContext
 from duplex.turn.endpointer import EndOfTurn, Endpointer
 
 
@@ -48,6 +48,10 @@ class _LocalPolicy:
 
     def reset(self) -> None:
         return None
+
+    @property
+    def confirmed(self) -> tuple[ConfirmedChange, ...]:
+        return ()
 
 
 class _TurnContext:
