@@ -6,10 +6,10 @@ and Jaeger UI port (``B+686``); the test skips with a clear message when no
 stack is reachable, so the unit job is unaffected.
 
 The test drives one interrupted turn with a tool call through the real
-:class:`~duplex.telemetry.turn_trace.TurnTrace`, flushes the batch exporter,
-then polls the Jaeger query API until the trace shows up (30 s deadline, no
-fixed sleeps).  It asserts the root ``turn`` span, its children, the parent
-references and the masked tool arguments.
+:class:`~duplex.telemetry.turn_trace.TurnTrace`, whose ``close`` flushes the
+batch exporter, then polls the Jaeger query API until the trace shows up (30 s
+deadline, no fixed sleeps).  It asserts the root ``turn`` span, its children,
+the parent references and the masked tool arguments.
 
 Jaeger v2.22 in this stack serves the stable OTLP-JSON query API at
 ``/api/v3/traces`` (the older internal ``/api/*`` JSON API is not exposed by
@@ -53,6 +53,7 @@ from duplex.telemetry.turn_trace import TurnTrace
 pytestmark = pytest.mark.livekit
 
 MS = 1_000_000
+EXPORT_DEADLINE_S = 30.0
 POLL_DEADLINE_S = 30.0
 POLL_INTERVAL_S = 0.5
 
@@ -142,9 +143,14 @@ def _poll_for_spans(client: httpx.Client, session_id: str) -> list[dict[str, Any
     )
 
 
-def test_turn_spans_reach_jaeger_with_masked_attributes(tmp_path: Path) -> None:
+def test_turn_spans_reach_jaeger_with_masked_attributes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     settings = Settings.from_env()
     _require_stack(settings)
+    # The exporter gives up after 10 s by default and drops the spans, so a
+    # collector that stalls for longer would leave nothing to poll for.
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", str(int(EXPORT_DEADLINE_S)))
     session_id = f"jaeger-check-{uuid.uuid4().hex[:12]}"
     clock = FakeClock(start_ns=0)
     handle = setup_tracing(settings, exporter="otlp")
