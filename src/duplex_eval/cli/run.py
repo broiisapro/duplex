@@ -81,6 +81,15 @@ def run_command(
             )
         ),
     ] = None,
+    slowdown: Annotated[
+        float,
+        typer.Option(
+            help=(
+                "Run loopback calls this many times slower than real time, for a computer "
+                "that is too slow for the language model. Its times then mean nothing."
+            )
+        ),
+    ] = 1.0,
     require_gpu_free: Annotated[
         bool,
         typer.Option(
@@ -120,6 +129,7 @@ def run_command(
             agent_url=agent_url,
             clinic_url=clinic_url,
             llm_fixtures_dir=llm_fixtures_dir,
+            slowdown=slowdown,
             require_gpu_free=require_gpu_free,
             only=parse_only(only),
         )
