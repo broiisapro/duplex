@@ -21,7 +21,7 @@ from typing import Final
 from duplex.asr.normalize import normalize_en
 from duplex.turn.affirm import Affirmation, classify_affirmation
 
-__all__ = ["Change", "agrees"]
+__all__ = ["Change", "agrees", "spoken_time"]
 
 type _Time = tuple[str, str, str]  # hour, minute and "am", "pm" or "" when not said
 
@@ -48,6 +48,17 @@ _TIMES: Final = tuple(
     )
 )
 _HOURS: Final = _HOUR[3:-1].split("|")
+_NUMBERS: Final = {
+    word: number
+    for number, word in enumerate(
+        [
+            *_HOURS,
+            *["thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"],
+        ],
+        1,
+    )
+} | {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50}
+_FIRST_MORNING_HOUR: Final = 7
 #: "with me" is about the caller, not about a practitioner.
 _NOT_A_NAME: Final = frozenset(
     {"me", "that", "this", "it", "you", "us", "the", "my", "a", "an", "pleasure"}
@@ -121,6 +132,36 @@ def agrees(answer: str, change: Change, *, cancels: bool, moves_from: Change | N
         # Judge what's left without the repeated change, and never accept a question.
         return "?" not in answer and _is_yes(", ".join(kept))
     return _is_yes(answer)
+
+
+def spoken_time(text: str) -> str | None:
+    """One spoken time as HH:MM ("half past ten"), or ``None`` if there isn't exactly one.
+
+    Without "am", "pm" or a part of the day, an hour before seven is in the
+    afternoon: the clinic opens at eight.
+    """
+    said = normalize_en(text)
+    if re.fullmatch(r"(?:at )?(?:noon|midday)", said):
+        return "12:00"
+    times = set(_times(said if said.startswith("at ") else f"at {said}"))
+    if len(times) != 1:
+        return None
+    word, minute, half = times.pop()
+    if not half and re.search(r"\bin the morning$", said):
+        half = "am"
+    elif not half and re.search(r"\b(?:in the (?:afternoon|evening)|at night)$", said):
+        half = "pm"
+    hour = _HOURS.index(word) + 1
+    if half:
+        hour = hour % 12 + (12 if half == "pm" else 0)
+    elif hour < _FIRST_MORNING_HOUR:
+        hour += 12
+    return f"{hour:02d}:{_minutes(minute):02d}"
+
+
+def _minutes(words: str) -> int:
+    """ "forty five" as 45; "oh five" and "" work too."""
+    return sum(_NUMBERS.get(word, 0) for word in words.split())
 
 
 def _is_yes(text: str) -> bool:
