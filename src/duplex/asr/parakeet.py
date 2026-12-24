@@ -11,8 +11,9 @@ the next token. The model (``mlx-community/parakeet-tdt-0.6b-v3``, pinned in
 A partial's ``t_mono_ns`` is the time of the last frame it covers. If a decode is
 still running when the next partial is due, the latest text is repeated. After
 ``finalize()`` the stream starts the next turn at once, so audio pushed while the
-final is being decoded belongs to that next turn. Turns are capped at
-``max_turn_seconds`` (longer turns keep the most recent audio, logged).
+final is being decoded belongs to that next turn. The final covers up to
+``max_turn_seconds``; a longer turn keeps its most recent audio, which is logged.
+Partials cover the last 15 s, so a long turn doesn't make each of them slower.
 
 Only tokens of the Latin alphabet are used, because the model otherwise writes
 some short English sounds in Cyrillic.
@@ -55,8 +56,11 @@ _logger = logging.getLogger("duplex.asr.parakeet")
 _MODEL_NAME: Final = "parakeet"
 #: A partial is due after this many ms of new audio.
 DEFAULT_PARTIAL_CADENCE_MS: Final = 300
-#: The batch finalize decodes at most this much of the turn (PRD).
-DEFAULT_MAX_TURN_SECONDS: Final = 15.0
+#: The final decodes at most this much of the turn. With 15 s, callers who talked
+#: for longer lost how they began: 28 % word errors on clips over 15 s, 2 % below.
+DEFAULT_MAX_TURN_SECONDS: Final = 60.0
+#: A partial decodes at most this much, because one is due every 300 ms.
+PARTIAL_WINDOW_SECONDS: Final = 15.0
 #: Silence decoded before and after a turn. 200 ms in front was enough for every
 #: clip tried and 100 ms was not.
 DEFAULT_LEAD_PAD_MS: Final = 300
@@ -312,7 +316,7 @@ class _ParakeetStream:
         self._decoded_ns = self._pushed_ns
         cancel = self._partial_cancel = CancelToken()
         try:
-            text = await self._engine._decode(list(self._turn_arrays), partial=True, cancel=cancel)
+            text = await self._engine._decode(self._recent_audio(), partial=True, cancel=cancel)
         except Cancelled:
             return
         if cancel.is_set:
@@ -320,6 +324,15 @@ class _ParakeetStream:
         self._partial_cancel = None
         self._last_text = text
         self._emit_partial(text, t_mono_ns)
+
+    def _recent_audio(self) -> list[np.ndarray]:
+        """The last ``PARTIAL_WINDOW_SECONDS`` of the turn."""
+        left = int(PARTIAL_WINDOW_SECONDS * _SAMPLE_RATE)
+        start = len(self._turn_arrays)
+        while start and left >= len(self._turn_arrays[start - 1]):
+            start -= 1
+            left -= len(self._turn_arrays[start])
+        return self._turn_arrays[start:]
 
     def _emit_partial(self, text: str, t_mono_ns: int) -> None:
         # Never earlier than the partial before it, which may have been a repeat.

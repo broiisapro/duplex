@@ -2,6 +2,7 @@
 #
 #   gh workflow run on-demand.yml -f branch=<branch> -f repeat=20 \
 #     -f what="tests/eval/test_roundtrip.py -k end_to_end"
+#   gh workflow run on-demand.yml -f branch=<branch> -f kind=netem -f what=smoke
 #   gh workflow run on-demand.yml -f branch=<branch> -f kind=eval -f repeat=3 \
 #     -f livekit=true -f what="--suite smoke --llm scripted"
 #   gh workflow run on-demand.yml -f branch=<branch> -f kind=soak \
@@ -31,9 +32,9 @@ on:
         required: true
         default: main
       kind:
-        description: "tests: what is passed to pytest. eval: to duplex-eval run. soak: to duplex-eval soak (needs LiveKit)"
+        description: "tests: what is passed to pytest. eval: to duplex-eval run. soak: to duplex-eval soak (needs LiveKit). netem: the suite to call on bad networks"
         type: choice
-        options: [tests, eval, soak]
+        options: [tests, eval, soak, netem]
         default: tests
       what:
         description: The arguments, for example "tests/eval -k roundtrip" or "--suite smoke --llm scripted"
@@ -148,7 +149,7 @@ jobs:
             # A missing server fails the livekit tests instead of skipping them.
             export DUPLEX_REQUIRE_LIVEKIT=1
           fi
-          if [ "$KIND" != tests ] && [ "$LIVEKIT" = true ]; then
+          if [ "$KIND" != tests ] && [ "$KIND" != netem ] && [ "$LIVEKIT" = true ]; then
             eval "$(sh infra/ports.sh)"
             # The day every suite is written for.
             export CLINIC_TODAY=2026-11-02
@@ -168,6 +169,8 @@ jobs:
               command+=("${words[@]}")
             elif [ "$KIND" = soak ]; then
               command=(uv run duplex-eval soak --out "$out/run-$i" "${words[@]}")
+            elif [ "$KIND" = netem ]; then
+              command=(env "SUITE=$WHAT" "OUT=$out/run-$i" make eval-netem)
             else
               command=(uv run pytest -q "${words[@]}")
             fi
