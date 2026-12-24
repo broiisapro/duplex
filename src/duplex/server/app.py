@@ -10,13 +10,16 @@ caller-facing contract is the one in PRD §9 and the web client's ``api.ts``:
   with ``--engines fake``) starts a scripted call for the eval harness — see
   :mod:`duplex.server.scripts`; real engines answer
   ``400 {"error": "eval_scripts_require_fake_engines"}``;
-* ``GET /api/health`` → ``{ok, models, sessions, runtime, config}`` where
-  ``runtime`` carries the process RSS, the loop-lag p99 and the active session
-  count, and ``config`` the active agent configuration (path, overlay, the
-  effective values and their SHA-256; ``null`` for an engine set without one);
+* ``GET /api/health`` → ``{ok, profile, models, sessions, runtime, config}``
+  where ``profile`` is the engine profile (``fake`` or ``real``), ``runtime``
+  carries the process RSS, the loop-lag p99 and the active session count, and
+  ``config`` the active agent configuration (path, overlay, the effective
+  values and their SHA-256; ``null`` for an engine set without one);
 * ``GET /api/sessions/{id}/stats`` → that session's outbound/late/dropped/
-  cleared frame counts, per-role model queue waits, loop lag and RSS, available
-  while it runs and for ten minutes after it ends (``404`` otherwise).
+  cleared frame counts, the audio played per turn (without what an
+  interruption cleared), per-role model queue waits, loop lag and RSS,
+  available while it runs and for ten minutes after it ends (``404``
+  otherwise).
 
 The model table comes from the engine set's names plus a size-presence check
 against ``config/models.lock.toml`` (the full sha256 verification is
@@ -39,7 +42,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from duplex.core.config import Settings
-from duplex.server.engines import EngineSetLike
+from duplex.server.engines import EngineProfile, EngineSetLike
 from duplex.server.scripts import (
     EvalScript,
     EvalScriptBody,
@@ -56,6 +59,7 @@ __all__ = [
     "SessionRequestBody",
     "SessionResponseBody",
     "SessionStatsBody",
+    "TurnStatsBody",
     "create_app",
     "default_model_status",
 ]
@@ -113,13 +117,22 @@ class RuntimeHealthBody(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    """Readiness: models loaded, live sessions, runtime stats and the config."""
+    """Readiness: engine profile, models, live sessions, runtime stats and config."""
 
     ok: bool
+    profile: EngineProfile
     models: dict[str, ModelState]
     sessions: dict[str, int]
     runtime: RuntimeHealthBody
     config: dict[str, Any] | None = None
+
+
+class TurnStatsBody(BaseModel):
+    """The agent audio of one turn that the caller got to hear."""
+
+    turn_id: int
+    frames_out: int
+    played_ms: float
 
 
 class SessionStatsBody(BaseModel):
@@ -135,6 +148,7 @@ class SessionStatsBody(BaseModel):
     host_queue_wait_p95_ms: dict[str, float]
     loop_lag_p99_ms: float
     rss_mb: float
+    turns: list[TurnStatsBody]
 
 
 def default_model_status(engines: EngineSetLike, settings: Settings) -> dict[str, ModelState]:
@@ -280,6 +294,7 @@ def create_app(
         summary = getattr(manager.engines, "config_summary", None)
         return HealthResponse(
             ok=all(state == "loaded" for state in models.values()),
+            profile=manager.engines.profile,
             models=models,
             sessions=sessions.as_dict(),
             runtime=RuntimeHealthBody(**manager.runtime.health(sessions_active=sessions.active)),
