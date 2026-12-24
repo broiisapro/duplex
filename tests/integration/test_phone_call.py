@@ -17,6 +17,7 @@ import sys
 import time
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -26,6 +27,8 @@ from duplex.agent.factory import FakeScripts, load_engines
 from duplex.config_ports import resolve_ports
 from duplex.core.clock import MonotonicClock
 from duplex.core.config import Settings
+from duplex.core.types import Done, TextDelta
+from duplex.llm.scripted import ScriptedProvider
 from duplex.schemas.scenario import load_scenario_file
 from duplex.server.phone import phone_host, set_up_phone
 from duplex.server.room_host import LiveKitRooms
@@ -200,7 +203,7 @@ async def test_the_evaluation_can_call_by_phone(containers: None) -> None:
     """One scenario over the line, with everything the scoring reads.
 
     The agent runs in this process, because only so can its fake speech
-    recognition be told what the caller says.
+    recognition and language model be told what is said.
     """
     del containers
     settings = Settings.from_env({"DUPLEX_PORT_BASE": ENV["DUPLEX_PORT_BASE"]})
@@ -208,7 +211,11 @@ async def test_the_evaluation_can_call_by_phone(containers: None) -> None:
     clock = MonotonicClock()
     scenario = load_scenario_file(str(INFRA.parent / "evals/scenarios/faq_hours.yaml"))
     question = scenario.turns[0].say
-    engines = (await load_engines(settings, "fake")).with_fake_scripts(FakeScripts((question,)))
+    answer = "We're open Monday to Friday until 6 PM, and Saturday from 9 AM to 1 PM."
+    engines = replace(
+        (await load_engines(settings, "fake")).with_fake_scripts(FakeScripts((question,))),
+        llm_factory=lambda: ScriptedProvider([[TextDelta(answer), Done({}, "stop")]]),
+    )
     manager = SessionManager(
         engines, settings, clock=clock, credentials=credentials, recording_root=None
     )
