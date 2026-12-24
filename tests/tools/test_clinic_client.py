@@ -88,6 +88,102 @@ async def test_find_slots_rejects_a_bad_time(clinic: ClinicClient) -> None:
     assert excinfo.value.code == "invalid_arguments"
 
 
+async def hours(clinic: ClinicClient, **args: str) -> list[str]:
+    """Start times on Wednesday, which has 08:30, 10:30, 13:00 and 14:00 free."""
+    found = await clinic.call(
+        "find_slots", {"service": "initial_assessment", "day": "2026-11-04", **args}
+    )
+    return [slot["start"][11:16] for slot in found["slots"]]
+
+
+@pytest.fixture
+async def november() -> AsyncIterator[ClinicClient]:
+    app = create_app(seed=1234, today=date(2026, 11, 2))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
+        yield ClinicClient(BASE, client=client)
+
+
+@pytest.mark.parametrize("time", ["13:00", "1:00 PM", "1 pm", "01:00"])
+async def test_a_free_time_comes_back_alone(november: ClinicClient, time: str) -> None:
+    assert await hours(november, time=time) == ["13:00"]
+
+
+async def test_a_free_time_is_marked_as_free(november: ClinicClient) -> None:
+    found = await november.call(
+        "find_slots", {"service": "initial_assessment", "day": "wednesday", "time": "13:00"}
+    )
+    assert found["requested_time_free"] is True
+
+
+@pytest.mark.parametrize(
+    ("time", "nearby"),
+    [("12:00", ["10:30", "13:00"]), ("08:00", ["08:30", "10:30"]), ("17:00", ["13:00", "14:00"])],
+)
+async def test_a_taken_time_comes_back_with_the_two_nearest(
+    november: ClinicClient, time: str, nearby: list[str]
+) -> None:
+    found = await november.call(
+        "find_slots", {"service": "initial_assessment", "day": "wednesday", "time": time}
+    )
+    assert found["requested_time_free"] is False
+    assert [slot["start"][11:16] for slot in found["slots"]] == nearby
+
+
+async def test_a_named_time_respects_the_practitioner(november: ClinicClient) -> None:
+    assert await hours(november, time="13:00", practitioner="priya_chandrasekhar") == [
+        "10:30",
+        "14:00",
+    ]
+
+
+async def test_early_hours_mean_the_afternoon(november: ClinicClient) -> None:
+    """The clinic opens at eight, so "after one" is never one in the morning."""
+    assert await hours(november, after="01:00") == ["13:00", "14:00"]
+    assert await hours(november, after="09:00") == ["10:30", "13:00", "14:00"]
+
+
+@pytest.mark.parametrize("args", [{"time": "13:00"}, {"after": "12:00"}])
+async def test_a_clear_choice_comes_back_proposed(
+    november: ClinicClient, args: dict[str, str]
+) -> None:
+    """A read-back without a proposal can't be confirmed, so the search makes it."""
+    found = await november.call(
+        "find_slots", {"service": "initial_assessment", "day": "wednesday", **args}
+    )
+    assert (
+        found["summary"]
+        == "an Initial Assessment with Dana Whitfield on Wednesday, November 4 at 1:00 PM"
+    )
+    confirmed = await november.call("confirm_booking", {"proposal_id": found["proposal_id"]})
+    booking = await november.call("get_booking", {"booking_id": confirmed["booking_id"]})
+    assert booking["slot"]["start"].startswith("2026-11-04T13:00")
+
+
+async def test_searching_books_and_holds_nothing(november: ClinicClient) -> None:
+    query = {"service": "initial_assessment", "day": "wednesday", "time": "13:00"}
+    first, second = [await november.call("find_slots", query) for _ in range(2)]
+    assert first["requested_time_free"] is second["requested_time_free"] is True
+    assert first["proposal_id"] != second["proposal_id"]
+
+
+@pytest.mark.parametrize("args", [{}, {"time": "12:00"}])
+async def test_an_open_choice_says_to_offer_two(
+    november: ClinicClient, args: dict[str, str]
+) -> None:
+    found = await november.call(
+        "find_slots", {"service": "initial_assessment", "day": "wednesday", **args}
+    )
+    assert "at most two" in found["next_step"]
+    assert "proposal_id" not in found
+
+
+async def test_no_free_time_says_to_offer_another_day(november: ClinicClient) -> None:
+    found = await november.call("find_slots", {"service": "initial_assessment", "day": "sunday"})
+    assert found["slots"] == []
+    assert "another day" in found["next_step"]
+
+
 async def test_propose_then_confirm_creates_a_booking(clinic: ClinicClient) -> None:
     slots = (await clinic.call("find_slots", {"service": "follow_up", "day": "tuesday"}))["slots"]
     proposal = await clinic.call(

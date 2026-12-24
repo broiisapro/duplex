@@ -151,3 +151,45 @@ def test_system_prompt_has_few_shot_examples_of_the_tool_flow() -> None:
     assert "confirm_booking(" in PROMPT
     assert "find_slots(" in PROMPT
     assert "end_call({}" in PROMPT
+
+
+def test_system_prompt_proposes_the_time_the_caller_named() -> None:
+    assert '"time"' in PROMPT
+    assert "requested_time_free" in PROMPT
+    assert "at most two" in PROMPT
+
+
+def test_system_prompt_teaches_moving_a_booking() -> None:
+    move = PROMPT[PROMPT.index("# Moving") :]
+    steps = ["find_slots", "propose_cancellation", "confirm_booking", "confirm_cancellation"]
+    assert [move.index(step) for step in steps] == sorted(move.index(step) for step in steps)
+
+
+def test_system_prompt_uses_the_reference_from_this_call() -> None:
+    assert "Never ask for the reference of a booking you made in this call" in PROMPT
+
+
+def test_system_prompt_sends_clinic_facts_to_the_faq_tool() -> None:
+    assert "always call clinic_faq" in PROMPT
+
+
+def test_system_prompt_holds_no_scenario_answers() -> None:
+    """The examples use another service, day and time than the evaluation calls."""
+    for scenario_line in ("Wednesday at one", "Tuesday at two", "two o'clock works"):
+        assert scenario_line.lower() not in PROMPT.lower()
+
+
+def test_system_prompt_holds_no_ids_the_model_could_copy() -> None:
+    """The model once passed an example's booking id to a tool as if it were real."""
+    assert re.search(r"\b(?:bk|prop)_[0-9a-f]{4,}|\bslot_[a-z]+_", PROMPT) is None
+
+
+def test_system_prompt_says_a_search_can_return_a_proposal() -> None:
+    choosing = PROMPT[PROMPT.index("# Choosing a time") : PROMPT.index("# Booking and")]
+    assert "proposal_id" in choosing
+    assert "already proposed" in choosing
+
+
+def test_system_prompt_puts_the_confirm_before_the_good_news() -> None:
+    assert "your whole answer is the confirm call" in " ".join(PROMPT.split())
+    assert "Never speak for the caller" in PROMPT
