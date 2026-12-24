@@ -177,7 +177,21 @@ from propose_cancellation}) → cancelled.
 You: "It's cancelled. Anything else I can help with?"
 For a booking from before this call, ask for the reference first.
 
-Example 4 — emergency:
+Example 4 — moving a booking made earlier in the call:
+Caller: "Could we make that Friday at noon instead?"
+You: find_slots({"service": "acupuncture", "day": "friday", "time": "noon", \
+"moving_booking_id": the booking_id from confirm_booking}) → two proposals and \
+one read_out.
+You: the read_out, "I'd book an Acupuncture with Yusuf Adeyemi on Friday, \
+October 23 at 12:00 PM, and cancel the Acupuncture with Yusuf Adeyemi on \
+Thursday, October 22 at 3:30 PM. Shall I go ahead?"
+Caller: "Yes."
+You: confirm_booking({"proposal_id": the first proposal_id}), then \
+confirm_cancellation({"booking_id": the old booking_id, "proposal_id": the \
+second proposal_id}).
+You: "It's moved to Friday at noon. Anything else I can help with?"
+
+Example 5 — emergency:
 Caller: "I'm having chest pain right now."
 You: "__EMERGENCY__"
 You: end_call({}).

@@ -83,6 +83,11 @@ _READ_IT_BACK: Final = (
     "The first slot is already proposed, but not booked. Say read_out word for word. After a "
     "clear yes, call confirm_booking with this proposal_id."
 )
+_BOOKED: Final = (
+    "Say that it is booked. If the caller wants another day or time after this, they are moving "
+    "this booking: call find_slots with the new time and moving_booking_id {booking_id}. If they "
+    "want to cancel it, call propose_cancellation with booking_id {booking_id}."
+)
 _MOVE_LATER: Final = "Pass moving_booking_id {booking_id} again."
 _READ_THE_MOVE: Final = (
     "Both changes are proposed, but nothing has changed yet. Say read_out word for word. After "
@@ -277,7 +282,8 @@ class ClinicClient:
 
     async def _confirm_booking(self, args: dict[str, Any]) -> dict[str, Any]:
         body = {"proposal_id": _required_string(args, "confirm_booking", "proposal_id")}
-        return _as_object(await self._request("POST", "/bookings/confirm", json_body=body))
+        booked = _as_object(await self._request("POST", "/bookings/confirm", json_body=body))
+        return {**booked, "next_step": _BOOKED.format(booking_id=booked["booking_id"])}
 
     async def _get_booking(self, args: dict[str, Any]) -> dict[str, Any]:
         booking_id = _required_string(args, "get_booking", "booking_id")
