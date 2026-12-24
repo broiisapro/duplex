@@ -84,6 +84,7 @@ from duplex.agent.tools_loop import (
     tool_error_content,
     tool_result_content,
 )
+from duplex.asr.normalize import normalize_en
 from duplex.audio.aec import EchoCanceller
 from duplex.core.cancel import CancelToken
 from duplex.core.clock import Clock
@@ -162,6 +163,9 @@ STUCK_TURN_MS: Final = 10_000
 #: Early replies started per caller turn at most. Someone who pauses again and
 #: again would otherwise keep the shared model busy with answers nobody hears.
 EARLY_REPLIES_PER_TURN: Final = 3
+#: After this many pauses or interruptions in a row in which nobody said
+#: anything, the agent is taken to hear itself, and its echo is cancelled.
+PAUSES_FOR_NOTHING: Final = 2
 #: Agent audio the echo canceller may hold beyond the playback lookahead.
 ECHO_BACKLOG_SLACK_MS: Final = 200
 #: Every stage of the ``StagesMs`` model; only stages the tracer measured are sent.
@@ -288,6 +292,8 @@ class AgentSession:
         )
         #: Set while the server cancels echo for this caller.
         self._echo_canceller: EchoCanceller | None = None
+        self._pauses_for_nothing = 0
+        self._hears_itself = False
         self._chunker = SentenceChunker(
             clause_min_words=config.clause_min_words,
             first_chunk_max_words=config.first_chunk_max_words,
@@ -685,14 +691,40 @@ class AgentSession:
         over the agent early in the call. So it stays off for a device that
         cancels echo itself, for headphones, and for a client that says nothing.
         """
+        if hello.headphones:
+            self._hears_itself = False
+            self._pauses_for_nothing = 0
         wanted = self._config.server_aec and not hello.aec and not hello.headphones
-        if not wanted:
+        if wanted or self._hears_itself:
+            self._start_cancelling_echo()
+        else:
             self._echo_canceller = None
-        elif self._echo_canceller is None:  # a reconnect keeps what it has learned
-            try:
-                self._echo_canceller = EchoCanceller()
-            except Exception:
-                logger.exception("session %s: no echo cancelling", self.session_id)
+
+    def _start_cancelling_echo(self) -> None:
+        if self._echo_canceller is not None:
+            return  # a reconnect keeps what it has learned
+        try:
+            self._echo_canceller = EchoCanceller()
+        except Exception:
+            logger.exception("session %s: no echo cancelling", self.session_id)
+
+    def _notice_echo(self, bargein: BargeIn) -> None:
+        """Count pauses in which nobody but the agent itself said a word.
+
+        On a loudspeaker the agent can hear itself, although the caller's
+        device said it cancels echo, or said nothing. The agent would then stop
+        after the first sound of every sentence, for as long as the call lasts.
+        """
+        said = " ".join(normalize_en(bargein.last_text).split())
+        own = " ".join(normalize_en(self._history.current_text()).split())
+        if said and f" {said} " not in f" {own} ":
+            self._pauses_for_nothing = 0
+            return
+        self._pauses_for_nothing += 1
+        if self._pauses_for_nothing >= PAUSES_FOR_NOTHING and not self._hears_itself:
+            self._hears_itself = True
+            logger.info("session %s: the agent hears itself; cancelling echo", self.session_id)
+            self._start_cancelling_echo()
 
     def _on_agent_audio(self, frame: AudioFrame) -> None:
         if self._echo_canceller is not None:
@@ -812,6 +844,7 @@ class AgentSession:
         """Cancel the in-flight turn, keep what was played and resume listening."""
         if self._bargein is None:
             return
+        self._notice_echo(self._bargein)
         self._bargein = None
         self._cancel_decide_task()
         self._open_turn_has_real_speech()
@@ -834,6 +867,7 @@ class AgentSession:
         bargein = self._bargein
         if bargein is None:
             return
+        self._notice_echo(bargein)
         self._bargein = None
         self._cancel_decide_task()
         self.false_pauses += 1
@@ -1510,6 +1544,8 @@ class AgentSession:
 
     def _finish_turn(self, turn_id: int, *, interrupted: bool) -> None:
         """Commit played text, publish the end state and close the trace turn."""
+        if not interrupted:
+            self._pauses_for_nothing = 0
         self._stop_watching()
         if interrupted and self._machine.state in ("thinking", "speaking", "paused"):
             self._machine.handle("bargein_confirmed", self._clock.now_ns())

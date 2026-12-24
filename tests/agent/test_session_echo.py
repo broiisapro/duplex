@@ -22,7 +22,7 @@ from duplex.audio.resample import resample
 from duplex.audio.vad import SileroVAD, load_silero_session
 from duplex.core.cancel import CancelToken
 from duplex.core.events import ClientHelloEvent
-from duplex.core.types import AudioFrame, VADEvent
+from duplex.core.types import AudioFrame, Done, TextDelta, VADEvent
 from duplex.testing.fakes import FakeVAD
 
 FIXTURES = Path(__file__).parents[2] / "fixtures" / "audio"
@@ -146,6 +146,10 @@ async def call_in_an_echoing_room(
     server_aec: bool,
     caller: Pcm | None = None,
     caller_at_ms: int = 0,
+    device: ClientHelloEvent | None = None,
+    echo_delay_ns: int = ECHO_DELAY_NS,
+    more_ms: int = 500,
+    **kwargs: Any,
 ) -> tuple[Any, int | None]:
     """Run the agent's first sentence with its echo in the caller's microphone.
 
@@ -154,17 +158,17 @@ async def call_in_an_echoing_room(
     paused_at_ms = None
     tts = SpeechTTS()
     harness = make_harness(
-        vad=SileroVAD(session=silero), tts=tts, config=config(server_aec=server_aec)
+        vad=SileroVAD(session=silero), tts=tts, config=config(server_aec=server_aec), **kwargs
     )
     await harness.start(join=False)
-    harness.transport.inject_client_event(hello())
+    harness.transport.inject_client_event(device or hello())
     await harness.pump()
     noise = np.random.default_rng(8)
-    for step in range(len(tts.pcm) // MIC_FRAME + 25):
+    for step in range(len(tts.pcm) // MIC_FRAME + more_ms // 20):
         now = harness.clock.now_ns()
         mic = noise.standard_normal(MIC_FRAME) * 8
         for sent in harness.transport.accepted_frames():
-            if sent.play_at_ns <= now - ECHO_DELAY_NS < sent.play_at_ns + FRAME_NS:
+            if sent.play_at_ns <= now - echo_delay_ns < sent.play_at_ns + FRAME_NS:
                 mic += tts.at_microphone[sent.frame.pcm.tobytes()] * ECHO_GAIN
         at = (step * 20 - caller_at_ms) * 16
         if caller is not None and 0 <= at <= len(caller) - MIC_FRAME:
@@ -206,6 +210,98 @@ async def test_the_caller_can_still_interrupt_over_the_echo(
     assert paused_at_ms is not None
     assert 5000 < paused_at_ms <= 5000 + len(caller) // 16
     assert harness.session.bargeins_confirmed == 1
+    await harness.close()
+
+
+@pytest.mark.parametrize("echo_delay_ms", [60, 260], ids=["a noise", "an interruption"])
+@pytest.mark.parametrize("device", [hello(), hello(aec=True)], ids=["echo", "says it has none"])
+async def test_an_agent_that_hears_itself_gets_over_it(
+    make_harness: Callable[..., Any], silero: Any, echo_delay_ms: int, device: ClientHelloEvent
+) -> None:
+    """Its pauses count as noise or as interruptions, depending on how late the echo is."""
+    harness, paused_at_ms = await call_in_an_echoing_room(
+        make_harness,
+        silero,
+        server_aec=False,
+        device=device,
+        echo_delay_ns=echo_delay_ms * 1_000_000,
+        more_ms=5_000,
+        scripts=[[TextDelta("Sure, that works."), Done({}, "stop")]] * 5,
+    )
+    assert paused_at_ms is not None
+    assert harness.playback.pauses == 2
+    assert harness.session.false_pauses == (2 if echo_delay_ms == 60 else 0)
+    assert any(event.played for event in harness.events_of("agent.text"))
+    await harness.close()
+
+
+async def interrupt(harness: Any, times: int, frames: int = 8) -> None:
+    for _ in range(times):
+        await harness.run_until(lambda: harness.session.state == "speaking")
+        await harness.speak_then_silence(frames, 15)
+
+
+def talking_agent(make_harness: Callable[..., Any], transcripts: list[str]) -> Any:
+    return make_harness(
+        config=config(server_aec=False),
+        transcripts=transcripts,
+        tts_frame_delay_ms=5.0,
+        scripts=[[TextDelta("Sure, that works."), Done({}, "stop")]] * 9,
+    )
+
+
+@pytest.mark.parametrize(
+    ("said", "echo"),
+    [
+        (["", ""], True),
+        ([""], False),
+        (["What time do you open?", "What time do you open?"], False),
+        (["", "What time do you open?", ""], False),
+        (["I'm an AI", "Sure, that"], True),
+    ],
+    ids=["nothing", "nothing, once", "the caller", "in between", "its own words"],
+)
+async def test_only_sounds_without_a_word_of_the_caller_count(
+    make_harness: Callable[..., Any],
+    cancellers: list[RecordingCanceller],
+    said: list[str],
+    echo: bool,
+) -> None:
+    harness = talking_agent(make_harness, said)
+    await join(harness, hello(aec=True))
+    await interrupt(harness, len(said), frames=30)
+    assert harness.playback.pauses == len(said)
+    assert len(cancellers) == echo
+    await harness.close()
+
+
+async def test_a_sentence_heard_to_its_end_starts_the_count_again(
+    make_harness: Callable[..., Any], cancellers: list[RecordingCanceller]
+) -> None:
+    harness = talking_agent(make_harness, ["", "What time do you open?", ""])
+    await join(harness, hello(aec=True))
+    await interrupt(harness, 1, frames=5)
+    await harness.run_until(lambda: harness.session.state == "listening")
+    await harness.speak_then_silence(20, 0)
+    await interrupt(harness, 1, frames=5)
+    assert harness.session.false_pauses == 2
+    assert cancellers == []
+    await harness.close()
+
+
+async def test_only_headphones_end_it(
+    make_harness: Callable[..., Any], cancellers: list[RecordingCanceller]
+) -> None:
+    """The echo is proven, so a device that says it has none isn't believed."""
+    loud = AudioFrame(pcm=np.full(MIC_FRAME, 8000, np.int16), sample_rate=16000, t_mono_ns=0)
+    harness = talking_agent(make_harness, ["", ""])
+    await join(harness, hello(aec=True))
+    await interrupt(harness, 2)
+    await join_again(harness, hello(aec=True, seq=2))
+    assert len(cancellers) == 1
+    assert harness.session._without_echo(loud).pcm.max() == 4000
+    await join_again(harness, hello(headphones=True, seq=3))
+    assert harness.session._without_echo(loud).pcm.max() == 8000
     await harness.close()
 
 
