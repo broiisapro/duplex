@@ -19,8 +19,14 @@ re-prefills only what actually changed. The worker thread owns the cache; an
 ``asyncio.Lock`` per provider plus the model host's single worker serialize
 access.
 
+The system prompt and the tool list are the same for every call, and they are
+most of a first request. The first provider that processes them leaves a copy
+with the model host, and every later provider starts from that copy, so a new
+call only prefills what the caller said.
+
 A question about the clinic itself ("Where are you?") isn't put to the model:
-the answer is a ``clinic_faq`` call, and then the clinic's own words (see :mod:`duplex.llm.lookup`).
+the answer is a ``clinic_faq`` call, and then the clinic's own words (see
+:mod:`duplex.llm.lookup`).
 
 Decoding is deterministic (greedy, ``temperature=0.0``). If a tool-call
 payload is still unparseable after the parser's one repair attempt and
@@ -40,6 +46,7 @@ import json
 import logging
 import re
 import threading
+import weakref
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -70,6 +77,19 @@ type _ModelPair = tuple[Any, Any]
 #: End-of-stream marker appended by the driver after the worker returns.
 _END = object()
 
+
+@dataclass(frozen=True, slots=True)
+class _PromptStart:
+    """The processed system prompt and tool list, ready for the next provider."""
+
+    tokens: tuple[int, ...]
+    layers: tuple[tuple[Any, Any], ...]  # keys and values, one pair per layer
+
+
+#: The newest prompt start per host. Only the host's own thread touches an entry.
+_PROMPT_STARTS: weakref.WeakKeyDictionary[ModelHost[_ModelPair], _PromptStart] = (
+    weakref.WeakKeyDictionary()
+)
 _SHARED_HOSTS: dict[str, ModelHost[_ModelPair]] = {}
 _SHARED_HOSTS_LOCK = threading.Lock()
 
@@ -422,6 +442,7 @@ class MLXLocalProvider:
         try:
             tokens = _prompt_tokens(tokenizer, messages, tools)
             suffix = self._prepare_cache(model, tokens, fresh=fresh_cache)
+            start = _start_length(tokenizer, messages, tools, tokens)
             self._last_prefill_tokens = len(suffix)
             sampler = _make_sampler(temperature, top_p)
             last: Any = None
@@ -444,6 +465,8 @@ class MLXLocalProvider:
                         finish_reason=str(last.finish_reason or "stop"),
                     )
                 )
+            if last is not None:
+                self._share_start(tokens[:start])
         except BaseException as exc:
             self._invalidate_cache()
             bridge.fail(exc)
@@ -461,9 +484,12 @@ class MLXLocalProvider:
             trim_prompt_cache,
         )
 
-        if fresh or self._prompt_cache is None:
+        first = self._prompt_cache is None
+        if fresh or first:
             self._prompt_cache = make_prompt_cache(model)
             self._cache_tokens = []
+            if first and not fresh:
+                self._take_start(tokens)
         common = _common_prefix_len(tokens, self._cache_tokens)
         if common < len(self._cache_tokens):
             if can_trim_prompt_cache(self._prompt_cache):
@@ -483,6 +509,36 @@ class MLXLocalProvider:
         self._last_common_prefix = common
         return suffix
 
+    def _take_start(self, tokens: list[int]) -> None:
+        """Begin the empty cache with the shared start, if this prompt has the same one."""
+        start = _PROMPT_STARTS.get(self._resolve_host())
+        if start is None or not _begins_with(tokens, start.tokens):
+            return
+        for layer, (keys, values) in zip(self._prompt_cache, start.layers, strict=True):
+            # A slice is an array of its own: writing to it leaves the shared one alone.
+            layer.state = (keys[...], values[...], len(start.tokens))
+        self._cache_tokens = list(start.tokens)
+
+    def _share_start(self, tokens: list[int]) -> None:
+        """Leave the processed ``tokens`` with the host for the next provider."""
+        from mlx_lm.models.cache import KVCache
+
+        host = self._resolve_host()
+        known = _PROMPT_STARTS.get(host)
+        if not tokens or (known is not None and known.tokens == tuple(tokens)):
+            return
+        if not all(type(layer) is KVCache for layer in self._prompt_cache):
+            return
+        import mlx.core as mx
+
+        size = len(tokens)
+        layers = tuple(
+            (mx.contiguous(layer.keys[..., :size, :]), mx.contiguous(layer.values[..., :size, :]))
+            for layer in self._prompt_cache
+        )
+        mx.eval(layers)
+        _PROMPT_STARTS[host] = _PromptStart(tuple(tokens), layers)
+
     def _invalidate_cache(self) -> None:
         self._prompt_cache = None
         self._cache_tokens = []
@@ -495,6 +551,22 @@ def _common_prefix_len(left: Sequence[int], right: Sequence[int]) -> int:
             break
         common += 1
     return common
+
+
+def _begins_with(tokens: Sequence[int], start: Sequence[int]) -> bool:
+    """Whether ``tokens`` begins with ``start`` and has something left after it."""
+    return len(tokens) > len(start) and _common_prefix_len(tokens, start) == len(start)
+
+
+def _start_length(
+    tokenizer: Any, messages: list[Message], tools: list[ToolSpec], tokens: list[int]
+) -> int:
+    """How many of the prompt's ``tokens`` are the system prompt and the tool list."""
+    if len(messages) < 2 or messages[0].role != "system":
+        return 0
+    # Two prompts that differ in the first caller line only share the start.
+    other = [messages[0], Message(role="user", content="\N{BLACK SQUARE}")]
+    return _common_prefix_len(tokens, _prompt_tokens(tokenizer, other, tools))
 
 
 def _next_call_number(messages: list[Message]) -> int:
