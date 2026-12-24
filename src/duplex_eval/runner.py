@@ -44,6 +44,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -111,6 +112,10 @@ FIXED_IDS_ENV: Final = "DUPLEX_EVAL_DETERMINISTIC_IDS"
 #: The clinic calendar pinned by the eval suites (a Monday).
 DEFAULT_CLINIC_TODAY: Final = "2026-11-02"
 DEFAULT_SEED: Final = 1234
+#: How long the server may take to end calls whose callers hung up. It gives
+#: one call two seconds, so this is only reached when something hangs.
+SESSION_END_WAIT_S: Final = 30.0
+SESSION_END_POLL_S: Final = 0.25
 #: Caller frame duration, for the received-gap drop estimate.
 FRAME_NS: Final = 20_000_000
 #: Gaps longer than this are turn boundaries, not dropped frames.
@@ -751,6 +756,30 @@ async def _health(client: httpx.AsyncClient, agent_url: str) -> dict[str, Any] |
     return payload if isinstance(payload, dict) else None
 
 
+def _open_calls(health: Mapping[str, Any] | None) -> int:
+    """The live calls in ``GET /api/health``; 0 when it doesn't say."""
+    sessions = (health or {}).get("sessions")
+    active = sessions.get("active") if isinstance(sessions, dict) else None
+    return active if isinstance(active, int) else 0
+
+
+async def _wait_until_ended(client: httpx.AsyncClient, agent_url: str, others: int) -> int:
+    """Wait until the server ended the calls that just finished.
+
+    Calls it still holds would take part in the next scenario: they use the
+    models, change the clinic and count towards the server's limit. ``others``
+    were open before the run. Returns how many calls are left after the wait.
+    """
+    deadline = time.monotonic() + SESSION_END_WAIT_S
+    while True:
+        left = _open_calls(await _health(client, agent_url)) - others
+        if left <= 0:
+            return 0
+        if time.monotonic() >= deadline:
+            return left
+        await asyncio.sleep(SESSION_END_POLL_S)
+
+
 async def fetch_session_stats(
     agent_url: str,
     session_id: str,
@@ -1110,6 +1139,8 @@ async def run_suite(
                         "the agent server doesn't report its settings (config.sha256 in "
                         "GET /api/health); this run can't be told apart by them"
                     )
+            open_before = _open_calls(health_payload)
+            stopped = ""
             load_start = _load_avg()
             for level in options.sessions:
                 level_records: list[CallRecord] = []
@@ -1118,6 +1149,19 @@ async def run_suite(
                 load_before = _load_avg()[:1]
                 for repeat in range(options.repeat):
                     for scenario in plan.scenarios:
+                        if stopped:
+                            level_records.extend(
+                                _with_level(
+                                    _failed_record(
+                                        scenario,
+                                        f"eval-{scenario.id}-l{level}-r{repeat}-n{copy_index}",
+                                        f"not run: {stopped}",
+                                    ),
+                                    level,
+                                )
+                                for copy_index in range(level)
+                            )
+                            continue
                         if options.reset_clinic:
                             reset_error = await _reset_clinic(
                                 client,
@@ -1166,6 +1210,15 @@ async def run_suite(
                                 session_stats_by_id[result.record.session_id] = result.stats
                             if result.stats_error:
                                 level_stats_errors.append(result.stats_error)
+                        if options.transport == "livekit":
+                            left = await _wait_until_ended(client, agent_url, open_before)
+                            if left:
+                                stopped = (
+                                    f"the server had {left} calls still open "
+                                    f"{SESSION_END_WAIT_S:.0f} s after {scenario.id} at "
+                                    f"{level} at once, although the callers had hung up"
+                                )
+                                warnings.append(f"the run stopped early: {stopped}")
                 level_health = health_payload
                 if options.transport == "livekit":
                     level_health = await _health(client, agent_url) or health_payload

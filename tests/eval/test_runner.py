@@ -259,6 +259,52 @@ async def test_a_server_without_a_fingerprint_is_a_warning(
     assert any("settings" in warning for warning in result.warnings)
 
 
+def _sessions(monkeypatch: pytest.MonkeyPatch, active: list[int]) -> None:
+    """A server that reports these open calls one after the other, then the last."""
+
+    async def health(*_args: Any) -> dict[str, Any]:
+        count = active.pop(0) if len(active) > 1 else active[0]
+        return {"ok": True, "config": {"sha256": "ab" * 32}, "sessions": {"active": count}}
+
+    monkeypatch.setattr(runner_module, "_health", health)
+    monkeypatch.setattr(runner_module, "SESSION_END_POLL_S", 0.0)
+
+
+async def test_the_next_scenario_waits_until_the_server_ended_the_calls(
+    catalogue: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _finished_calls(monkeypatch)
+    # One call of somebody else's is open all the time and is no reason to wait.
+    active = [1, 3, 2, 1]
+    _sessions(monkeypatch, active)
+    result = await run_suite(
+        _options(*catalogue, tmp_path / "out", transport="livekit", sessions=(2,)),
+        synth=FakeCallerSynth(),
+    )
+    assert active == [1]
+    assert result.total == 4
+    assert not any("still open" in warning for warning in result.warnings)
+
+
+async def test_a_server_that_keeps_its_calls_stops_the_run(
+    catalogue: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _finished_calls(monkeypatch)
+    _sessions(monkeypatch, [0, 2])
+    monkeypatch.setattr(runner_module, "SESSION_END_WAIT_S", 0.0)
+    result = await run_suite(
+        _options(*catalogue, tmp_path / "out", transport="livekit", sessions=(1, 2)),
+        synth=FakeCallerSynth(),
+    )
+    assert any("2 calls still open" in warning for warning in result.warnings)
+    # The first call ran. The five after it count as failed, not as left out.
+    assert result.total == 6
+    assert result.exit_code == 1
+    not_run = [r for r in result.records if any("not run" in error for error in r.errors)]
+    assert len(not_run) == 5
+    assert [record.level for record in result.records] == [1, 1, 2, 2, 2, 2]
+
+
 def test_compute_level_stats_uses_caller_clock_latency_and_gaps() -> None:
     scenario = Scenario.model_validate(_scenario("faq_hours", "Hours?"))
     record = CallRecord(
