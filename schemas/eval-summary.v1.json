@@ -567,6 +567,19 @@
   "additionalProperties": false,
   "description": "A whole run: ``evals/results/<run>/summary.json``.",
   "properties": {
+    "agent_config_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "SHA-256 of the agent's effective settings, 64 lowercase hex characters; null when the run did not record it."
+    },
     "duration_s": {
       "anyOf": [
         {

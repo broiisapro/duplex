@@ -161,6 +161,8 @@ class RunMeta:
     ``started_at`` is deliberately absent: wall-clock time never takes part in
     a duration (PRD section 5).  ``load_avg`` is recorded so an official run
     under load is recognisable from its results alone (decision P7).
+    ``agent_config_sha256`` fingerprints the agent's effective settings, so two
+    runs can be told apart by configuration as well as by commit.
     """
 
     run_id: str
@@ -171,6 +173,7 @@ class RunMeta:
     load_avg: list[float] = field(default_factory=list)
     transport: str = "livekit"
     suite: str = "full"
+    agent_config_sha256: str | None = None
 
 
 # --- serialization ----------------------------------------------------------

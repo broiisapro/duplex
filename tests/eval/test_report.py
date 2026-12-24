@@ -540,3 +540,41 @@ def test_report_budget_error_exits_one_without_a_traceback(
     assert result.exit_code == 1
     assert "report: budget failed: the run is missing its traces" in result.output
     assert "Traceback" not in result.output
+
+
+# --- agent settings fingerprint ---------------------------------------------
+
+FINGERPRINT = "0123456789abcdef" * 4
+
+
+def test_the_summary_and_report_carry_the_settings_fingerprint(tmp_path: Path) -> None:
+    meta = _meta()
+    meta.agent_config_sha256 = FINGERPRINT
+
+    summary = compute_summary(_records(), meta, _scenarios())
+    paths = write_run(tmp_path / "run", summary, _records())
+
+    assert load_summary(paths.summary).agent_config_sha256 == FINGERPRINT
+    assert f"- **Agent settings:** `{FINGERPRINT}`" in paths.report.read_text(encoding="utf-8")
+
+
+def test_a_run_without_a_fingerprint_says_so() -> None:
+    summary = compute_summary(_records(), _meta(), _scenarios())
+
+    assert summary.agent_config_sha256 is None
+    assert "- **Agent settings:** not recorded" in render_markdown(summary)
+
+
+def test_a_malformed_fingerprint_stops_the_summary() -> None:
+    meta = _meta()
+    meta.agent_config_sha256 = "not-a-hash"
+
+    with pytest.raises(ValueError, match="agent_config_sha256"):
+        compute_summary(_records(), meta, _scenarios())
+
+
+def test_a_summary_written_before_fingerprints_loads_as_none() -> None:
+    old = BUDGET_SAMPLE / "summary.json"
+    assert "agent_config_sha256" not in old.read_text(encoding="utf-8")
+
+    assert load_summary(old).agent_config_sha256 is None
