@@ -264,6 +264,20 @@ async def test_stats_report_queueing_and_busy_time() -> None:
     await host.close()
 
 
+async def test_loading_the_model_does_not_count_as_waiting() -> None:
+    loaded_ns = 0
+
+    def loader() -> None:
+        nonlocal loaded_ns
+        time.sleep(0.2)
+        loaded_ns = time.monotonic_ns()
+
+    host = ModelHost("loading", loader)
+    running_ns = await host.submit(lambda _: time.monotonic_ns(), priority=Priority.TTS)
+    assert host.stats().wait_ms_p95 <= (running_ns - loaded_ns) / 1_000_000
+    await host.close()
+
+
 class LoopTicker:
     """Counts event-loop turns of a 1 ms ticker until it is stopped."""
 
