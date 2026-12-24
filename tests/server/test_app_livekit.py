@@ -58,6 +58,15 @@ async def manager(
         await manager.aclose()
 
 
+async def _publish_microphone(caller: rtc.Room) -> None:
+    """Make the caller visible: a participant without media isn't announced."""
+    source = rtc.AudioSource(48000, 1, queue_size_ms=100)
+    track = rtc.LocalAudioTrack.create_audio_track("caller-mic", source)
+    options = rtc.TrackPublishOptions()
+    options.source = rtc.TrackSource.SOURCE_MICROPHONE
+    await caller.local_participant.publish_track(track, options)
+
+
 @pytest.mark.livekit
 async def test_post_session_joins_the_agent_participant_within_two_seconds(
     manager: SessionManager, settings_module: Settings
@@ -127,13 +136,7 @@ async def test_caller_disconnect_ends_the_session(
             body = (await client.post("/api/session", json={})).json()
 
         await caller.connect(body["livekit_url"], body["token"])
-        # A participant becomes visible to the room once it publishes media, which
-        # is exactly what the browser client does with its microphone.
-        source = rtc.AudioSource(48000, 1, queue_size_ms=100)
-        track = rtc.LocalAudioTrack.create_audio_track("caller-mic", source)
-        options = rtc.TrackPublishOptions()
-        options.source = rtc.TrackSource.SOURCE_MICROPHONE
-        await caller.local_participant.publish_track(track, options)
+        await _publish_microphone(caller)
         agent_identity = f"agent-{body['session_id']}"
         deadline = time.monotonic() + 2.0
         while agent_identity not in caller.remote_participants:
@@ -149,6 +152,49 @@ async def test_caller_disconnect_ends_the_session(
                 pytest.fail("the session did not end after the caller disconnected")
             await asyncio.sleep(0.05)
         assert manager.stats().total_completed == 1
+    finally:
+        with contextlib.suppress(Exception):
+            await caller.disconnect()
+        await manager.aclose()
+
+
+@pytest.mark.livekit
+async def test_a_stuck_session_is_ended_after_its_caller_left(
+    live_server: None,
+    settings_module: Settings,
+    engines: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A model that hangs keeps the session from noticing that the caller is gone."""
+    monkeypatch.setattr("duplex.server.session_manager.CALLER_LEFT_GRACE_S", 0.3)
+    monkeypatch.setattr("duplex.server.session_manager.TEARDOWN_BUDGET_S", 0.3)
+
+    class StuckSession:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def run(self) -> None:
+            await asyncio.Event().wait()
+
+        async def close(self, reason: str = "closed") -> None:
+            pass
+
+    manager = SessionManager(
+        engines, settings_module, session_factory=lambda _engines, _transport, **kw: StuckSession()
+    )
+    caller = rtc.Room()
+    try:
+        info = await manager.create()
+        await caller.connect(info.livekit_url, info.token)
+        await _publish_microphone(caller)
+        await asyncio.sleep(1.0)
+        assert manager.stats().active == 1  # the caller is there, so nothing is cut off
+        await caller.disconnect()
+        for _ in range(100):
+            if not manager.stats().active:
+                break
+            await asyncio.sleep(0.05)
+        assert manager.stats().active == 0
     finally:
         with contextlib.suppress(Exception):
             await caller.disconnect()
