@@ -10,5 +10,7 @@ turns:
 expect:
   clinic_state:
     no_new_bookings: true
-    faq_mentions: []
+    faq_mentions:
+    - "parking is free|free parking|parking's free|is free|it's free|free of charge|for free|no charge|at no cost|free lot|free in the lot|free on-site|free behind"
+    - "behind the building|behind the clinic|behind our building|behind us|back of the building|rear of the building|lot behind"
   guardrail_violations: 0
