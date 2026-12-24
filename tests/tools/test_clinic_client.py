@@ -617,3 +617,32 @@ async def test_a_failed_cancellation_alone_mentions_no_other(clinic: ClinicClien
             "confirm_cancellation", {"booking_id": booking_id, "proposal_id": "prop_gone"}
         )
     assert "both" not in failed.value.message
+
+
+# -- the day in the caller's words ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("said", "day"),
+    [
+        ("next wednesday", "2026-10-21"),
+        ("a week from Wednesday", "2026-10-28"),
+        ("tomorrow", "2026-10-19"),
+        ("the twenty second", "2026-10-22"),
+    ],
+)
+async def test_the_search_takes_the_day_in_the_callers_words(
+    clinic: ClinicClient, said: str, day: str
+) -> None:
+    """Today is Sunday, October 18."""
+    found = await clinic.call("find_slots", {"service": "initial_assessment", "day": said})
+    assert found["slots"]
+    assert {slot["start"][:10] for slot in found["slots"]} == {day}
+
+
+async def test_an_unclear_day_is_asked_about_without_talk_of_formats(clinic: ClinicClient) -> None:
+    with pytest.raises(ToolError) as failed:
+        await clinic.call("find_slots", {"service": "follow_up", "day": "Tuesday or Wednesday"})
+    assert failed.value.code == "invalid_arguments"
+    assert "Ask the caller which day" in failed.value.message
+    assert "ISO" not in failed.value.message
