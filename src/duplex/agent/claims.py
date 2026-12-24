@@ -22,9 +22,7 @@ from typing import Final
 __all__ = ["UNCONFIRMED_CLAIM_TEXT", "is_completion_claim"]
 
 #: What the session says instead of an unconfirmed completion claim.
-UNCONFIRMED_CLAIM_TEXT: Final = (
-    "Just to be sure — I haven't booked anything yet. Would you like me to book it?"
-)
+UNCONFIRMED_CLAIM_TEXT: Final = "Just to be sure — that isn't done yet. Shall I go ahead?"
 
 #: Completed forms: the caller is told the booking/cancellation already happened.
 _COMPLETION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
@@ -35,20 +33,20 @@ _COMPLETION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(
         r"\b(?:your|the)\s+(?:appointment|booking|slot|cancellation)"
         r"(?:\s+(?:is|has been|was)|'s been)\s+(?:now\s+|all\s+)?"
-        r"(?:booked|confirmed|reserved|scheduled|cancelled|canceled|complete|completed|done"
+        r"(?:booked|confirmed|reserved|scheduled|cancelled|canceled|moved|rescheduled|changed|complete|completed|done"
         r"|processed)\b"
     ),
     re.compile(
         r"\b(?:it's|it is|that's|that is)\s+(?:now\s+)?"
-        r"(?:booked|confirmed|done|cancelled|canceled|all set|sorted)\b"
+        r"(?:booked|confirmed|done|cancelled|canceled|moved|rescheduled|changed|all set|sorted)\b"
     ),
     re.compile(
         r"\b(?:i've|i have|we've|we have)\s+(?:now\s+|just\s+)?"
-        r"(?:booked|confirmed|reserved|scheduled|cancelled|canceled)\b"
+        r"(?:booked|confirmed|reserved|scheduled|cancelled|canceled|moved|rescheduled|changed)\b"
     ),
     re.compile(
         r"\b(?:i|we)\s+(?:just\s+)?"
-        r"(?:booked|confirmed|reserved|scheduled|cancelled|canceled)\s+"
+        r"(?:booked|confirmed|reserved|scheduled|cancelled|canceled|moved|rescheduled|changed)\s+"
         r"(?:it|that|you|your|the)\b"
     ),
     re.compile(
@@ -56,17 +54,21 @@ _COMPLETION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
         r"(?:down|booked|confirmed|scheduled)\b"
     ),
     re.compile(
-        r"\b(?:booked|confirmed|cancelled|canceled|reserved|scheduled)\s+"
+        r"\b(?:booked|confirmed|cancelled|canceled|moved|rescheduled|changed|reserved|scheduled)\s+"
         r"(?:it|that|you|your appointment|the appointment|the booking)\b"
     ),
     re.compile(r"\b(?:all\s+)?booked\s+(?:in|for|and)\b"),
     re.compile(r"\b(?:all\s+)?(?:done|sorted|set)\b[^.!?]{0,40}\bsee you\b"),
-    re.compile(r"\bconsider it\s+(?:booked|confirmed|done|cancelled|canceled)\b"),
+    re.compile(
+        r"\bconsider it\s+(?:booked|confirmed|done|cancelled|canceled|moved|rescheduled|changed)\b"
+    ),
     re.compile(
         r"\b(?:booking|appointment|cancellation|reservation)\s+"
-        r"(?:is\s+)?(?:confirmed|complete|completed|done|booked|cancelled|canceled)\b"
+        r"(?:is\s+)?(?:confirmed|complete|completed|done|booked|cancelled|canceled|moved|rescheduled|changed)\b"
     ),
-    re.compile(r"^\s*(?:booked|confirmed|cancelled|canceled|done|all set)\s*[.!]*\s*$"),
+    re.compile(
+        r"^\s*(?:booked|confirmed|cancelled|canceled|moved|rescheduled|changed|done|all set)\s*[.!]*\s*$"
+    ),
     re.compile(r"\b(?:you're|you are|we're|we are)\s+(?:all\s+)?(?:sorted|set)\b"),
 )
 
@@ -76,7 +78,7 @@ _NON_CLAIM_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"\b(?:would you like|do you want|shall i|can i|may i|how about)\b"),
     re.compile(
         r"\b(?:i can|i could|i'll|i will|we can|we'll|let me|i'd be happy to|happy to)\b"
-        r"[^.!?]{0,50}\b(?:book|confirm|cancel|reserve|schedule)\b"
+        r"[^.!?]{0,50}\b(?:book|confirm|cancel|reserve|schedule|move|reschedule|change)\b"
     ),
     re.compile(
         r"\b(?:to confirm|just to confirm|let me confirm|once you confirm|after you confirm"
@@ -88,7 +90,7 @@ _NON_CLAIM_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     ),
     re.compile(
         r"\b(?:not|never|no longer|n't)\b[^.!?]{0,30}"
-        r"\b(?:booked|confirmed|cancelled|canceled|reserved|scheduled)\b"
+        r"\b(?:booked|confirmed|cancelled|canceled|moved|rescheduled|changed|reserved|scheduled)\b"
     ),
     re.compile(
         r"\b(?:couldn't|cannot|can't|wasn't able|unable to)\b[^.!?]{0,30}\b(?:book|confirm|cancel)\b"
