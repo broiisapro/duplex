@@ -11,6 +11,8 @@
 name: On demand
 
 on:
+  push:
+    branches: [test/on-demand-trial]
   workflow_dispatch:
     inputs:
       branch:
@@ -39,6 +41,7 @@ permissions:
 
 jobs:
   run:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
