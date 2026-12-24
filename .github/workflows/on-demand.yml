@@ -108,14 +108,16 @@ jobs:
       - name: Language model and detection models (about 2.3 GB)
         if: runner.os == 'macOS'
         run: |
-          uv run python - <<'PY'
-          from dataclasses import replace
-          from duplex.models.registry import registry_from_env
-          registry = registry_from_env()
-          names = ("silero-vad", "smart-turn", "qwen3-4b")
-          registry.lock = replace(registry.lock, profiles={"llm": names})
-          registry.pull("llm", on_model=lambda status: print(status.name, "ok" if status.ok else "FAILED"))
+          # The lock's own profiles have either no language model or every model.
+          lock="$RUNNER_TEMP/models.lock.toml"
+          python3 - "$lock" <<'PY'
+          import pathlib, sys
+          text = pathlib.Path("config/models.lock.toml").read_text()
+          names = '"silero-vad", "smart-turn", "qwen3-4b"'
+          assert text.count("[profiles]\n") == 1
+          pathlib.Path(sys.argv[1]).write_text(text.replace("[profiles]\n", f"[profiles]\nllm = [{names}]\n"))
           PY
+          DUPLEX_MODELS_LOCK="$lock" uv run duplex models pull --profile llm
       - name: Cache the CI models
         if: runner.os == 'Linux'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
