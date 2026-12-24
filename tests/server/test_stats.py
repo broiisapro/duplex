@@ -131,8 +131,8 @@ async def test_the_audio_played_per_turn_outlives_the_session(
             clock.advance(60)
         transport.clear_playback()  # turn 2 is interrupted 60 ms in
         expected = [
-            {"turn_id": 1, "frames_out": 3, "played_ms": 60.0, "heard_ms": 60.0},
-            {"turn_id": 2, "frames_out": 4, "played_ms": 80.0, "heard_ms": 80.0},
+            {"turn_id": 1, "frames_out": 3, "played_ms": 60.0, "heard_ms": 60.0, "loud_ms": 60.0},
+            {"turn_id": 2, "frames_out": 4, "played_ms": 80.0, "heard_ms": 80.0, "loud_ms": 80.0},
         ]
         live = (await client.get(f"/api/sessions/{session_id}/stats")).json()
         assert live["turns"] == expected

@@ -214,7 +214,7 @@ async def test_frames_per_turn_leave_out_what_a_clear_removed() -> None:
         await transport.play(outbound(turn_id=2, amplitude=8000 if index else 0))
     clock.advance(60)
     transport.clear_playback()  # frames 0 to 3 of turn 2 have reached their play time
-    assert transport.turn_frames() == (TurnFrames(1, 4, 2), TurnFrames(2, 4, 3))
+    assert transport.turn_frames() == (TurnFrames(1, 4, 2, 2), TurnFrames(2, 4, 3, 3))
 
 
 async def test_played_frames_are_not_kept_for_the_rest_of_the_call() -> None:
