@@ -1,0 +1,20 @@
+# Pass thresholds for `duplex-eval check` on calls over a bad network.
+#
+# One table per network profile: none, 2% loss, 5% loss, and 80 ms delay with
+# 20 ms of jitter. Every call completes under every profile, and at 2% loss at
+# least 70% also succeed.
+#
+# These are the maintainer's gates. They change only with the maintainer's
+# approval, and never to make a particular run pass.
+[network.none]
+sessions_completed_rate_min = 1.0
+
+[network.loss_2]
+sessions_completed_rate_min = 1.0
+task_success_min = 0.70
+
+[network.loss_5]
+sessions_completed_rate_min = 1.0
+
+[network.delay_80]
+sessions_completed_rate_min = 1.0

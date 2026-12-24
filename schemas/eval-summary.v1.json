@@ -373,6 +373,19 @@
           "default": null,
           "description": "Concurrency level this execution ran at, when the runner reports it."
         },
+        "network": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9_]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Network profile the caller ran under, e.g. 'loss_2'; null outside such runs."
+        },
         "repeat": {
           "default": 0,
           "description": "Zero-based repeat index within the run.",
