@@ -1107,9 +1107,7 @@ class AgentSession:
         elif kind == "emergency" and not self._emergency and emergency_is_over(text):
             logger.info("session %s: asking whether anyone is in danger", self.session_id)
             await self._start_turn(turn_id, fixed_text=self._texts.danger_question)
-            self._danger_task = asyncio.create_task(
-                self._wait_for_the_answer(), name="duplex-danger"
-            )
+            self._start_waiting_for_the_answer()
             return
         if kind is not None:
             self._emit(
@@ -1126,6 +1124,9 @@ class AgentSession:
             return
         await self._start_turn(turn_id, fixed_text=self._texts.no_reply if final is None else None)
 
+    def _start_waiting_for_the_answer(self) -> None:
+        self._danger_task = asyncio.create_task(self._wait_for_the_answer(), name="duplex-danger")
+
     async def _wait_for_the_answer(self) -> None:
         """Report it when both sides have been silent for too long."""
         silent_ms = 0
@@ -1137,8 +1138,12 @@ class AgentSession:
 
     async def _on_no_answer(self) -> None:
         """Say the emergency text to a caller who doesn't answer, and end the call."""
-        if self._danger_task is None or self._endpointer.in_turn or self._closing_event.is_set():
-            return  # an answer has come, or is just coming
+        if self._danger_task is None or self._closing_event.is_set():
+            return  # an answer has come, or the call is over
+        if self._endpointer.in_turn:
+            # The caller has just begun to speak. If it's only noise, keep waiting.
+            self._start_waiting_for_the_answer()
+            return
         self._danger_task = None
         self._emergency = True
         turn_id = self._machine.turn_id

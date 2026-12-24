@@ -118,6 +118,20 @@ async def test_a_late_answer_is_still_an_answer(make_harness: Callable[..., Any]
     await harness.close()
 
 
+async def test_a_noise_as_the_wait_ends_only_starts_it_again(
+    make_harness: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = await call(make_harness, [PAST])
+    session = harness.session
+    session._danger_task.cancel()  # the first wait has just ended
+    with monkeypatch.context() as noise:
+        noise.setattr(type(session._endpointer), "in_turn", property(lambda _self: True))
+        await session._on_no_answer()
+    assert heard(harness) == [EN.danger_question]
+    await assert_it_ends_as_an_emergency(harness)
+    await harness.close()
+
+
 async def test_the_question_can_be_interrupted(make_harness: Callable[..., Any]) -> None:
     harness = make_harness(transcripts=[PAST, "Yes, please hurry!"], tts_frame_delay_ms=5.0)
     await harness.start()
