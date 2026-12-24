@@ -9,7 +9,8 @@ Run from the repository root with the local model profile already pulled:
 
     uv run python fixtures/audio/make_fixtures.py
 
-Caller voices only (never the agent voice ``af_heart``). Every WAV is mono
+Caller voices only (never the agent voice ``af_heart``). There is one French
+voice, so ``french.wav`` has the voice the agent uses for French. Every WAV is mono
 16 kHz int16 with exactly 500 ms of digital silence before and after the
 speech, so the labelled boundaries are exact by construction: a boundary is
 the first/last 10 ms window whose RMS is above -45 dBFS, plus the padding.
@@ -29,6 +30,7 @@ import soundfile as sf
 from duplex.audio.resample import clip_to_int16, resample
 from duplex.models.gpu_lock import GpuLock
 from duplex.models.registry import registry_from_env
+from duplex.tts.voices import voice_language
 
 SAMPLE_RATE = 16000
 KOKORO_SAMPLE_RATE = 24000
@@ -62,6 +64,11 @@ CLIPS: tuple[Clip, ...] = (
     Clip("complete", "I'd like to book an appointment on Tuesday.", "am_adam"),
     Clip("incomplete", "I'd like to book on\u2026 um\u2026", "bf_emma"),
     Clip("mmhm", "mm-hm", "bm_george"),
+    Clip(
+        "french",
+        "Bonjour, je voudrais prendre un rendez-vous mardi après-midi, s'il vous plaît.",
+        "ff_siwis",
+    ),
 )
 
 
@@ -77,7 +84,10 @@ def synthesize(model: object, text: str, voice_path: Path) -> np.ndarray:
     # the engine's own synthesis deterministic.
     mx.random.seed(SYNTHESIS_SEED)
     chunks: list[np.ndarray] = []
-    for result in model.generate(text, voice=str(voice_path), speed=1.0):  # type: ignore[attr-defined]
+    lang_code = "f" if voice_language(voice_path.stem) == "fr" else "a"
+    for result in model.generate(  # type: ignore[attr-defined]
+        text, voice=str(voice_path), speed=1.0, lang_code=lang_code
+    ):
         audio = np.asarray(result.audio, dtype=np.float32).reshape(-1)
         chunks.append(audio)
     if not chunks:

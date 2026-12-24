@@ -132,6 +132,11 @@ class History:
 
     # -- mutations -----------------------------------------------------------
 
+    def set_system_prompt(self, system_prompt: str) -> None:
+        """Replace the first message; the conversation so far stays."""
+        self._system_prompt = system_prompt
+        self._version += 1
+
     def append_user_turn(self, text: str, *, turn_id: int | None = None) -> None:
         """Append a committed user turn."""
         if self._events is not None:

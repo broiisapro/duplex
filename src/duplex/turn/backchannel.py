@@ -24,7 +24,9 @@ _LEXICON_TWO: Final = frozenset(
     }
 )
 #: "uh" and "um" are left out: people say them when they are about to speak.
-_LEXICON_ONE: Final = frozenset({"yeah", "okay", "right", "sure", "mm", "hm", "aha", "ah"})
+_LEXICON_ONE: Final = frozenset(
+    {"yeah", "okay", "right", "sure", "mm", "hm", "aha", "ah", "oui", "ouais", "d'accord"}
+)
 
 
 class BackchannelClassifier:
