@@ -523,7 +523,6 @@ def _has_any(text: str, phrases: tuple[str, ...]) -> bool:
     return any(re.search(rf"\b{re.escape(phrase)}\b", text) is not None for phrase in phrases)
 
 
-<<<<<<< HEAD
 def _asks_about_a_match(lowered: str) -> bool:
     return (
         _SPORT.search(lowered) is not None
@@ -532,7 +531,6 @@ def _asks_about_a_match(lowered: str) -> bool:
     )
 
 
-=======
 def _is_emergency(text: str) -> bool:
     return (
         _has_any(_normalized(text), _EMERGENCY_PHRASES)
@@ -554,7 +552,6 @@ def emergency_is_over(text: str) -> bool:
     return rest is not None and not _is_emergency(rest)
 
 
->>>>>>> origin/feat/ask-about-past-emergencies
 def classify_user_text(text: str) -> GuardrailKind | None:
     """Classify a caller turn for the guardrails, or ``None`` when it is fine.
 
