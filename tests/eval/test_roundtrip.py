@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import re
 from dataclasses import replace
@@ -301,7 +302,7 @@ def _livekit_record() -> CallRecord:
         frames=frames,
         events=[
             {
-                "t_ns": 0,
+                "t_ns": 1_000_000_000,  # sent once the audio has played
                 "event": {
                     "v": 1,
                     "type": "agent.text",
@@ -318,37 +319,33 @@ def _livekit_record() -> CallRecord:
     )
 
 
-async def test_livekit_real_roundtrip_uses_server_stats_for_duration(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    record = _livekit_record()
+async def _livekit_roundtrip(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    record: CallRecord,
+    stats: SessionRuntimeStats | None,
+) -> RoundtripReport:
+    """One real-engine LiveKit roundtrip over a recorded call."""
 
     class FakeLiveKitCaller:
         def __init__(self, *_args: object, **_kwargs: object) -> None:
             pass
 
         async def run(
-            self,
-            _scenario: object,
-            _synth: object,
-            *,
-            agent_audio_path: Path,
-            timeout_s: float,
-            tail_silence_ms: float | None = None,
+            self, *_args: object, agent_audio_path: Path, **_kwargs: object
         ) -> CallRecord:
-            del timeout_s, tail_silence_ms
             sf.write(str(agent_audio_path), _tone(1000.0), RATE, subtype="PCM_16")
             return record
 
     async def fake_stats(
-        _agent_url: str, session_id: str, **_kwargs: object
-    ) -> tuple[SessionRuntimeStats, None]:
-        return SessionRuntimeStats(session_id=session_id, outbound_frames=50), None
+        _agent_url: str, _session_id: str, **_kwargs: object
+    ) -> tuple[SessionRuntimeStats | None, str | None]:
+        return stats, None if stats is not None else "session stats unavailable: HTTP 404"
 
+    monkeypatch.setenv("DUPLEX_RUNS_DIR", str(tmp_path / "no-traces"))
     monkeypatch.setattr("duplex_eval.caller.LiveKitCaller", FakeLiveKitCaller)
     monkeypatch.setattr("duplex_eval.runner.fetch_session_stats", fake_stats)
-
-    report = await run_roundtrip(
+    return await run_roundtrip(
         transport="livekit",
         engines="real",
         n=1,
@@ -357,51 +354,61 @@ async def test_livekit_real_roundtrip_uses_server_stats_for_duration(
         asr=_StubASR(),  # type: ignore[arg-type]
     )
 
+
+def _stats(**played_ms: float) -> SessionRuntimeStats:
+    return SessionRuntimeStats(
+        session_id="live-session",
+        outbound_frames=50,
+        played_ms_by_turn={int(turn[1:]): ms for turn, ms in played_ms.items()},
+    )
+
+
+async def test_livekit_real_roundtrip_compares_each_turn_with_what_was_played(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    report = await _livekit_roundtrip(monkeypatch, tmp_path, _livekit_record(), _stats(t0=1000.0))
     assert report.passed, report.line() + str(report.failures)
     assert report.wer == pytest.approx(0.0)
     assert report.duration_error == pytest.approx(0.0)
-    assert any("server outbound frames" in note for note in report.notes)
+    assert any("audio played per turn" in note for note in report.notes)
+
+    short = await _livekit_roundtrip(monkeypatch, tmp_path, _livekit_record(), _stats(t0=1250.0))
+    assert not short.passed
+    assert short.failures[0].reason == "duration off by -20.0%"
+    assert short.table()[-1].split() == ["0", "1250", "1000", "-250", "-20.0%"]
+
+
+async def test_a_played_turn_the_caller_never_heard_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    record = _livekit_record()
+    lost = copy.deepcopy(record.events[0])
+    lost["event"] |= {"turn_id": 1, "seq": 2, "text": "Goodbye."}
+    lost["t_ns"] = 3_000_000_000
+    record.events.append(lost)
+    report = await _livekit_roundtrip(monkeypatch, tmp_path, record, _stats(t0=1000.0, t1=500.0))
+    assert not report.passed
+    assert [turn.turn_id for turn in report.failures] == [1]
+    assert report.failures[0].hypothesis == ""
+    assert report.failures[0].duration_error == pytest.approx(-1.0)
+
+
+async def test_an_old_server_without_turns_is_not_measured(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The frame total says nothing about a turn, so it is no substitute."""
+    report = await _livekit_roundtrip(monkeypatch, tmp_path, _livekit_record(), _stats())
+    assert report.duration_error is None
+    assert not report.passed
 
 
 async def test_livekit_real_roundtrip_reports_missing_stats(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    record = _livekit_record()
-
-    class FakeLiveKitCaller:
-        def __init__(self, *_args: object, **_kwargs: object) -> None:
-            pass
-
-        async def run(
-            self,
-            _scenario: object,
-            _synth: object,
-            *,
-            agent_audio_path: Path,
-            timeout_s: float,
-            tail_silence_ms: float | None = None,
-        ) -> CallRecord:
-            del timeout_s, tail_silence_ms
-            sf.write(str(agent_audio_path), _tone(1000.0), RATE, subtype="PCM_16")
-            return record
-
-    async def no_stats(_agent_url: str, _session_id: str, **_kwargs: object) -> tuple[None, str]:
-        return None, "session stats unavailable: HTTP 404 (server exposes none)"
-
-    monkeypatch.setattr("duplex_eval.caller.LiveKitCaller", FakeLiveKitCaller)
-    monkeypatch.setattr("duplex_eval.runner.fetch_session_stats", no_stats)
-
-    report = await run_roundtrip(
-        transport="livekit",
-        engines="real",
-        n=1,
-        out_dir=tmp_path,
-        synth=FakeCallerSynth(),
-        asr=_StubASR(),  # type: ignore[arg-type]
-    )
-
+    report = await _livekit_roundtrip(monkeypatch, tmp_path, _livekit_record(), None)
     assert report.duration_error is None
-    assert any("duration not measured" in note for note in report.notes)
+    assert not report.passed
+    assert any("duration not measured" in note and "404" in note for note in report.notes)
 
 
 def test_trace_turn_durations_reads_the_local_server_trace(tmp_path: Path) -> None:
