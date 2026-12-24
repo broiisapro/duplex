@@ -398,3 +398,7 @@ test("only the demo page may read the answers", async () => {
 test("anything else is not found", async () => {
   expect((await worker.fetch("https://calls.test/session")).status).toBe(404);
 });
+
+test("fails on purpose, to see that the pull request turns red", () => {
+  expect("red").toBe("green");
+});
