@@ -252,6 +252,24 @@ async def test_clinic_faq_searches_when_the_question_is_an_unusual_one(
     assert 0 < len(result["matches"]) <= 3
 
 
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "Do you have a swimming pool?",
+        "Do you offer discounts for students?",
+        "Is there a waiting room?",
+        "Is Dana there on Fridays?",
+    ],
+)
+async def test_clinic_faq_says_so_when_the_clinic_has_no_answer(
+    clinic: ClinicClient, asked: str
+) -> None:
+    result = await clinic.call("clinic_faq", {"q": asked})
+    assert result["answer"] is None
+    assert result["matches"] == []
+    assert result["read_out"] == "I'm sorry, I don't have any information about that."
+
+
 async def test_clinic_domain_errors_keep_the_clinic_code(clinic: ClinicClient) -> None:
     with pytest.raises(ToolError) as excinfo:
         await clinic.call("propose_booking", {"service": "follow_up", "slot_id": "slot_nope"})

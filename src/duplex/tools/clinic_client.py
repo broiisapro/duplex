@@ -74,6 +74,9 @@ _FINISH_THE_MOVE: Final = (
     "{booking_id} and proposal_id {old} now, before you say anything."
 )
 _SAY_IT: Final = "Say read_out word for word."
+#: Below this no keyword of an answer was in the question, only a word like "offer".
+_SURE_FAQ_SCORE: Final = 3.0
+_NO_FAQ_ANSWER: Final = "I'm sorry, I don't have any information about that."
 _ANSWER_IT: Final = (
     "Say read_out word for word, and add no fact of your own. If the caller asked for something "
     "else too, do that next."
@@ -387,6 +390,14 @@ class ClinicClient:
                 return {"query": query, "read_out": " ".join(answers), "next_step": _ANSWER_IT}
         faq = await self._request("GET", "/faq", params={"q": query})
         matches = faq.get("matches") or []
+        if not matches or matches[0].get("score", 0.0) < _SURE_FAQ_SCORE:
+            return {
+                "query": query,
+                "answer": None,
+                "matches": [],
+                "read_out": _NO_FAQ_ANSWER,
+                "next_step": _ANSWER_IT,
+            }
         return {
             "query": faq.get("query", query),
             "answer": faq.get("answer"),
