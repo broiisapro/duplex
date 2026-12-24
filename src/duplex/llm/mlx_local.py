@@ -281,12 +281,14 @@ class MLXLocalProvider:
             attempt += 1
             parser = ToolCallParser(first_id=first_id, tool_names=[tool.name for tool in tools])
             bridge = _TokenBridge(loop, self._queue_capacity)
+            started = threading.Event()
             runner = functools.partial(
                 self._generate,
                 messages=list(messages),
                 tools=list(tools),
                 cancel=cancel,
                 bridge=bridge,
+                started=started,
                 temperature=self._temperature if attempt == 1 else self._retry_temperature,
                 top_p=self._top_p if attempt == 1 else self._retry_top_p,
                 fresh_cache=attempt > 1,
@@ -338,8 +340,12 @@ class MLXLocalProvider:
                             yield event
             finally:
                 bridge.close()
-                with contextlib.suppress(BaseException):
-                    await driver
+                if not started.is_set():
+                    # Still behind another call's work: leave the queue now.
+                    driver.cancel()
+                # The driver reports its errors through the bridge. Waiting this way
+                # doesn't swallow a second cancellation of the reply.
+                await asyncio.wait({driver})
             if parse_error is None:
                 if finished is not None and not _is_cancelled(cancel):
                     finish_reason = finished.finish_reason
@@ -389,11 +395,13 @@ class MLXLocalProvider:
         tools: list[ToolSpec],
         cancel: CancelToken,
         bridge: _TokenBridge,
+        started: threading.Event,
         temperature: float,
         top_p: float,
         fresh_cache: bool,
     ) -> None:
         """Runs on the model-host thread: prefill, generate, push tokens."""
+        started.set()
         model, tokenizer = pair
         generated: list[int] = []
         try:
