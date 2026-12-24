@@ -12,14 +12,23 @@ blocking a completion claim when unsure, and never blocking a proposal or a
 question (FR-1.16/1.17 language): "shall I book it?", "I can book that for
 you", "to confirm, ..." are not claims. Negated and future forms ("not booked
 yet", "I'll book it") are not claims either.
+
+A booking stays true after the turn that confirmed it. So a later claim is fine
+when it names the kind, day, time and practitioner of a change confirmed in this
+call that still stands (:func:`claims_only_confirmed_changes`). A claim that
+leaves one of them out, or names another, stays blocked.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Final
 
-__all__ = ["UNCONFIRMED_CLAIM_TEXT", "is_completion_claim"]
+from duplex.asr.normalize import normalize_en
+from duplex.tools.policy import ConfirmedChange
+
+__all__ = ["UNCONFIRMED_CLAIM_TEXT", "claims_only_confirmed_changes", "is_completion_claim"]
 
 #: What the session says instead of an unconfirmed completion claim.
 UNCONFIRMED_CLAIM_TEXT: Final = "Just to be sure — that isn't done yet. Shall I go ahead?"
@@ -103,6 +112,21 @@ _NON_CLAIM_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
 _WH_WORDS: Final[frozenset[str]] = frozenset(
     {"what", "when", "where", "which", "who", "whom", "whose", "why", "how", "is", "are", "was"}
 )
+_BOOKED_RE: Final = re.compile(r"\b(?:booked|confirmed|reserved|scheduled)\b")
+_CANCELLED_RE: Final = re.compile(r"\bcancel")
+#: Changes whose result a sentence like "it's done" or "it's moved" doesn't say.
+_OTHER_CHANGE_RE: Final = re.compile(r"\b(?:moved|rescheduled|changed|switched)\b")
+_SERVICE_RE: Final = re.compile(
+    r"\b(?:assessment|follow up|treatment|massage|acupuncture|initial|sports|vestibular"
+    r"|therapeutic)\b"
+)
+_MONTHS: Final = (
+    "january|february|march|april|may|june|july|august|september|october|november|december"
+)
+#: A date that isn't "month day", such as "the tenth" or "next week".
+_LOOSE_DATE_RE: Final = re.compile(
+    r"\b(?:the (?:\w+ )?(?:first|second|third|\w+th)|today|tomorrow|tonight|weeks?|months?)\b"
+)
 _APOSTROPHE_RE: Final = re.compile(r"[\u2018\u2019\u02bc]")
 _SENTENCE_SPLIT_RE: Final = re.compile(r"(?<=[.!?])\s+")
 
@@ -141,3 +165,34 @@ def is_completion_claim(text: str) -> bool:
         for sentence in _SENTENCE_SPLIT_RE.split(normalised)
         if sentence.strip()
     )
+
+
+def claims_only_confirmed_changes(text: str, confirmed: Iterable[ConfirmedChange]) -> bool:
+    """Whether every "it is done" claim in ``text`` is one of the ``confirmed`` changes.
+
+    Each claiming sentence must name the kind, day, time and practitioner of one
+    change, and nothing that differs from it.
+    """
+    changes = tuple(confirmed)
+    claims = [
+        sentence
+        for sentence in _SENTENCE_SPLIT_RE.split(_normalise(text))
+        if _sentence_claims_completion(sentence)
+    ]
+    return bool(claims) and all(
+        any(_is_about(sentence, change) for change in changes) for sentence in claims
+    )
+
+
+def _is_about(sentence: str, confirmed: ConfirmedChange) -> bool:
+    said = normalize_en(sentence)
+    cancels, books = _CANCELLED_RE.search(said) is not None, _BOOKED_RE.search(said) is not None
+    kind = "cancellation" if cancels else "booking"
+    if cancels == books or kind != confirmed.kind or _OTHER_CHANGE_RE.search(said):
+        return False
+    if any(word not in confirmed.service for word in _SERVICE_RE.findall(said)):
+        return False
+    dates = re.sub(rf"\b{re.escape(confirmed.date)}\b", " ", said) if confirmed.date else said
+    if re.search(rf"\b(?:{_MONTHS})\b", dates) or _LOOSE_DATE_RE.search(dates):
+        return False
+    return confirmed.change.named_in(said)

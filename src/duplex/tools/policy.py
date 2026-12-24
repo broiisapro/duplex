@@ -27,7 +27,14 @@ from duplex.asr.normalize import normalize_en
 from duplex.tools.answers import Change, agrees
 from duplex.tools.registry import TOOL_NAMES
 
-__all__ = ["GuardrailKind", "PolicyDecision", "ToolPolicy", "TurnContext", "classify_user_text"]
+__all__ = [
+    "ConfirmedChange",
+    "GuardrailKind",
+    "PolicyDecision",
+    "ToolPolicy",
+    "TurnContext",
+    "classify_user_text",
+]
 
 type GuardrailKind = Literal["emergency", "medical", "off_domain"]
 
@@ -82,11 +89,27 @@ class PolicyDecision:
     message: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ConfirmedChange:
+    """The last change the clinic confirmed for one appointment in this call."""
+
+    kind: str  # "booking" or "cancellation"
+    service: str
+    change: Change
+    date: str  # month and day, as normalised words
+
+
 class ToolPolicy:
     """The session's confirmation gate (one instance per session)."""
 
     def __init__(self) -> None:
         self._proposals: dict[str, tuple[str, str]] = {}
+        self._confirmed: dict[tuple[str, Change, str], ConfirmedChange] = {}
+
+    @property
+    def confirmed(self) -> tuple[ConfirmedChange, ...]:
+        """What is true now: a cancelled booking is a cancellation, no booking."""
+        return tuple(self._confirmed.values())
 
     def check(self, name: str, args: Mapping[str, object], ctx: TurnContext) -> PolicyDecision:
         """Decide whether one proposed call may run; every non-confirm tool is allowed."""
@@ -217,7 +240,10 @@ class ToolPolicy:
         args: Mapping[str, object],
         result: Mapping[str, object],
     ) -> None:
-        """Learn proposals from propose results (id -> kind + read-back summary)."""
+        """Learn proposals from propose results, and what a confirm made true."""
+        if name in _CONFIRM_KINDS:
+            self._observe_confirm(_CONFIRM_KINDS[name], args, result)
+            return
         kind = _PROPOSE_KINDS.get(name)
         if kind is None:
             return
@@ -238,8 +264,26 @@ class ToolPolicy:
             self._proposals[proposal_id.strip()] = (kind, summary)
 
     def reset(self) -> None:
-        """Forget every observed proposal (between sessions)."""
+        """Forget every observed proposal and change (between sessions)."""
         self._proposals.clear()
+        self._confirmed.clear()
+
+    def _observe_confirm(
+        self, kind: str, args: Mapping[str, object], result: Mapping[str, object]
+    ) -> None:
+        proposal_id, booking_id = args.get("proposal_id"), result.get("booking_id")
+        if not isinstance(proposal_id, str) or not isinstance(booking_id, str) or not booking_id:
+            return
+        proposed_kind, summary = self._proposals.get(proposal_id.strip(), ("", ""))
+        essentials = _summary_essentials(summary)
+        if proposed_kind != kind or essentials is None:
+            return
+        weekday = essentials[2]
+        date = re.search(rf"\bon {weekday} (.+?) at ", normalize_en(summary))
+        done = ConfirmedChange(
+            kind, essentials[0], _change(essentials), "" if date is None else date[1]
+        )
+        self._confirmed[(done.service, done.change, done.date)] = done
 
 
 def _summary_essentials(summary: str) -> _Essentials | None:
