@@ -50,7 +50,12 @@ from duplex.core.events import (
     client_event_from_json,
 )
 from duplex.core.types import AudioFrame, PlaybackStats
-from duplex.transport.counters import OutboundLedger, TransportFrameCounters, TurnFrames
+from duplex.transport.counters import (
+    OutboundLedger,
+    TransportFrameCounters,
+    TurnFrames,
+    is_audible,
+)
 
 __all__ = [
     "EVENTS_TOPIC",
@@ -411,7 +416,7 @@ class LiveKitTransport:
                 self._frames.dropped()
                 return
             raise
-        self._frames.accepted(frame.turn_id)
+        self._frames.accepted(frame.turn_id, audible=is_audible(frame))
         closing = self._closing()
         if closing or self._generation != generation:
             # The call ended or a clear ran while this frame was the last one in

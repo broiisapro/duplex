@@ -207,14 +207,14 @@ async def test_a_play_waiting_for_lookahead_is_dropped_after_clear() -> None:
 
 async def test_frames_per_turn_leave_out_what_a_clear_removed() -> None:
     transport, _source, clock = transport_with_source()
-    for _ in range(4):
-        await transport.play(outbound(turn_id=1))
+    for amplitude in (0, 8000, 8000, 0):
+        await transport.play(outbound(turn_id=1, amplitude=amplitude))
     clock.advance(80)
-    for _ in range(10):
-        await transport.play(outbound(turn_id=2))
+    for index in range(10):
+        await transport.play(outbound(turn_id=2, amplitude=8000 if index else 0))
     clock.advance(60)
     transport.clear_playback()  # frames 0 to 3 of turn 2 have reached their play time
-    assert transport.turn_frames() == (TurnFrames(1, 4), TurnFrames(2, 4))
+    assert transport.turn_frames() == (TurnFrames(1, 4, 2), TurnFrames(2, 4, 3))
 
 
 async def test_played_frames_are_not_kept_for_the_rest_of_the_call() -> None:
