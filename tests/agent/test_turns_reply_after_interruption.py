@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from duplex.core.types import Done, TextDelta
+from duplex.turn.endpointer import EndpointerConfig
 
 LONG_REPLY = " ".join(["word"] * 80)  # 4.8 s of FakeTTS audio
 
@@ -105,4 +106,59 @@ async def test_a_rejected_backchannel_leaves_nothing_in_the_next_turn(
     await say_turn(harness, 2)
     await harness.run_until(lambda: bool(frames_for_turn(harness, 2)), max_steps=100)
     assert user_turns(harness) == ["hello", "yes please confirm"]
+    await harness.close()
+
+
+async def test_backchannels_in_a_row_are_not_a_turn(make_harness: Callable[..., Any]) -> None:
+    """A second "mm hm" before the first one's end of turn is decided."""
+    harness = make_harness(
+        transcripts=["hello", "mm hm"],
+        scripts=[reply(LONG_REPLY), reply("Should not be asked for.")],
+        detector_probabilities=(1.0, 0.0),  # "mm hm" never sounds complete
+        endpointer_config=EndpointerConfig(max_silence_ms=1000),
+        tts_frame_delay_ms=5.0,
+    )
+    await harness.start()
+    await say_turn(harness, 1)
+    await agent_is_talking(harness, 1)
+
+    for count in (1, 2):
+        await talk(harness, 33)
+        await harness.run_until(
+            lambda count=count: harness.session.false_pauses == count, max_steps=40
+        )
+        for _ in range(20):  # 400 ms: the end of turn is still undecided
+            harness.inject_silence()
+            await harness.pump()
+    await harness.run_until(lambda: harness.session.state == "listening")
+    assert harness.session.turns_committed == 1
+    assert len(harness.llm.requests) == 1
+    await harness.close()
+
+
+async def test_words_after_a_backchannel_in_the_same_turn_still_count(
+    make_harness: Callable[..., Any],
+) -> None:
+    """ "mm hm", a short breath, then a real sentence: the caller gets an answer."""
+    harness = make_harness(
+        transcripts=["hello", "mm hm actually wait"],
+        scripts=[reply(LONG_REPLY), reply("Of course.")],
+        detector_probabilities=(1.0, 0.0),
+        endpointer_config=EndpointerConfig(max_silence_ms=1000),
+        tts_frame_delay_ms=5.0,
+    )
+    await harness.start()
+    await say_turn(harness, 1)
+    await agent_is_talking(harness, 1)
+
+    await talk(harness, 16)
+    await harness.run_until(lambda: harness.session.false_pauses == 1, max_steps=40)
+    for _ in range(15):
+        harness.inject_silence()
+        await harness.pump()
+    await talk(harness, 30)
+    await harness.run_until(lambda: harness.session.turns_committed == 2)
+    assert harness.session.bargeins_confirmed == 1
+    assert user_turns(harness) == ["hello", "mm hm actually wait"]
+    await harness.run_until(lambda: bool(frames_for_turn(harness, 2)), max_steps=100)
     await harness.close()

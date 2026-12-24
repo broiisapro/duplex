@@ -255,7 +255,10 @@ class AgentSession:
         self._join_task: asyncio.Task[None] | None = None
         self._bargein: BargeIn | None = None
         self._decide_task: asyncio.Task[None] | None = None
-        self._suppressed_bargeins: list[tuple[int, int]] = []
+        #: Speech start of the caller turn the endpointer has open (or had last).
+        self._open_turn_start_ns: int | None = None
+        #: Caller turns made only of backchannels so far: speech start -> last end.
+        self._backchannel_turns: dict[int, int] = {}
         self._end_call_requested = False
         self._notice_tasks: set[asyncio.Task[None]] = set()
         #: Turns whose first TTS frame has already been marked (one per turn).
@@ -543,6 +546,8 @@ class AgentSession:
         await self._caller_joined(via_hello=False)
         self._endpointer.on_frame(frame)
         for event in self._vad.process(frame):
+            if isinstance(event, SpeechStart) and not self._endpointer.in_turn:
+                self._open_turn_start_ns = event.t_mono_ns
             self._endpointer.on_vad(event)
             await self._on_vad(event)
         if self._endpointer.in_turn and self._asr_stream is not None:
@@ -551,8 +556,11 @@ class AgentSession:
     async def _on_vad(self, event: VADEvent) -> None:
         """Pause on caller speech while speaking; decide when the segment ends."""
         if isinstance(event, SpeechStart):
-            if self._bargein is None and self._machine.state == "speaking":
-                self._begin_bargein(event)
+            if self._bargein is None:
+                if self._machine.state == "speaking":
+                    self._begin_bargein(event)
+                else:
+                    self._open_turn_has_real_speech()
         elif self._bargein is not None:
             await self._finish_bargein(event)
 
@@ -613,6 +621,7 @@ class AgentSession:
             return
         self._bargein = None
         self._cancel_decide_task()
+        self._open_turn_has_real_speech()
         turn_id = self._machine.turn_id
         self.bargeins_confirmed += 1
         self._tracer.mark("bargein.cancel", turn_id, self._clock.now_ns())
@@ -637,11 +646,24 @@ class AgentSession:
         self.false_pauses += 1
         self._playback.resume()
         self._machine.handle("bargein_rejected", self._clock.now_ns())
-        # Only an EOT that covers exactly this segment is the backchannel's
-        # own turn: if the caller spoke earlier in the same endpointer turn,
-        # that speech is real and its EOT must commit.
-        self._suppressed_bargeins.append((bargein.start_ns, speech_end_ns))
-        del self._suppressed_bargeins[:-8]
+        # The endpointer may join several segments into one turn. That turn is
+        # dropped only when every segment in it was a backchannel: anything
+        # else the caller said in it is real, and its EOT must commit. Short
+        # bursts without words are noise one at a time, but a row of them may
+        # be speech the recogniser has not caught up with, so it commits too.
+        turn_start_ns = self._open_turn_start_ns
+        if turn_start_ns is None:  # pragma: no cover - a barge-in opens a turn
+            return
+        joins_backchannels = turn_start_ns in self._backchannel_turns and bool(
+            bargein.last_text.strip()
+        )
+        if turn_start_ns == bargein.start_ns or joins_backchannels:
+            self._backchannel_turns[turn_start_ns] = speech_end_ns
+
+    def _open_turn_has_real_speech(self) -> None:
+        """The open caller turn holds more than backchannels, so it must commit."""
+        if self._open_turn_start_ns is not None:
+            self._backchannel_turns.pop(self._open_turn_start_ns, None)
 
     async def _on_asr_event(self, event: ASREvent) -> None:
         if event.kind != "partial":
@@ -717,11 +739,9 @@ class AgentSession:
         await self._commit_user_turn(eot)
 
     def _is_suppressed(self, eot: EndOfTurnPort) -> bool:
-        """Whether this EOT belongs to a backchannel that already resumed."""
-        matched = (eot.speech_start_ns, eot.speech_end_ns) in self._suppressed_bargeins
-        if matched:
-            self._suppressed_bargeins.remove((eot.speech_start_ns, eot.speech_end_ns))
-        return matched
+        """Whether this EOT covers only backchannels that already resumed."""
+        last_end_ns = self._backchannel_turns.pop(eot.speech_start_ns, None)
+        return last_end_ns == eot.speech_end_ns
 
     async def _discard_transcript(self) -> None:
         """Empty the recogniser of speech that is not a turn.
