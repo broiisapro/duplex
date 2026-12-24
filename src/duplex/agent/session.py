@@ -174,6 +174,21 @@ class EventQueueMetrics:
         self.dropped_control = 0
 
 
+#: Tools that change something at the clinic. A call that was sent isn't cut off.
+_CHANGING_TOOLS: Final = frozenset({"confirm_booking", "confirm_cancellation"})
+
+
+@dataclass(frozen=True, slots=True)
+class _ToolRequest:
+    """One allowed tool call, with what it takes to record its result."""
+
+    turn_id: int
+    event: ToolCallEvent
+    args: dict[str, Any]
+    args_masked: str
+    started_ns: int
+
+
 @dataclass(frozen=True, slots=True)
 class _BargeInDeadline:
     """Control event: the decision deadline of the current pause passed."""
@@ -291,6 +306,9 @@ class AgentSession:
         self._tts_marked: set[int] = set()
         #: What a confirm_* tool did in the current agent turn: "booking", "cancellation".
         self._confirmed_in_turn: set[str] = set()
+        #: Changes that were sent to the clinic in a turn the caller cut off. The
+        #: next answer waits for them, so the model knows whether they were made.
+        self._sent_changes: list[tuple[_ToolRequest, asyncio.Future[dict[str, Any]]]] = []
         #: Whether the current agent turn has said more than the filler.
         self._answered_in_turn = False
         #: Whether every sentence of the current agent turn is known.
@@ -1032,6 +1050,9 @@ class AgentSession:
 
     async def _generate(self, turn_id: int, group: asyncio.TaskGroup) -> None:
         """Stream the LLM, chunk it and hand every chunk to synthesis."""
+        await self._settle_sent_changes(turn_id, group)
+        if self._require_cancel().is_set:
+            return
         rounds = 0
         first_token_seen = False
         while True:
@@ -1196,59 +1217,94 @@ class AgentSession:
                 args_masked=masked,
             )
         )
+        request = _ToolRequest(turn_id, event, args, masked_json, started_ns)
+        outcome: dict[str, Any] | ToolError
         if event.name in self._local_tools or event.name == "end_call":
-            result: dict[str, Any] = {"ok": True}
+            outcome = {"ok": True}
         else:
             try:
-                result = await self._tools.call(event.name, args)
+                outcome = await self._call_tool(request)
             except ToolError as error:
-                self._tracer.tool_call(
-                    turn_id,
-                    call_id=event.id,
-                    name=event.name,
-                    args_masked=masked_json,
-                    start_ns=started_ns,
-                    end_ns=self._clock.now_ns(),
-                    ok=False,
-                    error=f"{error.code}: {error.message}",
-                )
-                self._emit(
-                    ToolResultEvent(
-                        session_id=self.session_id,
-                        seq=self._next_seq(),
-                        turn_id=turn_id,
-                        name=event.name,
-                        ok=False,
-                        summary=summarize_error(error),
-                    )
-                )
-                self._history.record_tool_result(event.id, tool_error_content(error))
-                return
+                outcome = error
+        self._record_outcome(request, outcome, turn_id)
+        if event.name == "end_call":
+            self._end_call_requested = True
+
+    async def _call_tool(self, request: _ToolRequest) -> dict[str, Any]:
+        """Run the tool. A change that was sent goes on when the turn is cut off.
+
+        The clinic may already have made it, so giving up on the answer would
+        leave the model believing that nothing was booked.
+        """
+        name = request.event.name
+        if name not in _CHANGING_TOOLS:
+            return await self._tools.call(name, request.args)
+        sent = asyncio.ensure_future(self._tools.call(name, request.args))
+        try:
+            return await asyncio.shield(sent)
+        except asyncio.CancelledError:
+            self._sent_changes.append((request, sent))
+            raise
+
+    async def _settle_sent_changes(self, turn_id: int, group: asyncio.TaskGroup) -> None:
+        """Wait for changes from a cut-off turn and tell the model what became of them."""
+        if any(not sent.done() for _request, sent in self._sent_changes):
+            self._tool_called_in_turn = True
+            await self._spawn_chunk(turn_id, FILLER_TEXT, group)
+        while self._sent_changes:
+            request, sent = self._sent_changes[0]
+            outcome: dict[str, Any] | ToolError | None = None
+            try:
+                outcome = await asyncio.shield(sent)
+            except ToolError as error:
+                outcome = error
+            except Exception:
+                logger.exception("session %s: %s failed", self.session_id, request.event.name)
+            del self._sent_changes[0]
+            if outcome is not None:
+                self._record_outcome(request, outcome, turn_id)
+
+    def _record_outcome(
+        self, request: _ToolRequest, outcome: dict[str, Any] | ToolError, turn_id: int
+    ) -> None:
+        """Trace and publish a tool's result, and give it to the model.
+
+        ``turn_id`` is the turn that is running now. It is a later one than the
+        request's when the caller cut off the turn that made the call.
+        """
+        name, call_id = request.event.name, request.event.id
+        failed = isinstance(outcome, ToolError)
         self._tracer.tool_call(
             turn_id,
-            call_id=event.id,
-            name=event.name,
-            args_masked=masked_json,
-            start_ns=started_ns,
+            call_id=call_id,
+            name=name,
+            args_masked=request.args_masked,
+            start_ns=request.started_ns,
             end_ns=self._clock.now_ns(),
-            ok=True,
+            ok=not failed,
+            error=f"{outcome.code}: {outcome.message}" if isinstance(outcome, ToolError) else None,
         )
-        self._policy.observe(event.name, args, result)
-        if event.name in ("confirm_booking", "confirm_cancellation"):
-            self._confirmed_in_turn.add(event.name.removeprefix("confirm_"))
+        if isinstance(outcome, ToolError):
+            summary, content = summarize_error(outcome), tool_error_content(outcome)
+        else:
+            self._policy.observe(name, request.args, outcome)
+            if name in _CHANGING_TOOLS:
+                self._confirmed_in_turn.add(name.removeprefix("confirm_"))
+            summary, content = summarize_result(name, outcome), tool_result_content(outcome)
         self._emit(
             ToolResultEvent(
                 session_id=self.session_id,
                 seq=self._next_seq(),
-                turn_id=turn_id,
-                name=event.name,
-                ok=True,
-                summary=summarize_result(event.name, result),
+                turn_id=request.turn_id,
+                name=name,
+                ok=not failed,
+                summary=summary,
             )
         )
-        self._history.record_tool_result(event.id, tool_result_content(result))
-        if event.name == "end_call":
-            self._end_call_requested = True
+        if turn_id == request.turn_id:
+            self._history.record_tool_result(call_id, content)
+        else:
+            self._history.replace_tool_result(call_id, content)
 
     def _finish_turn(self, turn_id: int, *, interrupted: bool) -> None:
         """Commit played text, publish the end state and close the trace turn."""
@@ -1341,6 +1397,11 @@ class AgentSession:
                 # Closing mid-turn: keep what the caller heard, for the trace.
                 self._finish_turn(turn_id, interrupted=True)
         self._turn_task = None
+        for _request, sent in self._sent_changes:
+            sent.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await sent
+        self._sent_changes.clear()
         stream = self._asr_stream
         if stream is not None:
             with contextlib.suppress(Exception):

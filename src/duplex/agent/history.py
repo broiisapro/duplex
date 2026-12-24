@@ -177,6 +177,17 @@ class History:
         events.append(_Event(kind="tool_result", text=content, call_id=call_id))
         self._version += 1
 
+    def replace_tool_result(self, call_id: str, content: str) -> None:
+        """Set the result of a call from a turn that was cut off before it came."""
+        for index in range(len(self._messages) - 1, -1, -1):
+            message = self._messages[index]
+            if message.role == "tool" and message.tool_call_id == call_id:
+                self._messages[index] = replace(message, content=content)
+                self._version += 1
+                return
+        msg = f"no closed turn has a tool call {call_id!r}"
+        raise ValueError(msg)
+
     def commit_assistant_turn(
         self, played_text: str, *, interrupted: bool, silent: bool = False
     ) -> None:
