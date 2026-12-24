@@ -12,12 +12,14 @@ from typer.testing import CliRunner
 
 from duplex.schemas.eval_summary import EvalSummary, Percentiles
 from duplex.schemas.scenario import Scenario
+from duplex_eval.asr_bench import AsrBenchResult, write_result
 from duplex_eval.budget import BudgetError
 from duplex_eval.cli import app as duplex_eval_app
 from duplex_eval.records import CallRecord, InjectedUtterance, ReceivedFrame, RunMeta
 from duplex_eval.report import (
     compute_summary,
     latency_creep_warnings,
+    load_asr_bench,
     load_summary,
     readme_table,
     render_markdown,
@@ -578,3 +580,122 @@ def test_a_summary_written_before_fingerprints_loads_as_none() -> None:
     assert "agent_config_sha256" not in old.read_text(encoding="utf-8")
 
     assert load_summary(old).agent_config_sha256 is None
+
+
+# --- LibriSpeech row ----------------------------------------------------------
+
+
+def _bench_file(tmp_path: Path, wer: float, *, dataset: str = "librispeech-test-clean") -> Path:
+    """A result file exactly as ``duplex-eval asr-bench`` writes it."""
+    result = AsrBenchResult(
+        dataset=dataset,
+        n=200,
+        seed=1234,
+        max_wer=0.5,
+        wer=wer,
+        finalize_p50_ms=80.0,
+        finalize_p95_ms=120.0,
+        utterances=(),
+    )
+    return write_result(result, tmp_path / "asr-bench.json")
+
+
+def _bench_summary() -> EvalSummary:
+    return compute_summary(_records(), _meta(), _scenarios())
+
+
+@pytest.mark.parametrize(
+    ("wer", "shown"),
+    [(0.042, "4.2%"), (0.04201, "4.3%"), (0.07999, "8.0%"), (0.0801, "8.1%")],
+)
+def test_the_librispeech_row_rounds_up_against_the_8_percent_limit(
+    tmp_path: Path, wer: float, shown: str
+) -> None:
+    bench = load_asr_bench(_bench_file(tmp_path, wer))
+
+    table = readme_table(_bench_summary(), asr_bench=bench)
+
+    # The gate is the project's 8%, whatever --max-wer the benchmark ran with.
+    assert f"| LibriSpeech WER (200 clips, seed 1234) | {shown} | ≤ 8.0% |" in table
+
+
+def test_the_librispeech_row_is_the_only_change_to_the_table(tmp_path: Path) -> None:
+    summary = _bench_summary()
+    bench = load_asr_bench(_bench_file(tmp_path, 0.042))
+
+    without = readme_table(summary).splitlines()
+    with_row = readme_table(summary, asr_bench=bench).splitlines()
+
+    added = [line for line in with_row if line not in without]
+    assert [line.split(" | ")[0] for line in added] == ["| LibriSpeech WER (200 clips, seed 1234)"]
+    assert [line for line in with_row if line not in added] == without
+    assert (
+        with_row.index(added[0])
+        == without.index(next(line for line in without if line.startswith("| Caller WER"))) + 1
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"format": "something-else"}, "not an asr-bench result"),
+        ({"dataset": "fleurs-fr"}, "librispeech-test-clean"),
+        ({"wer": None}, "wer"),
+        ({"wer": True}, "wer"),
+        ({"wer": -0.1}, "wer"),
+        ({"wer": float("nan")}, "wer"),
+        ({"n": 0}, "n"),
+        ({"seed": "1234"}, "seed"),
+    ],
+)
+def test_a_result_that_cannot_fill_the_row_is_refused(
+    tmp_path: Path, change: dict[str, Any], message: str
+) -> None:
+    path = _bench_file(tmp_path, 0.042)
+    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), **change}), "utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        load_asr_bench(path)
+
+
+def test_report_cli_adds_the_librispeech_row(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    write_run(run_dir, _bench_summary(), _records())
+    bench = _bench_file(tmp_path, 0.042)
+
+    result = runner.invoke(
+        duplex_eval_app, ["report", str(run_dir), "--readme", "--asr-bench", str(bench)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "| LibriSpeech WER (200 clips, seed 1234) | 4.2% | ≤ 8.0% |" in result.stdout
+
+
+@pytest.mark.parametrize("content", [None, "not json", "[]"])
+def test_report_cli_refuses_an_unreadable_result(tmp_path: Path, content: str | None) -> None:
+    run_dir = tmp_path / "run"
+    write_run(run_dir, _bench_summary(), _records())
+    bench = tmp_path / "asr-bench.json"
+    if content is not None:
+        bench.write_text(content, "utf-8")
+
+    result = runner.invoke(
+        duplex_eval_app, ["report", str(run_dir), "--readme", "--asr-bench", str(bench)]
+    )
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith("report: ")
+    assert result.stdout == ""
+
+
+def test_report_cli_asr_bench_needs_readme(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    write_run(run_dir, _bench_summary(), _records())
+
+    result = runner.invoke(
+        duplex_eval_app,
+        ["report", str(run_dir), "--asr-bench", str(_bench_file(tmp_path, 0.042))],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "--asr-bench needs --readme" in result.stderr
