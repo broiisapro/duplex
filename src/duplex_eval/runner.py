@@ -582,7 +582,7 @@ def build_synth(options: RunOptions) -> CallerSynthesizer:
     if (options.replay or options.transport == "livekit") and (
         DEFAULT_EXPORT_DIR / "manifest.json"
     ).is_file():
-        return CallerSynth(None, DEFAULT_CACHE_DIR, export_dir=DEFAULT_EXPORT_DIR)
+        return CallerSynth(None, DEFAULT_CACHE_DIR)
     return FakeCallerSynth()
 
 
