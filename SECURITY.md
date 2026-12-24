@@ -12,7 +12,7 @@ Only the latest code on `main` is fixed.
 
 Duplex is meant to run on your own machine, on a network you trust. It has no user accounts.
 
-- The agent, the demo clinic and the web page listen only on the machine itself. **LiveKit and Jaeger, started by `make infra-up`, are open to your local network**, and LiveKit uses its published development keys. Don't run them on a network you don't trust.
+- The agent, the demo clinic, the web page and the LiveKit and Jaeger containers listen only on the machine itself, as set up here. LiveKit uses its published development keys, so **don't change that** to reach it from another computer without giving it keys of your own.
 - Every call leaves a trace in `runs/` with what was said and the timings, whether or not it is recorded. Phone numbers and email addresses are masked there; names spoken aloud are not.
 - Audio is recorded only when the caller ticks the consent box, and stays in `recordings/` on the machine that runs the agent.
 - The language model runs locally by default. If you set the optional remote provider, what callers say is sent to it.
