@@ -65,9 +65,20 @@ __all__ = [
     "OUTBOUND_FRAME_SAMPLES",
     "PLAYBACK_LOOKAHEAD_NS",
     "LiveKitTransport",
+    "load_library",
 ]
 
 logger = logging.getLogger(__name__)
+
+
+def load_library() -> None:
+    """Load LiveKit's native library now instead of during the first call.
+
+    The SDK loads it with the first object that needs it. That blocks the event
+    loop for 0.1 s or more, so every call that is running loses sound.
+    """
+    rtc.AudioResampler(48_000, 24_000)
+
 
 #: How long the process waits for the SDK's last callbacks when it exits.
 _EXIT_GRACE_S: Final = 0.2
