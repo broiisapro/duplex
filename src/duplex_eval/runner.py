@@ -639,6 +639,8 @@ class ClinicProcess:
                 process.kill()
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=5.0)
+        if process.stdin is not None:
+            process.stdin.close()
 
 
 def _is_loopback_url(url: str) -> bool:
@@ -654,6 +656,17 @@ async def _clinic_healthy(client: httpx.AsyncClient, clinic_url: str) -> bool:
     return response.status_code == 200
 
 
+#: Runs first in the clinic's process. Its input is a pipe that only this process
+#: holds, and it closes however this process ends, even when it is killed.
+_END_WITH_THE_RUN: Final = """
+import os, signal, threading
+def wait():
+    while os.read(0, 1): pass
+    os.kill(os.getpid(), signal.SIGTERM)
+threading.Thread(target=wait, daemon=True).start()
+"""
+
+
 def _spawn_clinic(
     command: Sequence[str], env: Mapping[str, str], log_path: Path | None
 ) -> subprocess.Popen[bytes]:
@@ -661,7 +674,7 @@ def _spawn_clinic(
     kwargs: dict[str, Any] = {
         "cwd": REPO_ROOT,
         "env": dict(env),
-        "stdin": subprocess.DEVNULL,
+        "stdin": subprocess.PIPE,
         "stderr": subprocess.STDOUT,
         "start_new_session": True,
     }
@@ -710,11 +723,14 @@ async def ensure_clinic(
         host = parsed.hostname or "127.0.0.1"
         port = parsed.port or 8100
         start_clinic = (
-            [str(FIXED_IDS_CLINIC)] if fixed_ids else ["-c", "from clinic.cli import main; main()"]
+            f"import runpy; runpy.run_path({str(FIXED_IDS_CLINIC)!r}, run_name='__main__')"
+            if fixed_ids
+            else "from clinic.cli import main; main()"
         )
         command = [
             sys.executable,
-            *start_clinic,
+            "-c",
+            _END_WITH_THE_RUN + start_clinic,
             "serve",
             "--seed",
             str(seed),
