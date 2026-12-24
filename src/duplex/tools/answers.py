@@ -83,6 +83,15 @@ class Change:
         names = {*self.practitioner.split(), *_NOT_A_NAME}
         return any(name not in names for name in re.findall(r"\bwith (?:dr )?(\w+)", said))
 
+    def named_in(self, said: str) -> bool:
+        """Whether ``said`` names this day, time and practitioner, and no other."""
+        return (
+            re.search(rf"\b{self.weekday}\b", said) is not None
+            and re.search(rf"\b{re.escape(self.practitioner)}\b", said) is not None
+            and next(_times(said), None) is not None
+            and not self.differs(said)
+        )
+
 
 def agrees(answer: str, change: Change, *, cancels: bool, moves_from: Change | None) -> bool:
     """Whether ``answer`` is a clear yes to ``change``.
