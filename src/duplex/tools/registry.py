@@ -76,6 +76,12 @@ TOOL_SPECS: Final[tuple[ToolSpec, ...]] = (
                         "use 12:00. Not for an exact time."
                     ),
                 },
+                "moving_booking_id": {
+                    "type": "string",
+                    "description": (
+                        "Only when the caller is moving a booking: the booking_id of the old one."
+                    ),
+                },
             },
             "required": ["service", "day"],
             "additionalProperties": False,

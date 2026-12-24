@@ -38,6 +38,7 @@ PRD_TOOLS = (
 #: Registry parameter -> the OpenAPI parameter/property it feeds. Client-side
 #: composition is explicit: ``find_slots.day`` becomes the ``from``/``to``
 #: bounds, ``after`` narrows ``from``, and ``time`` picks from the day's slots.
+#: ``moving_booking_id`` is the booking whose cancellation is proposed as well.
 PARAM_MAPPING: dict[str, dict[str, str]] = {
     "get_services": {},
     "find_slots": {
@@ -46,6 +47,7 @@ PARAM_MAPPING: dict[str, dict[str, str]] = {
         "after": "from",
         "time": "from",
         "practitioner": "practitioner",
+        "moving_booking_id": "booking_id",
     },
     "propose_booking": {
         "service": "service",

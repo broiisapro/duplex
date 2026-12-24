@@ -34,7 +34,7 @@ _logger = logging.getLogger("duplex.tools.clinic_client")
 #: committed OpenAPI document in the tests.
 TOOL_ROUTES: Final[dict[str, tuple[tuple[str, str], ...]]] = {
     "get_services": (("GET", "/services"), ("GET", "/practitioners")),
-    "find_slots": (("GET", "/slots"),),
+    "find_slots": (("GET", "/slots"), ("POST", "/bookings/{booking_id}/cancel/propose")),
     "propose_booking": (("POST", "/bookings/propose"),),
     "confirm_booking": (("POST", "/bookings/confirm"),),
     "get_booking": (("GET", "/bookings/{booking_id}"),),
@@ -77,8 +77,16 @@ _NOTHING_FREE: Final = "Nothing is free then. Say so and offer to look at anothe
 _OFFER_TWO: Final = "Offer at most two of these times in one sentence and ask which one suits."
 _READ_IT_BACK: Final = (
     "The first slot is already proposed, but not booked. Read the summary out word for word "
-    "and ask for a yes. After a clear yes, call confirm_booking with this proposal_id. If the "
-    "caller is moving a booking, call propose_cancellation for the old one before you speak."
+    "and ask for a yes. After a clear yes, call confirm_booking with this proposal_id."
+)
+_MOVE_LATER: Final = (
+    "{offer} When the caller picks one, call find_slots again with that time and "
+    "moving_booking_id {booking_id}."
+)
+_READ_THE_MOVE: Final = (
+    "Both changes are proposed, but nothing has changed yet. Say read_out word for word. After "
+    "a clear yes, call confirm_booking with proposal_id {new}, then confirm_cancellation with "
+    "booking_id {booking_id} and proposal_id {old}."
 )
 _MAX_FAQ_MATCHES_RETURNED: Final[int] = 3
 
@@ -194,6 +202,7 @@ class ClinicClient:
         practitioner = _optional_string(args, "practitioner")
         after = _optional_string(args, "after")
         time = _optional_string(args, "time")
+        moving = _optional_string(args, "moving_booking_id")
         wanted = _validated_time(time, "time") if time else None
         start_day = await self._resolve_day(day)
         params: dict[str, str] = {
@@ -215,10 +224,29 @@ class ClinicClient:
             # Left to itself, the local model reads the slot out without proposing it,
             # and the caller's yes then has nothing to confirm.
             slot_id = str(found["slots"][0]["id"])
+            proposal = None
             with contextlib.suppress(ToolError):  # taken in the meantime: offer the rest
                 proposal = await self._propose_booking({"service": service, "slot_id": slot_id})
+            if proposal is not None and moving:
+                return {**found, **await self._propose_move(proposal, moving)}
+            if proposal is not None:
                 return {**found, **proposal, "next_step": _READ_IT_BACK}
+        if moving:
+            later = _MOVE_LATER.format(offer=_OFFER_TWO, booking_id=moving)
+            return {**found, "next_step": later}
         return {**found, "next_step": _OFFER_TWO}
+
+    async def _propose_move(self, proposal: dict[str, Any], booking_id: str) -> dict[str, Any]:
+        """Both halves of a move, so that one read-back and one yes cover them."""
+        old = await self._propose_cancellation({"booking_id": booking_id})
+        return {
+            **proposal,
+            "cancellation": {**old, "booking_id": booking_id},
+            "read_out": f"I'd book {proposal['summary']}, and {old['summary']}. Shall I go ahead?",
+            "next_step": _READ_THE_MOVE.format(
+                new=proposal["proposal_id"], booking_id=booking_id, old=old["proposal_id"]
+            ),
+        }
 
     async def _resolve_day(self, day: str) -> date:
         lowered = day.strip().lower()

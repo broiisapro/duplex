@@ -203,6 +203,12 @@ class ToolPolicy:
         kind = _PROPOSE_KINDS.get(name)
         if kind is None:
             return
+        self._learn(kind, result)
+        cancellation = result.get("cancellation")
+        if isinstance(cancellation, Mapping):  # a search for a move proposes both halves
+            self._learn("cancellation", cancellation)
+
+    def _learn(self, kind: str, result: Mapping[str, object]) -> None:
         proposal_id = result.get("proposal_id")
         summary = result.get("summary")
         if (

@@ -297,3 +297,59 @@ async def test_clinic_error_messages_are_phone_masked(
     assert "***-***-0134" in str(excinfo.value)
     assert "555 010 0134" not in caplog.text
     await client.aclose()
+
+
+async def book_acupuncture(clinic: ClinicClient) -> str:
+    """Book acupuncture on the first free slot on Tuesday; returns its booking id."""
+    found = await clinic.call(
+        "find_slots", {"service": "acupuncture", "day": "tuesday", "after": "08:00"}
+    )
+    booked = await clinic.call("confirm_booking", {"proposal_id": found["proposal_id"]})
+    return str(booked["booking_id"])
+
+
+async def test_a_search_for_a_move_proposes_both_halves(clinic: ClinicClient) -> None:
+    booking_id = await book_acupuncture(clinic)
+    move = {"service": "acupuncture", "day": "friday", "moving_booking_id": booking_id}
+    found = await clinic.call("find_slots", {**move, "after": "08:00"})
+    old = found["cancellation"]
+    assert old["booking_id"] == booking_id
+    assert found["summary"].startswith("an Acupuncture with")
+    assert old["summary"].startswith("cancel the Acupuncture with")
+    assert found["read_out"] == (
+        f"I'd book {found['summary']}, and {old['summary']}. Shall I go ahead?"
+    )
+    for id_ in (found["proposal_id"], old["proposal_id"], booking_id):
+        assert id_ in found["next_step"]
+    # Nothing has changed yet, and both proposals can be confirmed.
+    assert (await clinic.call("get_booking", {"booking_id": booking_id}))["status"] != "cancelled"
+    await clinic.call("confirm_booking", {"proposal_id": found["proposal_id"]})
+    await clinic.call(
+        "confirm_cancellation", {"booking_id": booking_id, "proposal_id": old["proposal_id"]}
+    )
+    assert (await clinic.call("get_booking", {"booking_id": booking_id}))["status"] == "cancelled"
+
+
+async def test_a_move_without_a_clear_time_proposes_nothing_yet(clinic: ClinicClient) -> None:
+    booking_id = await book_acupuncture(clinic)
+    found = await clinic.call(
+        "find_slots",
+        {"service": "acupuncture", "day": "friday", "moving_booking_id": booking_id},
+    )
+    assert "cancellation" not in found
+    assert "proposal_id" not in found
+    assert booking_id in found["next_step"]
+    assert "find_slots" in found["next_step"]
+
+
+async def test_moving_an_unknown_booking_is_an_error(clinic: ClinicClient) -> None:
+    with pytest.raises(ToolError, match="booking"):
+        await clinic.call(
+            "find_slots",
+            {
+                "service": "acupuncture",
+                "day": "friday",
+                "after": "08:00",
+                "moving_booking_id": "bk_nope",
+            },
+        )

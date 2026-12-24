@@ -318,3 +318,32 @@ def test_may_i_is_not_the_month_of_may() -> None:
     assert ask_to_confirm(policy, 1, read, "Yes, please.") is None
     other = read.replace("Tuesday at", "Tuesday, May 4 at")
     assert ask_to_confirm(policy, 1, other, "Yes, please.") == "no_readback"
+
+
+def moving(tool: str, played: str, answer: str) -> str | None:
+    """Check one half of a move that a single slot search proposed."""
+    policy = ToolPolicy()
+    policy.observe(
+        "find_slots",
+        {},
+        {
+            "proposal_id": "prop_new",
+            "summary": f"an {NEW}",
+            "cancellation": {"proposal_id": "prop_old", "summary": f"cancel the {OLD}"},
+        },
+    )
+    proposal = "prop_new" if tool == "confirm_booking" else "prop_old"
+    return policy.check(tool, {"proposal_id": proposal}, TurnContext(played, answer)).code
+
+
+@pytest.mark.parametrize("tool", ["confirm_booking", "confirm_cancellation"])
+def test_a_searched_move_needs_both_halves_read_back_and_a_yes(tool: str) -> None:
+    assert moving(tool, MOVE, "Yes, that's right. Please move it.") is None
+    assert moving(tool, MOVE, "Is that with Dana?") == "not_affirmative"
+    assert moving(tool, "Shall I go ahead?", "Yes, please.") == "no_readback"
+
+
+def test_only_the_half_that_was_heard_can_be_confirmed() -> None:
+    new_only = f"I'd book an {NEW}. Shall I go ahead?"
+    assert moving("confirm_booking", new_only, "Yes, please.") is None
+    assert moving("confirm_cancellation", new_only, "Yes, please.") == "no_readback"
