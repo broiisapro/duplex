@@ -38,6 +38,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Final, Literal
 
+import numpy as np
+
 from duplex.agent.config import SessionConfig
 from duplex.agent.ports import Tracer
 from duplex.agent.session import AgentSession
@@ -57,7 +59,7 @@ from duplex.core.protocols import (
     TurnDetector,
     VADEngine,
 )
-from duplex.core.types import Message
+from duplex.core.types import AudioFrame, Message
 from duplex.llm.factory import DEFAULT_SAMPLING, make_provider
 from duplex.llm.mlx_local import MLXLocalProvider
 from duplex.llm.recorded import RecordedProvider
@@ -197,6 +199,7 @@ async def load_engines(
     tts: TTSEngine
     if profile == "real":
         asr = _real_asr(settings, file)
+        await _warm_up_asr(asr)
         tts = KokoroTTS()
         await tts.warm_up()
         closers.append(tts.aclose)
@@ -308,6 +311,18 @@ def _fake_llm_factory(settings: Settings, env: Mapping[str, str]) -> Callable[[]
         return make_provider(scripted, env=env)
 
     return factory
+
+
+async def _warm_up_asr(asr: StreamingASR) -> None:
+    """Transcribe half a second of silence, which loads the model.
+
+    Otherwise the first caller waits for the loading, which took 4.5 s once.
+    """
+    stream = asr.open("warm-up")
+    for index in range(25):
+        await stream.push(AudioFrame(np.zeros(320, dtype=np.int16), 16_000, index * 20_000_000))
+    await stream.finalize()
+    await stream.aclose()
 
 
 async def _warm_up_llm(settings: Settings, file: AgentFileConfig) -> None:
