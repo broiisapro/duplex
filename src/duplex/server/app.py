@@ -16,8 +16,10 @@ caller-facing contract is the one in PRD §9 and the web client's ``api.ts``:
   ``config`` the active agent configuration (path, overlay, the effective
   values and their SHA-256; ``null`` for an engine set without one);
 * ``GET /api/sessions/{id}/stats`` → that session's outbound/late/dropped/
-  cleared frame counts, per-role model queue waits, loop lag and RSS, available
-  while it runs and for ten minutes after it ends (``404`` otherwise).
+  cleared frame counts, the audio played per turn (without what an
+  interruption cleared), per-role model queue waits, loop lag and RSS,
+  available while it runs and for ten minutes after it ends (``404``
+  otherwise).
 
 The model table comes from the engine set's names plus a size-presence check
 against ``config/models.lock.toml`` (the full sha256 verification is
@@ -57,6 +59,7 @@ __all__ = [
     "SessionRequestBody",
     "SessionResponseBody",
     "SessionStatsBody",
+    "TurnStatsBody",
     "create_app",
     "default_model_status",
 ]
@@ -124,6 +127,14 @@ class HealthResponse(BaseModel):
     config: dict[str, Any] | None = None
 
 
+class TurnStatsBody(BaseModel):
+    """The agent audio of one turn that the caller got to hear."""
+
+    turn_id: int
+    frames_out: int
+    played_ms: float
+
+
 class SessionStatsBody(BaseModel):
     """One session's runtime stats (interfaces §2, decision K44)."""
 
@@ -137,6 +148,7 @@ class SessionStatsBody(BaseModel):
     host_queue_wait_p95_ms: dict[str, float]
     loop_lag_p99_ms: float
     rss_mb: float
+    turns: list[TurnStatsBody]
 
 
 def default_model_status(engines: EngineSetLike, settings: Settings) -> dict[str, ModelState]:
