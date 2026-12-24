@@ -451,3 +451,29 @@ def test_metrics_are_absent_after_close(tmp_path: Path) -> None:
 
 def _trace_path(tmp_path: Path, session_id: str = SESSION_ID) -> Path:
     return tmp_path / "runs" / session_id / "trace.v1.json"
+
+
+def test_a_session_id_that_looks_like_a_phone_number_is_exported_unchanged(tmp_path: Path) -> None:
+    """Session ids are random hex; about 1 in 120 has ten digits in a row.
+
+    Masking one makes its spans impossible to find by id. The caller's own
+    text on the same turn still goes through the masking.
+    """
+    session_id = "2080228599a0"
+    trace, _clock, handle = make_trace(tmp_path, session_id=session_id)
+    trace.begin_turn(0)
+    trace.tool_call(
+        0,
+        call_id="call-1",
+        name="propose_booking",
+        args_masked='{"phone": "604-555-0142"}',
+        start_ns=1 * MS,
+        end_ns=2 * MS,
+        ok=True,
+    )
+    trace.end_turn(0, interrupted=False)
+    trace.close()
+
+    spans = handle.memory_exporter.get_finished_spans()
+    assert attrs(span_by_name(spans, "turn"))["session_id"] == session_id
+    assert attrs(span_by_name(spans, "tool.call"))["args_masked"] == '{"phone": "***-***-0142"}'
