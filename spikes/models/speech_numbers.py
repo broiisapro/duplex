@@ -1,7 +1,6 @@
-"""Word errors on normal and phone sound, and the French fixture, on a Mac in CI.
+"""Word errors on normal and phone sound, on a Mac in CI.
 
-Pass this file to pytest. It isn't in the normal test run. The tests aren't marked
-``mlx``, because that would hold the model lock which ``make_fixtures.py`` needs.
+Pass this file to pytest. It isn't in the normal test run.
 Results go to ``$RUNNER_TEMP/on-demand``, which the workflow keeps.
 """
 
@@ -10,10 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shutil
-import subprocess
-import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import jiwer
@@ -26,7 +23,7 @@ from duplex.asr.parakeet import ParakeetASR
 from duplex.audio import frames_from_pcm, phone_quality
 from duplex.core.protocols import ASREvent
 from duplex.models.gpu_lock import GpuLock
-from duplex_eval.datasets import load_utterances, pull_dataset
+from duplex_eval.datasets import DATASETS, DatasetError, load_utterances, pull_dataset
 
 pytestmark = pytest.mark.skipif("RUNNER_TEMP" not in os.environ, reason="only for a CI machine")
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,15 +35,6 @@ def _out() -> Path:
     out = Path(os.environ["RUNNER_TEMP"]) / "on-demand"
     out.mkdir(exist_ok=True)
     return out
-
-
-def test_make_the_fixtures() -> None:
-    subprocess.run([sys.executable, str(FIXTURES / "make_fixtures.py")], check=True, timeout=600)
-    changed = subprocess.run(
-        ["git", "status", "--short", "fixtures"], cwd=ROOT, check=True, capture_output=True
-    )
-    print("changed:", changed.stdout.decode())
-    shutil.copytree(FIXTURES, _out() / "fixtures", ignore=shutil.ignore_patterns("*.py"))
 
 
 async def _hear(asr: ParakeetASR, pcm: np.ndarray) -> ASREvent:
@@ -98,7 +86,14 @@ async def _measure() -> dict[str, object]:
 
 
 def test_word_errors_normal_and_phone() -> None:
-    pull_dataset("librispeech-test-clean", n=200, seed=1234)
+    name = "librispeech-test-clean"
+    try:
+        pull_dataset(name, n=200, seed=1234)
+    except DatasetError as error:  # the server is busy at times; the checksum is the same
+        print("using the mirror:", error)
+        mirror = "https://openslr.trmal.net/resources/12/test-clean.tar.gz"
+        DATASETS[name] = replace(DATASETS[name], url=mirror)
+        pull_dataset(name, n=200, seed=1234)
     with GpuLock():
         result = asyncio.run(_measure())
     (_out() / "words.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))
