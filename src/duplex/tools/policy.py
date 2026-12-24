@@ -4,8 +4,10 @@
 ``confirm_booking``/``confirm_cancellation`` call is allowed only when the
 proposal id came from a propose result observed in this session, the agent's
 previous spoken turn contained the proposal's read-back essentials (service,
-practitioner, weekday, time — compared after ``normalize_en``), and the
-caller's latest turn classifies as a clear yes. Everything a blocked call
+practitioner, weekday, time, and the date where it could be another one —
+compared after ``normalize_en``), and the
+caller's latest turn is a clear yes to that same change (see
+:mod:`duplex.tools.answers`). Everything a blocked call
 needs travels in :class:`PolicyDecision`; the session reports it as a
 ``guardrail`` event with kind ``blocked`` and returns ``message`` to the LLM.
 
@@ -22,8 +24,8 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from duplex.asr.normalize import normalize_en
+from duplex.tools.answers import Change, agrees
 from duplex.tools.registry import TOOL_NAMES
-from duplex.turn.affirm import Affirmation, classify_affirmation
 
 __all__ = ["GuardrailKind", "PolicyDecision", "ToolPolicy", "TurnContext", "classify_user_text"]
 
@@ -33,16 +35,33 @@ _CONFIRM_KINDS: Final[dict[str, str]] = {
     "confirm_booking": "booking",
     "confirm_cancellation": "cancellation",
 }
+#: A slot search proposes the slot itself when the caller's choice was clear.
 _PROPOSE_KINDS: Final[dict[str, str]] = {
+    "find_slots": "booking",
     "propose_booking": "booking",
     "propose_cancellation": "cancellation",
 }
 _KNOWN_TOOLS: Final[frozenset[str]] = frozenset(TOOL_NAMES)
 
 _WEEKDAY_WORDS: Final[str] = "monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+_MONTH_WORDS: Final[str] = (
+    "january|february|march|april|may|june|july|august|september|october|november|december"
+)
+_SPOKEN_DATE_RE: Final[re.Pattern[str]] = re.compile(
+    rf"\b(?:{_MONTH_WORDS}) (?:\w+ )?(?:first|second|third|\w+th)\b"
+)
 _ESSENCE_RE: Final[re.Pattern[str]] = re.compile(
     rf"^(?:cancel the |an |a |the )?(?P<service>.+?) with (?P<practitioner>.+?) "
     rf"on (?P<weekday>{_WEEKDAY_WORDS})\b.*? at (?P<time>.+)$"
+)
+
+#: Service, practitioner, weekday and time, as normalised words.
+type _Essentials = tuple[str, str, str, str]
+
+#: A cancellation as it is read back, up to its time.
+_CANCELLED_RE: Final[re.Pattern[str]] = re.compile(
+    r"\bcancel(?:ling)? (?:the|your) (?:(?!\bcancel).)+?"
+    rf" on (?:{_WEEKDAY_WORDS})\b.*? at (?:\w+ )+?(?:am|pm)\b"
 )
 
 
@@ -85,27 +104,94 @@ class ToolPolicy:
             )
         observed = self._proposals.get(proposal_id)
         if observed is None or observed[0] != expected_kind:
+            newest = [id_ for id_, (kind, _) in self._proposals.items() if kind == expected_kind]
+            hint = f"the latest one is {newest[-1]!r}" if newest else "call the propose tool first"
             return PolicyDecision(
                 False,
                 "no_proposal",
-                f"no open {expected_kind} proposal matches {proposal_id!r}; "
-                "call the propose tool first",
+                f"no open {expected_kind} proposal matches {proposal_id!r}; {hint}",
             )
-        summary = observed[1]
-        if not _summary_was_read_back(summary, ctx.previous_agent_text_played):
+        essentials = _summary_essentials(observed[1])
+        played = ctx.previous_agent_text_played
+        heard = self._read_back(played)
+        if (
+            essentials is None
+            or (expected_kind, essentials) not in heard
+            or not self._date_was_heard(expected_kind, essentials, observed[1], played)
+        ):
             return PolicyDecision(
                 False,
                 "no_readback",
-                "the caller has not heard this proposal's summary; read it out and "
-                "ask for a clear yes first",
+                "the caller has not heard this proposal's summary; read this out word for "
+                f"word and ask for a clear yes first: {observed[1]}",
             )
-        if classify_affirmation(ctx.last_user_text) is not Affirmation.YES:
+        others = [item for item in heard if item != (expected_kind, essentials)]
+        if len(others) > 1 or any(kind == expected_kind for kind, _ in others):
             return PolicyDecision(
                 False,
                 "not_affirmative",
-                "the caller's last turn is not a clear yes; ask them to confirm",
+                "the caller heard several proposals at once; read back one and ask again",
+            )
+        new, old = essentials, None
+        if others:  # a booking and a cancellation together: the caller is moving one
+            other = others[0][1]
+            new, old = (essentials, other) if expected_kind == "booking" else (other, essentials)
+        if not agrees(
+            ctx.last_user_text,
+            _change(new),
+            cancels=expected_kind == "cancellation",
+            moves_from=None if old is None else _change(old),
+        ):
+            return PolicyDecision(
+                False,
+                "not_affirmative",
+                "the caller's last turn is not a clear yes to this proposal; ask them to "
+                "confirm, or propose what they asked for instead",
             )
         return PolicyDecision(True)
+
+    def _read_back(self, played: str) -> list[tuple[str, _Essentials]]:
+        """The proposals the caller heard in ``played``, without repeats.
+
+        "Cancel the ..." is no read-back of a booking, and the other way round.
+        When several are heard, each must be read out in one piece, so the day
+        of one can't stand in for the day of another.
+        """
+        known = {
+            (kind, essentials)
+            for kind, summary in self._proposals.values()
+            if (essentials := _summary_essentials(summary)) is not None
+        }
+        text = normalize_en(played)
+        cancels = " . ".join(match[0] for match in _CANCELLED_RE.finditer(text))
+        if not cancels and re.search(r"\bcancel", text):
+            cancels = text  # "the ... at two pm: shall I cancel it?"
+        parts = {"booking": _CANCELLED_RE.sub(" . ", text), "cancellation": cancels}
+        heard = [item for item in known if _was_read_back(item[1], parts[item[0]])]
+        if len(heard) > 1:
+            heard = [item for item in heard if _was_read_back(item[1], parts[item[0]], whole=True)]
+        # One sentence about cancelling an appointment is no read-back of booking it.
+        cancelled = {essentials for kind, essentials in heard if kind == "cancellation"}
+        return sorted(item for item in heard if item[0] != "booking" or item[1] not in cancelled)
+
+    def _date_was_heard(
+        self, kind: str, essentials: _Essentials, summary: str, played: str
+    ) -> bool:
+        """Whether ``played`` can only have meant this proposal's date.
+
+        A weekday alone is enough while only one date is open for it. Once a date
+        was read out, or two dates share the weekday and time, it must be this one.
+        """
+        date = _summary_date(summary)
+        text = normalize_en(played)
+        if date and re.search(rf"\b{re.escape(date)}\b", text):
+            return True
+        same_time = {
+            _summary_date(other)
+            for other_kind, other in self._proposals.values()
+            if other_kind == kind and _summary_essentials(other) == essentials
+        }
+        return len(same_time) == 1 and _SPOKEN_DATE_RE.search(text) is None
 
     def observe(
         self,
@@ -132,25 +218,38 @@ class ToolPolicy:
         self._proposals.clear()
 
 
-def _summary_essentials(summary: str) -> tuple[str, ...]:
-    """The four parts a caller must have heard: service, practitioner, weekday, time."""
+def _summary_essentials(summary: str) -> _Essentials | None:
+    """What a caller must have heard: service, practitioner, weekday and time."""
     match = _ESSENCE_RE.match(normalize_en(summary))
     if match is None:
-        return ()
+        return None
     return (
-        match.group("service").strip(),
-        match.group("practitioner").strip(),
-        match.group("weekday").strip(),
-        match.group("time").strip(),
+        match["service"].strip(),
+        match["practitioner"].strip(),
+        match["weekday"].strip(),
+        match["time"].strip(),
     )
 
 
-def _summary_was_read_back(summary: str, played: str) -> bool:
-    essentials = _summary_essentials(summary)
-    if not essentials or not played.strip():
-        return False
-    heard = normalize_en(played)
-    return all(part and part in heard for part in essentials)
+def _summary_date(summary: str) -> str:
+    """The month and day in a summary, as normalised words ("november third")."""
+    match = re.search(rf"\bon (?:{_WEEKDAY_WORDS}) (.+?) at ", normalize_en(summary))
+    return match[1] if match else ""
+
+
+def _change(essentials: _Essentials) -> Change:
+    _, practitioner, weekday, time = essentials
+    return Change(weekday=weekday, time=time, practitioner=practitioner)
+
+
+def _was_read_back(essentials: _Essentials, heard: str, *, whole: bool = False) -> bool:
+    """Whether every part is in ``heard``; with ``whole``, in order and as one phrase."""
+    if not whole:
+        return all(part and part in heard for part in essentials)
+    service, practitioner, weekday, time = map(re.escape, essentials)
+    other_day = rf"(?!\b(?:{_WEEKDAY_WORDS}|with)\b)"
+    phrase = rf"\b{service} with {practitioner} on {weekday}\b(?:{other_day}.)*? at {time}\b"
+    return re.search(phrase, heard) is not None
 
 
 _EMERGENCY_PHRASES: Final[tuple[str, ...]] = (
