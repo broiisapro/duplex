@@ -1,7 +1,7 @@
 """Eval call records: the caller-side truth of one simulated call.
 
 A :class:`CallRecord` is what one simulated caller observed during one call
-(PRD FR-1.19/FR-1.22, wave-04 interfaces section 4):
+(PRD FR-1.19/FR-1.22):
 
 * the utterances it injected, each with the **ground-truth** first and last
   speech sample on the caller's monotonic clock;
@@ -59,9 +59,9 @@ class InjectedUtterance:
 
     ``last_sample_ns`` is the caller-clock timestamp of the **last speech
     sample**, not the end of the synthesized buffer: trailing silence or a
-    low-energy tail sent after the words is excluded (wave-04 interfaces
-    section 4).  Eval metrics use this field, never the agent's VAD output,
-    so endpointing delay is measured rather than hidden.
+    low-energy tail sent after the words is excluded.  Eval metrics use this
+    field, never the agent's VAD output, so endpointing delay is measured
+    rather than hidden.
     """
 
     index: int
@@ -160,7 +160,7 @@ class RunMeta:
 
     ``started_at`` is deliberately absent: wall-clock time never takes part in
     a duration (PRD section 5).  ``load_avg`` is recorded so an official run
-    under load is recognisable from its results alone (decision P7).
+    under load is recognisable from its results alone.
     ``agent_config_sha256`` fingerprints the agent's effective settings, so two
     runs can be told apart by configuration as well as by commit.
     """

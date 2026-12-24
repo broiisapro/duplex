@@ -1,7 +1,7 @@
 """Dataset acquisition: LibriSpeech test-clean, sampled into a local cache.
 
-The ASR benchmark needs real human speech, and no audio is committed (decision
-K48).  ``duplex-eval datasets pull librispeech-test-clean`` downloads the
+The ASR benchmark needs real human speech, and no audio is committed.
+``duplex-eval datasets pull librispeech-test-clean`` downloads the
 346 MB ``test-clean.tar.gz`` from ``openslr.org/12`` once, verifies its size
 and sha256 against ``config/datasets.lock.toml``, extracts it, keeps a fixed
 seeded subset of 200 utterances, and deletes the tarball.  The tarball is kept

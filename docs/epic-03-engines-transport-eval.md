@@ -283,20 +283,20 @@ without Docker, ports or sockets.
 The K-numbers are the project's locked-in decisions. The E-numbers are
 Epic 03's own design decisions, recorded here.
 
-| # | Decision | Reasoning |
-|---|---|---|
-| K19 | Parakeet partials from a full decode of the turn so far, every 300 ms; one final from a full decode of the whole turn | The streaming decoder's local attention does not finalize a normal turn for ~20 s; a batch decode is fast and had 0.0 WER on the fixtures. Partials first used the streaming decoder, which was slower and often empty or wrong. |
-| K21 | Qwen3-4B-4bit with our own tool-call parser and a per-session prompt cache | The `<tool_call>` block is stable; parsing it ourselves avoids the library's inferred parser, and cache reuse cut TTFT from ~1.2 s to ~0.5 s under load. |
-| K27 | `DUPLEX_LLM_PROVIDER` accepts `mlx`, `openai_compat`, `recorded`, `scripted` (with `remote` as a deprecated alias) | The PRD's `openai_compat` name is the contract; the alias keeps old environments working. |
-| K42 | One wall-clock read in the whole code base | OTLP timestamps need epoch time; `TurnTrace` reads `time.time_ns()` once to convert the session's monotonic start. Every duration stays monotonic. |
-| K43 | The fake-engine server accepts eval scripts; the `ci` suite runs over LiveKit | The PRD requires real WebRTC end to end, but a 2.5 GB ASR and a 4B LLM cannot be deterministic in CI. Scripted ASR plus recorded LLM removes only the model calls, not the transport, the VAD/end-of-turn models or the clinic. |
-| K44 | Per-session stats count frames, not samples; host queue wait per role; loop lag p99 and RSS | The concurrency gates are per-frame budgets; sample counts cannot express "a 20 ms frame missed its slot". |
-| K45 | The disclosure waits for the caller, and `session.ready` is replayed on `client.hello` | The session starts before the caller joins; speaking into an empty room lost the disclosure and its first audio. |
-| E1 | Caller-clock metrics, never server clocks | One clock per measurement: the caller's monotonic clock defines voice-to-voice, barge-in and dropped-audio metrics; server stages are reported separately. |
-| E2 | Ground truth is the injected clip's last sample | VAD output is a detector result, not truth (PRD §5); using it would make the metric depend on the thing under test. |
-| E3 | Thresholds are files, never code | `evals/thresholds/*.toml` are the maintainer's gates; a failed run is a result, not a threshold edit. |
-| E4 | The loopback transport is a real transport, not a fake | It owns a clock-driven playout schedule and both bounded queues, so the shared contract suite and the eval driver exercise the same semantics as LiveKit. |
-| E5 | Recording is a transport wrapper | It sees exactly the frames exchanged and needs no session surgery; consent is a session event, and the recorder stays off until it arrives. |
+| Decision | Reasoning |
+|---|---|
+| Parakeet partials from a full decode of the turn so far, every 300 ms; one final from a full decode of the whole turn | The streaming decoder's local attention does not finalize a normal turn for ~20 s; a batch decode is fast and had 0.0 WER on the fixtures. Partials first used the streaming decoder, which was slower and often empty or wrong. |
+| Qwen3-4B-4bit with our own tool-call parser and a per-session prompt cache | The `<tool_call>` block is stable; parsing it ourselves avoids the library's inferred parser, and cache reuse cut TTFT from ~1.2 s to ~0.5 s under load. |
+| `DUPLEX_LLM_PROVIDER` accepts `mlx`, `openai_compat`, `recorded`, `scripted` (with `remote` as a deprecated alias) | The PRD's `openai_compat` name is the contract; the alias keeps old environments working. |
+| One wall-clock read in the whole code base | OTLP timestamps need epoch time; `TurnTrace` reads `time.time_ns()` once to convert the session's monotonic start. Every duration stays monotonic. |
+| The fake-engine server accepts eval scripts; the `ci` suite runs over LiveKit | The PRD requires real WebRTC end to end, but a 2.5 GB ASR and a 4B LLM cannot be deterministic in CI. Scripted ASR plus recorded LLM removes only the model calls, not the transport, the VAD/end-of-turn models or the clinic. |
+| Per-session stats count frames, not samples; host queue wait per role; loop lag p99 and RSS | The concurrency gates are per-frame budgets; sample counts cannot express "a 20 ms frame missed its slot". |
+| The disclosure waits for the caller, and `session.ready` is replayed on `client.hello` | The session starts before the caller joins; speaking into an empty room lost the disclosure and its first audio. |
+| Caller-clock metrics, never server clocks | One clock per measurement: the caller's monotonic clock defines voice-to-voice, barge-in and dropped-audio metrics; server stages are reported separately. |
+| Ground truth is the injected clip's last sample | VAD output is a detector result, not truth (PRD §5); using it would make the metric depend on the thing under test. |
+| Thresholds are files, never code | `evals/thresholds/*.toml` are the maintainer's gates; a failed run is a result, not a threshold edit. |
+| The loopback transport is a real transport, not a fake | It owns a clock-driven playout schedule and both bounded queues, so the shared contract suite and the eval driver exercise the same semantics as LiveKit. |
+| Recording is a transport wrapper | It sees exactly the frames exchanged and needs no session surgery; consent is a session event, and the recorder stays off until it arrives. |
 
 ## Interfaces for future epics
 
@@ -306,38 +306,37 @@ Epic 03's own design decisions, recorded here.
 | `GET /api/health` → `{ok, models, sessions, runtime}` | agent server | `duplex dev`, eval runner, operators |
 | `GET /api/sessions/{id}/stats` → frame, host-wait, lag and RSS numbers | agent server | eval runner, HUD, report |
 | `turn.metrics` event (`stages_ms` optional, `server_pause_ms`) | frozen contract / session | web HUD, eval metrics, trace files |
-| `EngineSet` / `load_engines` / `build_session` / `EngineSet.with_fake_scripts` | engine workstream | agent server, eval callers, tests |
-| `Transport` plus `frame_counters()` and `Playback.frames_forwarded`/`late_frames` | transport workstream | server stats, concurrency gates |
-| `CallRecord` / `ScenarioResult` (incl. `level`) and the `EvalSummary` schema | eval workstream | report, check, README table |
+| `EngineSet` / `load_engines` / `build_session` / `EngineSet.with_fake_scripts` | engines | agent server, eval callers, tests |
+| `Transport` plus `frame_counters()` and `Playback.frames_forwarded`/`late_frames` | transport | server stats, concurrency gates |
+| `CallRecord` / `ScenarioResult` (incl. `level`) and the `EvalSummary` schema | eval harness | report, check, README table |
 | `evals/thresholds/*.toml` (flat and per-level) | maintainer | `duplex-eval check`, CI and official runs |
-| `evals/scenarios/*.yaml`, `evals/suites/*.yaml` | eval workstream | runner, personas, scenarios CLI |
-| `duplex-eval run/report/check/roundtrip/asr-bench` | eval workstream | developers, CI, the orchestrator's official runs |
-| `trace.v1.json` and `schemas/events.v1.json` | telemetry workstream | web timeline, trace explorer, report budget |
+| `evals/scenarios/*.yaml`, `evals/suites/*.yaml` | eval harness | runner, personas, scenarios CLI |
+| `duplex-eval run/report/check/roundtrip/asr-bench` | eval harness | developers, CI, the official runs |
+| `trace.v1.json` and `schemas/events.v1.json` | telemetry | web timeline, trace explorer, report budget |
 | Recording layout (`caller.wav`, `agent.wav`, `mix.wav`) and `duplex recordings purge` | agent server | evaluation review, consent flows |
 
 ## Deviations from the plan
 
-- **Epoch offset in `TurnTrace`** (K42). `src/duplex/telemetry/turn_trace.py`
+- **Epoch offset in `TurnTrace`**. `src/duplex/telemetry/turn_trace.py`
   reads `time.time_ns()` once to place spans on the OTLP timeline. It is not a
-  duration and no metric uses it; `tools/src-rules.py` allowlists exactly that
-  file and call.
-- **Optional `stages_ms` and `server_pause_ms`** (K44/K45). Interrupted or
+  duration and no metric uses it.
+- **Optional `stages_ms` and `server_pause_ms`**. Interrupted or
   audio-less turns cannot produce every stage, so each `stages_ms` field is
   optional and omitted when its marks are missing; a barge-in adds
   `server_pause_ms` (VAD SpeechStart → `clear_playback()`). The session emits
   `turn.metrics` for every turn, complete or not, so rates and percentiles do
   not silently drop turns.
-- **`session.ready` replay** (K45). The session waits for the caller's first
+- **`session.ready` replay**. The session waits for the caller's first
   inbound frame or `client.hello` (5 s timeout → `caller_never_joined`) before
   speaking the disclosure, and re-sends `session.ready` on every
   `client.hello`, because LiveKit does not buffer data for a participant that
   has not joined yet.
-- **`e2e-fake` over LiveKit with eval scripts** (K43). The PRD's CI gate is the
+- **`e2e-fake` over LiveKit with eval scripts**. The PRD's CI gate is the
   `ci` suite over the real LiveKit transport, not an in-process loopback run,
   so the fake-engine server gained the per-session eval script: the suite keeps
   real WebRTC, the real VAD and end-of-turn models and the real clinic, and
   replaces only the ASR and LLM. Loopback remains for fast local runs.
-- **Recording as a transport wrapper** (E5). The plan put recording inside the
+- **Recording as a transport wrapper**. The plan put recording inside the
   session; the wrapper records the frames the session actually exchanged and
   keeps consent handling in one place.
 

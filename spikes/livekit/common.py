@@ -1,7 +1,7 @@
-"""Shared helpers for the LiveKit media spike (wave 02, issue #19).
+"""Shared helpers for the LiveKit media spike (issue #19).
 
 Throwaway code. Runs against the repo's Docker stack for DUPLEX_PORT_BASE
-(default 12000 for this worktree). Every script prints diagnostics and ends
+(default 12000). Every script prints diagnostics and ends
 with a line starting ``RESULT:`` so a run can be checked mechanically.
 """
 

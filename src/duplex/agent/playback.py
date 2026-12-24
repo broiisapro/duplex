@@ -369,6 +369,23 @@ class Playback:
             for chunk in self._turns.get(turn_id, ())
         ]
 
+    def unheard_ms(self, turn_id: int) -> float | None:
+        """How much of the submitted audio is still to be heard.
+
+        ``None`` while a chunk is still being synthesized: the end isn't known.
+        """
+        left = 0.0
+        for chunk in self._turns.get(turn_id, ()):
+            if chunk.complete:
+                continue
+            if not chunk.produced_ended:
+                return None
+            self._realize_due(chunk)
+            if chunk.frames:
+                samples = chunk.total_samples - chunk.realized_samples
+                left += samples * 1000 / chunk.frames[0].sample_rate
+        return left
+
     def forget(self, turn_id: int) -> None:
         """Drop the statistics of ``turn_id`` (called after history commits it)."""
         self._turns.pop(turn_id, None)

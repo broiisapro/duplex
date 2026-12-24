@@ -312,7 +312,7 @@ def test_events_topic_is_the_frozen_name() -> None:
 
 
 def test_outbound_frames_are_tagged_for_the_tracer() -> None:
-    """A sanity check that the event models used above are the frozen ones."""
+    """A sanity check that the event models used above are the real ones."""
     event: ServerEvent = SessionEndEvent(session_id="s1", seq=1, reason="done")
     assert event.model_dump()["v"] == 1
 

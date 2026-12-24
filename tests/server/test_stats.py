@@ -1,4 +1,4 @@
-"""Per-session runtime stats: the endpoint, its retention and its sources (K44)."""
+"""Per-session runtime stats: the endpoint, its retention and its sources."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from duplex.testing.fakes import FakeTransport
 from duplex.transport.counters import TransportFrameCounters, TurnFrames
 from duplex.transport.loopback import loopback_pair
 
-#: The exact JSON keys of interfaces §2 (order-insensitive).
+#: The exact JSON keys of a session's stats, in any order.
 STATS_KEYS = {
     "session_id",
     "ended",

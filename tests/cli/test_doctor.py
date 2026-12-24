@@ -79,10 +79,12 @@ def test_python_check_accepts_only_312() -> None:
     assert "3.12" in result.detail
 
 
-def test_env_check_reports_missing_then_present(tmp_path: Path) -> None:
+def test_a_missing_env_file_is_a_note_and_no_problem(tmp_path: Path) -> None:
     missing = check_env(tmp_path / ".env")
-    assert missing.status == FAIL
-    assert "copy .env.example" in missing.detail
+    assert missing.status == SKIP
+    assert ".env.example" in missing.detail
+    lines, exit_code = summarize([missing])
+    assert (lines[-1], exit_code) == ("doctor: OK", 0)
     (tmp_path / ".env").write_text("")
     assert check_env(tmp_path / ".env").status == OK
 

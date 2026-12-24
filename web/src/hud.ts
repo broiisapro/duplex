@@ -4,8 +4,8 @@
  * latency, and a rolling view of the last turns with the session p50.
  *
  * A turn interrupted before it produced audio has no voice-to-voice total and
- * only the stages it reached (wave-05 makes every `stages_ms` field optional
- * and adds `server_pause_ms`). Missing stages are drawn as dashed gaps rather
+ * only the stages it reached (every `stages_ms` field is optional, and so is
+ * `server_pause_ms`). Missing stages are drawn as dashed gaps rather
  * than as zero-width bars, the total says "no audio" instead of inventing a
  * number, and the p50 covers only the turns with a measured total.
  *

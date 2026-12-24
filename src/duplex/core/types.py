@@ -1,7 +1,7 @@
 """Core value types shared by every Duplex component.
 
-These definitions are the frozen interface contract from PRD section 9: any
-later change needs an orchestrator-approved ``contract:`` PR.
+These definitions are a shared interface contract: a change to them needs a
+``contract:`` pull request of its own.
 
 Conventions that apply to every component:
 

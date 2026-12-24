@@ -24,6 +24,9 @@ import { askQuestion, installScriptedMicrophone } from "../scriptedMic";
 
 const QUESTION_WAV = fileURLToPath(new URL("../../../fixtures/audio/hours.wav", import.meta.url));
 
+/** Saturday's opening hours, 9 to 1, however the model words them. */
+const SATURDAY_HOURS = /\b(9(:00)?|nine)\b.{0,30}?(\bto\b|\buntil\b|-|–)\s*(1(:00)?|one)\b/i;
+
 test.describe("real-engine agent session", () => {
   test("discloses, speaks and answers the hours question", async ({ page }) => {
     await installAgentAudioMeter(page);
@@ -48,10 +51,18 @@ test.describe("real-engine agent session", () => {
     await resetAgentAudioPeak(page);
     await askQuestion(page);
 
-    // Real Parakeet transcribed the question, and the agent spoke again.
+    // Real Parakeet transcribed the question.
     await expect(page.locator("#caller-transcript")).toContainText("hours", {
       timeout: 30_000,
     });
-    await expectAgentAudio(page, -45, 30_000);
+
+    // The hours are spoken and shown. A chunk is marked played only when all of
+    // its audio has been sent, so neither "one moment" nor an answer that was
+    // cut off counts.
+    const played = page.locator("#agent-transcript .chunk.played");
+    await expect
+      .poll(async () => (await played.allTextContents()).join(" "), { timeout: 60_000 })
+      .toMatch(SATURDAY_HOURS);
+    await expectAgentAudio(page, -45, 5_000);
   });
 });

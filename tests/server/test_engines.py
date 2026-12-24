@@ -1,6 +1,6 @@
 """The server's engine access: one delegation point to the agent factory.
 
-The factory is owned by the agent workstream; these tests pin that the server
+The factory is part of the agent; these tests pin that the server
 uses it directly (no second engine implementation) and that the real
 ``EngineSet`` satisfies the shape the session manager consumes.
 """

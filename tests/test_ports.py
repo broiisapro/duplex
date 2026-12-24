@@ -179,3 +179,18 @@ def test_ci_required_job_waits_for_every_other_job() -> None:
     assert set(jobs["required"]["needs"]) == others
     assert "always()" in jobs["required"]["if"]
     assert f"length == {len(others)}" in jobs["required"]["steps"][0]["run"]
+
+
+def test_the_on_demand_workflow_can_only_be_started_by_hand_and_only_read() -> None:
+    text = (CI_WORKFLOW.parent / "on-demand.yml").read_text()
+    # YAML 1.1 reads the key "on" as true.
+    workflow: dict[Any, Any] = yaml.safe_load(text)
+    assert set(workflow[True]) == {"workflow_dispatch"}
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "secrets." not in text
+    for job in workflow["jobs"].values():
+        assert "permissions" not in job
+        assert job["timeout-minutes"] <= 60
+        for step in job["steps"]:
+            # An input pasted into a script could add commands of its own.
+            assert "${{" not in step.get("run", ""), step["name"]

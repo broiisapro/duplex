@@ -88,7 +88,7 @@ _OPTIONAL_BODY: Final = Body(default=None)
 class SessionRequestBody(BaseModel):
     """Optional body of ``POST /api/session``.
 
-    ``eval`` names the optional eval-script object (interfaces §1). It is
+    ``eval`` names the optional eval-script object. It is
     declared under its Python name with the wire alias because ``eval`` is a
     builtin; clients always send ``eval``.
     """
@@ -109,7 +109,7 @@ class SessionResponseBody(BaseModel):
 
 
 class RuntimeHealthBody(BaseModel):
-    """The process's runtime numbers inside ``GET /api/health`` (interfaces §2)."""
+    """The process's runtime numbers inside ``GET /api/health``."""
 
     rss_mb: float
     loop_lag_p99_ms: float
@@ -142,7 +142,7 @@ class TurnStatsBody(BaseModel):
 
 
 class SessionStatsBody(BaseModel):
-    """One session's runtime stats (interfaces §2, decision K44)."""
+    """One session's runtime stats."""
 
     session_id: str
     ended: bool

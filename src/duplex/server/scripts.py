@@ -1,4 +1,4 @@
-"""Eval-script sessions for the fake-engine server (interfaces §1, decision K43).
+"""Eval-script sessions for the fake-engine server.
 
 The eval harness drives real WebRTC through the real agent server, but it needs
 the caller's speech to become known text: ``POST /api/session`` may carry an
@@ -51,7 +51,7 @@ class EvalScriptError(ValueError):
 
 
 class EvalScriptBody(BaseModel):
-    """The ``eval`` object of ``POST /api/session`` (interfaces §1)."""
+    """The ``eval`` object of ``POST /api/session``."""
 
     model_config = ConfigDict(extra="forbid")
 

@@ -84,7 +84,7 @@ describe("reduceSession", () => {
     });
     const before = state;
 
-    // The session re-sends `session.ready` on every `client.hello` (K45),
+    // The session re-sends `session.ready` on every `client.hello`,
     // now carrying a recording=true the caller never consented to.
     state = feed(state, { ...ready(true), seq: 10 });
 

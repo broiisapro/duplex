@@ -144,6 +144,8 @@ CONTROL_QUEUE_CAPACITY: Final = 16
 MAX_TOOL_ROUNDS: Final = 8
 #: The transport hands over the caller's audio in frames of 20 ms.
 INBOUND_FRAME_NS: Final = 20_000_000
+#: A short "sure" over at most this much of the agent's last question answers it.
+ANSWER_OVERLAP_MS: Final = 1_000
 #: How long a session waits for the caller's first frame or ``client.hello``.
 CALLER_JOIN_TIMEOUT_MS: Final = 5_000
 #: Agent audio the echo canceller may hold beyond the playback lookahead.
@@ -244,7 +246,7 @@ class AgentSession:
             first_chunk_max_words=config.first_chunk_max_words,
         )
         self._chunk_slots = asyncio.Semaphore(config.chunk_queue_max)
-        self._backchannels = BackchannelClassifier()
+        self._backchannels = BackchannelClassifier(config.backchannel_max_s)
         self.metrics = EventQueueMetrics()
 
         self._outbox: asyncio.Queue[ServerEvent | None] = asyncio.Queue(maxsize=OUTBOX_CAPACITY)
@@ -291,6 +293,8 @@ class AgentSession:
         self._confirmed_in_turn: set[str] = set()
         #: Whether the current agent turn has said more than the filler.
         self._answered_in_turn = False
+        #: Whether every sentence of the current agent turn is known.
+        self._reply_complete = False
         #: Whether the model has called a tool in the current agent turn.
         self._tool_called_in_turn = False
         #: Session-scoped counters the eval metrics consume.
@@ -692,10 +696,28 @@ class AgentSession:
         sound_ns = event.t_mono_ns - bargein.start_ns + INBOUND_FRAME_NS
         duration_s = max(0.0, sound_ns / 1_000_000_000)
         verdict = decide_at_speech_end(self._backchannels, bargein.last_text, duration_s)
-        if verdict == "resume":
+        if verdict == "resume" and not self._answers_the_question(bargein):
             self._reject_bargein(event.t_mono_ns)
         else:
             await self._confirm_bargein()
+
+    def _answers_the_question(self, bargein: BargeIn) -> bool:
+        """Whether a backchannel came as the agent's closing question was ending.
+
+        Then "sure" or "mm-hm" is an answer, not a sign to go on. Going on would
+        end the turn, drop the answer and leave both sides waiting. The policy
+        still books only if the read-back itself was heard in full.
+        """
+        turn_id = self._machine.turn_id
+        if not (
+            bargein.last_text.strip()
+            and self._reply_complete
+            and self._history.current_text().rstrip().endswith("?")
+            and len(self._playback.stats(turn_id)) == self._next_chunk_index
+        ):
+            return False
+        left_ms = self._playback.unheard_ms(turn_id)
+        return left_ms is not None and left_ms <= ANSWER_OVERLAP_MS
 
     async def _on_bargein_deadline(self) -> None:
         """Time is up: confirm unless the text is still a backchannel."""
@@ -928,6 +950,7 @@ class AgentSession:
         self._confirmed_in_turn.clear()
         self._answered_in_turn = False
         self._tool_called_in_turn = False
+        self._reply_complete = False
         self._turn_cancel = CancelToken()
         self._next_chunk_index = 0
         self._chunker.reset()
@@ -960,6 +983,7 @@ class AgentSession:
                     await self._spawn_chunk(turn_id, fixed_text, group)
                 else:
                     await self._answer(turn_id, group)
+                    self._reply_complete = True
         except* asyncio.CancelledError:
             pass  # a hard-cancelled turn is cleaned up by its interrupter
         except* Exception as errors:  # pragma: no cover - engine failures
