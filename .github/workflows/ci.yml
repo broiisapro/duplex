@@ -75,6 +75,9 @@ jobs:
           version: "0.13.1"
       - name: Python workspace
         run: uv sync --all-packages --frozen
+      # tests/eval/test_demo_video.py makes real videos.
+      - name: ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
       - name: No Apple-only model packages on Linux
         run: |
           uv pip list --format freeze > "$RUNNER_TEMP/packages.txt"
