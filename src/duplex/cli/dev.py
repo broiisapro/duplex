@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import typer
 
+from duplex.cli.gpu import gpu_user
 from duplex.server.devrunner import ProcessSupervisor, console_command
 
 if TYPE_CHECKING:
@@ -179,7 +180,7 @@ def run_stack(
             echo("duplex dev: the clinic did not start; see the log above", err=True)
             return 1
 
-        runner.start(
+        agent = runner.start(
             "agent",
             [
                 *console_command("duplex", "duplex.cli", "main"),
@@ -194,11 +195,19 @@ def run_stack(
         started = time.monotonic()
         health = _wait_for_health(runner, f"{agent_url}/api/health", timeout_s=AGENT_TIMEOUT_S)
         if health is None:
-            echo(
-                "duplex dev: the agent API did not become ready (models not loaded); "
-                "see the log above",
-                err=True,
-            )
+            user = gpu_user() if engines == "real" else None
+            if user is not None and not user.in_group(agent.pid):
+                echo(
+                    f"duplex dev: gave up waiting for the GPU, in use by {user}. Try again "
+                    "when that is done, or run `make dev-fake`, which needs no GPU",
+                    err=True,
+                )
+            else:
+                echo(
+                    "duplex dev: the agent API did not become ready (models not loaded); "
+                    "see the log above",
+                    err=True,
+                )
             return 1
         ready_s = time.monotonic() - started
         if ready_s > AGENT_READY_BUDGET_S:

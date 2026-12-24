@@ -82,6 +82,7 @@ async def _serve(
     """Load the config and engines, take the GPU lock if needed and run the API."""
     from duplex.agent.ports import Tracer
     from duplex.agent.settings_file import ConfigFileError, load_agent_config
+    from duplex.cli.gpu import gpu_user
     from duplex.core.clock import MonotonicClock
     from duplex.models.gpu_lock import GpuLock
     from duplex.server.app import run
@@ -111,7 +112,9 @@ async def _serve(
     lock = GpuLock() if profile == "real" else None
     manager: SessionManager | None = None
     if lock is not None:
-        typer.echo("duplex serve: waiting for the GPU lock (real engines)")
+        user = gpu_user()
+        if user is not None:
+            typer.echo(f"duplex serve: waiting for the GPU, in use by {user}")
         await lock.acquire_async()
     try:
         try:

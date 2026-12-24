@@ -204,10 +204,12 @@ def check_disk(path: Path, minimum_bytes: int = MIN_FREE_DISK_BYTES) -> CheckRes
 
 
 def check_env(env_path: Path) -> CheckResult:
-    """``.env`` must exist (copy ``.env.example``; it holds no secrets by default)."""
+    """``.env`` is optional: every setting has a default."""
     if env_path.is_file():
         return CheckResult("env", OK, f"{env_path.name} present")
-    return CheckResult("env", FAIL, f"missing: copy {env_path.name}.example to {env_path.name}")
+    return CheckResult(
+        "env", SKIP, f"no {env_path.name}, none needed ({env_path.name}.example lists the settings)"
+    )
 
 
 def _udp_bind_available(port: int) -> bool:
