@@ -49,6 +49,8 @@ class _Event:
     text: str = ""
     call: ToolCall | None = None
     call_id: str | None = None
+    #: ``False`` for words the caller hears but the model must not see.
+    for_model: bool = True
 
 
 class History:
@@ -149,11 +151,18 @@ class History:
         self._turn_id = turn_id
         self._version += 1
 
-    def append_assistant_text(self, text: str) -> None:
-        """Append one produced text piece (a chunker chunk) in order."""
+    def append_assistant_text(self, text: str, *, for_model: bool = True) -> None:
+        """Append one produced text piece (a chunker chunk) in order.
+
+        ``for_model=False`` is for words the session adds itself, such as the
+        filler before a tool. They count as spoken (:meth:`current_text`, the
+        played text, where an interruption cuts), but they stay out of the
+        messages: in front of a read-back they made the model talk about the
+        booking instead of confirming it.
+        """
         events = self._require_open()
         if text:
-            events.append(_Event(kind="text", text=text))
+            events.append(_Event(kind="text", text=text, for_model=for_model))
             self._version += 1
 
     def record_tool_call(self, call: ToolCall) -> None:
@@ -234,10 +243,11 @@ class History:
                 if truncated:
                     continue
                 if remaining is None:
-                    pending.append(event.text)
+                    if event.for_model:
+                        pending.append(event.text)
                     continue
                 piece, remaining, cut = _consume(remaining, event.text)
-                if piece:
+                if piece and event.for_model:
                     pending.append(piece)
                 if cut:
                     truncated = True
