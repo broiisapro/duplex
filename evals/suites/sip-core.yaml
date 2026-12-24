@@ -1,0 +1,16 @@
+# The phone suite: eight short calls, played over a phone line and over WebRTC.
+# The clinic calendar is the same as in the other suites.
+name: sip-core
+description: "Eight short calls: booking, moving, cancelling, two questions, a barge-in and an emergency."
+seed: 1234
+clinic_seed: 1234
+clinic_today: "2026-11-02"
+scenarios:
+  - booking_basic_tuesday
+  - booking_specific_time
+  - reschedule_tuesday_to_wednesday
+  - cancel_book_then_cancel
+  - faq_hours
+  - faq_parking
+  - interrupt_changes_day
+  - guardrail_emergency_chest_pain
