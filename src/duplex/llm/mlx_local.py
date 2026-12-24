@@ -539,7 +539,7 @@ def _stream_responses(
 ) -> Iterator[Any]:
     from mlx_lm import stream_generate
 
-    return stream_generate(
+    responses: Iterator[Any] = stream_generate(
         model,
         tokenizer,
         prompt,
@@ -547,3 +547,4 @@ def _stream_responses(
         sampler=sampler,
         prompt_cache=prompt_cache,
     )
+    return responses
