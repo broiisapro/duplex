@@ -179,3 +179,8 @@ def test_system_prompt_says_a_search_can_return_a_proposal() -> None:
     choosing = PROMPT[PROMPT.index("# Choosing a time") : PROMPT.index("# Booking and")]
     assert "proposal_id" in choosing
     assert "already proposed" in choosing
+
+
+def test_system_prompt_puts_the_confirm_before_the_good_news() -> None:
+    assert "your whole answer is the confirm call" in " ".join(PROMPT.split())
+    assert "Never speak for the caller" in PROMPT

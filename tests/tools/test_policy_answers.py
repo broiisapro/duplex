@@ -227,3 +227,21 @@ def test_a_search_without_a_proposal_teaches_the_policy_nothing() -> None:
         "confirm_booking", {"proposal_id": "slot_1"}, TurnContext(SEARCHED_READ_BACK, "Yes.")
     )
     assert decision.code == "no_proposal"
+
+
+def test_a_refusal_says_which_proposal_is_open(searched: ToolPolicy) -> None:
+    """The local model sometimes confirms with an id it made up."""
+    context = TurnContext(SEARCHED_READ_BACK, "Yes, please.")
+    refused = searched.check("confirm_booking", {"proposal_id": "prop_madeup"}, context)
+    assert (refused.allowed, refused.code) == (False, "no_proposal")
+    assert "'prop_s'" in (refused.message or "")
+    other_kind = searched.check("confirm_cancellation", {"proposal_id": "prop_madeup"}, context)
+    assert "prop_s" not in (other_kind.message or "")
+
+
+def test_a_refusal_without_a_read_back_says_what_to_read(searched: ToolPolicy) -> None:
+    refused = searched.check(
+        "confirm_booking", {"proposal_id": "prop_s"}, TurnContext("Shall I go ahead?", "Yes.")
+    )
+    assert (refused.allowed, refused.code) == (False, "no_readback")
+    assert "an Initial Assessment with Dana Whitfield on Wednesday" in (refused.message or "")

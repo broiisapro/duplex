@@ -97,11 +97,12 @@ class ToolPolicy:
             )
         observed = self._proposals.get(proposal_id)
         if observed is None or observed[0] != expected_kind:
+            newest = [id_ for id_, (kind, _) in self._proposals.items() if kind == expected_kind]
+            hint = f"the latest one is {newest[-1]!r}" if newest else "call the propose tool first"
             return PolicyDecision(
                 False,
                 "no_proposal",
-                f"no open {expected_kind} proposal matches {proposal_id!r}; "
-                "call the propose tool first",
+                f"no open {expected_kind} proposal matches {proposal_id!r}; {hint}",
             )
         essentials = _summary_essentials(observed[1])
         played = ctx.previous_agent_text_played
@@ -110,8 +111,8 @@ class ToolPolicy:
             return PolicyDecision(
                 False,
                 "no_readback",
-                "the caller has not heard this proposal's summary; read it out and "
-                "ask for a clear yes first",
+                "the caller has not heard this proposal's summary; read this out word for "
+                f"word and ask for a clear yes first: {observed[1]}",
             )
         others = [item for item in heard if item != (expected_kind, essentials)]
         if len(others) > 1 or any(kind == expected_kind for kind, _ in others):
