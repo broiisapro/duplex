@@ -1,0 +1,389 @@
+"""`run --engines fake --llm mlx --transport loopback`: the live model over a script.
+
+The caller's words are scripted, but the audio, the voice detection, the
+end-of-turn model and the clinic are real. These tests put a scripted provider
+where the local model would be, so they run anywhere; the last one uses the
+real model and is marked ``mlx``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import socket
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from typer.testing import CliRunner
+
+import duplex_eval.runner as runner_module
+from duplex.core.types import Done, TextDelta
+from duplex.models.gpu_lock import GpuLock
+from duplex.schemas.scenario import Scenario
+from duplex.testing.fakes import FakeASR, ScriptedProvider
+from duplex_eval.cli import app as duplex_eval_app
+from duplex_eval.loopback_caller import LoopbackEngines, fake_engines_for
+from duplex_eval.runner import (
+    DEFAULT_EXPORT_DIR,
+    RunError,
+    RunOptions,
+    ensure_clinic,
+    hold_model_lock,
+    load_suite_plan,
+    parse_only,
+    run_suite,
+    select_scenarios,
+)
+from duplex_eval.synth import CallerSynth, FakeCallerSynth
+
+HOURS_ANSWER = "We are open Monday to Friday from eight until six, and Saturday until one."
+
+
+def _free_url() -> str:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return f"http://127.0.0.1:{probe.getsockname()[1]}"
+
+
+def _answers() -> ScriptedProvider:
+    return ScriptedProvider(
+        [[TextDelta(text=HOURS_ANSWER), Done(usage={}, finish_reason="stop")]] * 4
+    )
+
+
+# --- the live path, with a scripted model ------------------------------------
+
+
+async def test_live_run_scripts_the_words_and_nothing_else(tmp_path: Path) -> None:
+    providers: list[ScriptedProvider] = []
+
+    def model() -> ScriptedProvider:
+        providers.append(_answers())
+        return providers[-1]
+
+    result = await run_suite(
+        RunOptions(
+            suite="smoke",
+            only=("faq_hours",),
+            repeat=2,
+            engines="fake",
+            llm="mlx",
+            transport="loopback",
+            out=tmp_path / "live",
+            clinic_url=_free_url(),
+        ),
+        synth=CallerSynth(None, tmp_path / "synth", export_dir=DEFAULT_EXPORT_DIR),
+        live_llm_factory=model,
+    )
+
+    # Every repeat is its own call, with its own model instance: a shared one
+    # would carry one call's prompt cache into the next.
+    assert len(providers) == 2
+    for provider in providers:
+        messages, tools = provider.requests[0]
+        assert messages[-1].role == "user"
+        assert messages[-1].content == "What are your opening hours?"
+        assert tools
+    assert result.lines()[0] == "SUITE smoke: 2/2 PASS"
+    assert result.summary.n_runs == 2
+    assert result.summary.repeat == 2
+    assert result.summary.n_scenarios == 1
+    assert len(list((tmp_path / "live" / "calls").glob("*.json"))) == 2
+
+    engines = json.loads((tmp_path / "live" / "summary.json").read_text())["engines"]
+    assert engines["vad"] == "silero"
+    assert engines["llm"] == "mlx"
+    # The real clinic answered, not a fake tool backend.
+    assert all(record.clinic_state["counts"]["services"] > 0 for record in result.records)
+
+
+async def test_live_engines_are_real_except_for_the_script(tmp_path: Path) -> None:
+    from duplex.agent.settings_file import load_agent_config
+    from duplex.audio.vad import SileroVAD
+    from duplex.core.config import Settings
+    from duplex.turn.smart_turn import SmartTurn
+    from duplex_eval.loopback_caller import load_live_engines
+
+    live = await load_live_engines(
+        Settings.from_env(),
+        clinic_url="http://127.0.0.1:1",
+        clinic_today="2026-11-02",
+        llm_factory=_answers,
+    )
+    try:
+        plan = load_suite_plan("ci")
+        scenario = plan.by_id()["backchannel_during_readback"]
+        first, second = live.for_scenario(scenario), live.for_scenario(scenario)
+        assert isinstance(first.vad, SileroVAD)
+        assert isinstance(first.detector, SmartTurn)
+        assert first.vad is not second.vad
+        assert first.asr is not second.asr
+        assert first.llm is not second.llm
+        # A backchannel never becomes a turn, so it must not use up a transcript.
+        assert isinstance(first.asr, FakeASR)
+        spoken = [
+            turn.say
+            for turn in scenario.turns
+            if turn.say.strip() and turn.backchannel_at_agent_audio_ms is None
+        ]
+        assert len(spoken) < len(scenario.turns)
+        assert [first.asr.transcript_for(i) for i in range(len(spoken))] == spoken
+        # The agent's own settings apply, with the suite's calendar.
+        file = load_agent_config()
+        assert first.endpointer_config == file.endpointer
+        assert first.session_config is not None
+        assert first.session_config.bargein_decide_ms == file.session.bargein_decide_ms
+        assert first.session_config.today_iso == "2026-11-02"
+        await first.aclose()
+        await second.aclose()
+    finally:
+        await live.aclose()
+
+
+async def test_a_model_that_does_not_load_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(**_kwargs: Any) -> ScriptedProvider:
+        raise RuntimeError("no such model")
+
+    monkeypatch.setattr("duplex.llm.mlx_local.MLXLocalProvider", broken)
+    # Nothing real loads, so this must not wait for the machine's GPU lock.
+    monkeypatch.setattr(runner_module, "hold_model_lock", lambda: contextlib.nullcontext())
+    with pytest.raises(RunError, match="no such model"):
+        await run_suite(
+            RunOptions(
+                suite="smoke",
+                only=("faq_hours",),
+                llm="mlx",
+                transport="loopback",
+                out=tmp_path / "live",
+                start_clinic=False,
+                reset_clinic=False,
+            ),
+            synth=FakeCallerSynth(),
+        )
+    assert not (tmp_path / "live").exists()
+
+
+# --- --only -------------------------------------------------------------------
+
+
+def test_only_picks_scenarios_in_suite_order() -> None:
+    plan = load_suite_plan("smoke")
+    picked = select_scenarios(plan, ("cancel_book_then_cancel", "faq_hours"))
+    assert [scenario.id for scenario in picked.scenarios] == [
+        "faq_hours",
+        "cancel_book_then_cancel",
+    ]
+    assert picked.name == "smoke"
+    assert select_scenarios(plan, ()) == plan
+
+
+def test_only_rejects_what_is_not_in_the_suite() -> None:
+    plan = load_suite_plan("smoke")
+    with pytest.raises(RunError, match=r"faq_parking.*faq_hours"):
+        select_scenarios(plan, ("faq_hours", "faq_parking"))
+
+
+def test_parse_only() -> None:
+    assert parse_only(None) == ()
+    assert parse_only("faq_hours") == ("faq_hours",)
+    assert parse_only(" a, b ,a,") == ("a", "b")
+    with pytest.raises(RunError, match="--only"):
+        parse_only(" , ")
+
+
+def test_cli_passes_only_and_repeat(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[RunOptions] = []
+
+    async def fake_run(options: RunOptions, **_kwargs: Any) -> Any:
+        seen.append(options)
+        raise RunError("stop here")
+
+    monkeypatch.setattr(runner_module, "run_suite", fake_run)
+    base = ["run", "--suite", "smoke", "--transport", "loopback"]
+    result = CliRunner().invoke(
+        duplex_eval_app, [*base, "--only", "faq_hours,booking_basic_tuesday", "--repeat", "3"]
+    )
+    assert result.exit_code == 1
+    assert seen[0].only == ("faq_hours", "booking_basic_tuesday")
+    assert seen[0].repeat == 3
+    assert seen[0].llm == "mlx"
+
+    result = CliRunner().invoke(duplex_eval_app, [*base, "--only", ","])
+    assert result.exit_code == 2
+
+
+# --- --repeat -----------------------------------------------------------------
+
+
+async def test_every_repeat_counts_including_the_failed_ones(tmp_path: Path) -> None:
+    calls = 0
+
+    def flaky(scenario: Scenario) -> LoopbackEngines:
+        nonlocal calls
+        calls += 1
+        if calls in (2, 3):
+            raise RuntimeError(f"call {calls} broke")
+        return fake_engines_for(scenario, llm=_answers())
+
+    result = await run_suite(
+        RunOptions(
+            suite="smoke",
+            only=("faq_hours",),
+            repeat=2,
+            sessions=(2,),
+            llm="scripted",
+            transport="loopback",
+            out=tmp_path / "repeat",
+            reset_clinic=False,
+            clinic_url="http://127.0.0.1:1",
+        ),
+        synth=FakeCallerSynth(),
+        engines_factory=flaky,
+    )
+
+    assert calls == 4
+    assert result.total == 4
+    assert result.exit_code == 1
+    broken = [line for line in result.lines() if "broke" in line]
+    assert len(broken) == 2
+    assert all(line.startswith("FAIL faq_hours: ") for line in broken)
+    # One file per call: two failures of one repeat must not share a name.
+    assert len(list((tmp_path / "repeat" / "calls").glob("*.json"))) == 4
+    run = json.loads((tmp_path / "repeat" / "run.json").read_text())
+    assert run["only"] == ["faq_hours"]
+    assert run["repeat"] == 2
+
+
+async def test_an_unanswered_turn_shows_in_the_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("duplex_eval.driver.ANSWER_PATIENCE_MS", 100.0)
+    silent = ScriptedProvider([[Done(usage={}, finish_reason="stop")]])
+    result = await run_suite(
+        RunOptions(
+            suite="smoke",
+            only=("faq_hours",),
+            llm="scripted",
+            transport="loopback",
+            out=tmp_path / "silent",
+            reset_clinic=False,
+            clinic_url="http://127.0.0.1:1",
+        ),
+        synth=FakeCallerSynth(),
+        engines_factory=lambda scenario: fake_engines_for(scenario, llm=silent),
+    )
+    assert any("faq_hours: the agent didn't answer caller turn 1" in x for x in result.lines())
+
+
+# --- the GPU lock -------------------------------------------------------------
+
+
+async def test_the_model_lock_is_held_for_the_run_and_waits_its_turn(tmp_path: Path) -> None:
+    path = tmp_path / "gpu.lock"
+    other = GpuLock(path)
+    other.acquire()
+    # Another run's record: a holder in this process would be let through.
+    path.write_text("1\nanother run\n", encoding="utf-8")
+    entered = asyncio.Event()
+
+    async def run() -> None:
+        async with hold_model_lock(path):
+            entered.set()
+
+    waiting = asyncio.create_task(run())
+    await asyncio.sleep(0.05)
+    assert not entered.is_set()
+    other.release()
+    await waiting
+    assert entered.is_set()
+
+    async with hold_model_lock(path):
+        blocked = GpuLock(path)
+        with pytest.raises(TimeoutError):
+            blocked.acquire(timeout=0.0)
+    blocked.acquire(timeout=0.0)
+    blocked.release()
+
+
+async def test_the_model_lock_accepts_a_lock_this_process_holds(tmp_path: Path) -> None:
+    path = tmp_path / "gpu.lock"
+    with GpuLock(path) as mine:
+        assert path.read_text(encoding="utf-8").startswith(f"{os.getpid()}\n")
+        async with hold_model_lock(path):
+            pass
+        assert mine.held
+
+
+# --- fixed clinic ids ---------------------------------------------------------
+
+
+async def _propose(url: str) -> dict[str, Any]:
+    async with httpx.AsyncClient(base_url=url, timeout=10.0) as client:
+        (
+            await client.post("/admin/reset", json={"seed": 1234, "today": "2026-11-02"})
+        ).raise_for_status()
+        state = (await client.get("/admin/state")).json()
+        slot = next(item for item in state["slots"] if item["status"] == "free")
+        response = await client.post(
+            "/bookings/propose",
+            json={
+                "service": slot["service_ids"][0],
+                "slot_id": slot["id"],
+                "caller_name": "Alex Morgan",
+                "phone": "+1 555 010 0134",
+            },
+        )
+        response.raise_for_status()
+        proposal: dict[str, Any] = response.json()
+        return proposal
+
+
+@pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "normal"])
+async def test_clinic_ids_repeat_after_a_reset_only_when_asked(
+    monkeypatch: pytest.MonkeyPatch, fixed: bool
+) -> None:
+    if fixed:
+        monkeypatch.setenv("DUPLEX_EVAL_DETERMINISTIC_IDS", "1")
+    else:
+        monkeypatch.delenv("DUPLEX_EVAL_DETERMINISTIC_IDS", raising=False)
+    handle = await ensure_clinic(_free_url(), seed=1234, today="2026-11-02")
+    try:
+        assert handle.error is None
+        first, second = await _propose(handle.url), await _propose(handle.url)
+    finally:
+        handle.stop()
+    assert (first == second) is fixed
+
+
+# --- the real model -----------------------------------------------------------
+
+
+@pytest.mark.mlx
+async def test_faq_hours_with_the_live_local_model(tmp_path: Path) -> None:
+    result = await run_suite(
+        RunOptions(
+            suite="smoke",
+            only=("faq_hours",),
+            llm="mlx",
+            transport="loopback",
+            out=tmp_path / "live",
+            clinic_url=_free_url(),
+        ),
+        synth=CallerSynth(None, tmp_path / "synth", export_dir=DEFAULT_EXPORT_DIR),
+    )
+    print("\n".join(result.lines()))
+    assert result.total == 1
+    record = result.records[0]
+    # Fails with "the agent didn't answer" when the model took too long.
+    assert not record.errors
+    said = " ".join(
+        event["text"] for event in record.event_payloads("agent.text") if event["played"]
+    )
+    # More than the fixed opening: the model answered the question.
+    assert "open" in said.lower()
