@@ -54,8 +54,8 @@ CLEAN_RTT_MS: Final = 5.0
 DELAY_TOLERANCE_MS: Final = 5.0
 JITTER_TOLERANCE_MS: Final = 3.0
 
-#: Fewer packets than this in either direction can't have been phone calls:
-#: speech alone is 50 a second.
+#: Fewer packets than this in either direction can't have been a suite's calls:
+#: the four short ones of the smoke suite make about 1,400.
 MIN_CALL_DATAGRAMS: Final = 200
 
 
@@ -183,8 +183,7 @@ def network_problems(profile: Profile, ping: Ping, up: Counters, down: Counters)
     if not profile.delay_ms:
         if ping.rtt_avg_ms > CLEAN_RTT_MS:
             problems.append(f"a ping took {ping.rtt_avg_ms:.1f} ms on a network without delay")
-        return problems
-    if abs(ping.rtt_avg_ms - 2 * profile.delay_ms) > 2 * DELAY_TOLERANCE_MS:
+    elif abs(ping.rtt_avg_ms - 2 * profile.delay_ms) > 2 * DELAY_TOLERANCE_MS:
         problems.append(
             f"a ping took {ping.rtt_avg_ms:.1f} ms there and back, not {2 * profile.delay_ms:g} ms"
         )
@@ -345,6 +344,9 @@ def caller(profile: Profile, suite: str) -> int:
 
     livekit = socket.gethostbyname("livekit")
     device = _open_the_way(livekit)
+    # Finds LiveKit's hardware address while nothing gets lost. Asking again for
+    # a lost answer takes a second, which would show as a slow first ping.
+    _run("ping", "-q", "-c", "1", "-W", "5", livekit)
     _shape(profile, device)
 
     ping = _ping(livekit)

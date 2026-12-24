@@ -35,7 +35,7 @@ Before the calls, the container sends LiveKit 10,000 pings. No call is made unle
 
 - the loss in each direction, counted by `tc`, is within 1 percentage point of the profile (0.1 when it should be zero),
 - the lost pings agree with that,
-- and the time of a ping is within 10 ms of 160 ms and its spread within 3 ms of 16.3 ms with `delay_80`, or under 5 ms on the others.
+- and the time of a ping is within 10 ms of 160 ms with `delay_80` and under 5 ms on the others, with a spread within 3 ms of 16.3 ms and of zero.
 
 After the calls, the UDP packets the container sent and received show that the sound went this way.
 

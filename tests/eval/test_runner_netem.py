@@ -153,6 +153,8 @@ def test_a_network_like_its_profile_has_no_problems(
         ("loss_2", 9030, FAST, LOST_5, LOST_5, "not 2 %"),
         ("loss_5", 9610, FAST, LOST_2, LOST_2, "not 5 %"),
         ("delay_80", 10_000, FAST, CLEAN, CLEAN, "not 160 ms"),
+        # One ping took a second, which a mean of 0.5 ms hides.
+        ("loss_2", 9610, "0.006/0.523/1011.0/22.6", LOST_2, LOST_2, "varied by 22.6 ms"),
         # Delayed in one direction only.
         ("delay_80", 10_000, "60.1/80.1/100.0/11.5", CLEAN, CLEAN, "not 160 ms"),
         ("delay_80", 10_000, "159.9/160.1/161.0/0.1", CLEAN, CLEAN, "varied by 0.1 ms"),
