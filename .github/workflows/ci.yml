@@ -200,7 +200,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PNPM_STORE }}
-          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/pnpm-lock.yaml') }}
+          key: pnpm-web-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/pnpm-lock.yaml', 'infra/worker/pnpm-lock.yaml') }}
       - name: Web dependencies
         working-directory: web
         run: pnpm install --frozen-lockfile
@@ -213,6 +213,8 @@ jobs:
       - name: Unit tests
         working-directory: web
         run: pnpm test
+      - name: Worker (types and tests)
+        run: make worker
       - name: Build
         working-directory: web
         run: pnpm build
