@@ -2,8 +2,9 @@
 
 ``DISCLOSURE_TEXT`` is the first utterance of every call: the caller hears that
 this is an AI before anything else. The session speaks these strings word for
-word, and ``ToolPolicy`` enforces the read-back rule this prompt teaches. ``system_prompt(today_iso)`` renders
-the full system prompt for the local or remote LLM.
+word, and ``ToolPolicy`` enforces the read-back rule this prompt teaches.
+``fixed_texts(language)`` has them in English and French. ``system_prompt(today_iso)``
+renders the full system prompt for the local or remote LLM.
 
 The prompt deliberately names every tool from the registry in
 ``duplex.tools.registry``; ``tests/agent/test_prompts.py`` fails on a
@@ -12,8 +13,11 @@ misspelling so the model is never taught a tool that does not exist.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 from typing import Final
+
+from duplex.agent.claims import UNCONFIRMED_CLAIM_TEXT
 
 __all__ = [
     "DISCLOSURE_TEXT",
@@ -21,6 +25,8 @@ __all__ = [
     "FILLER_TEXT",
     "NO_REPLY_TEXT",
     "RECORDING_NOTICE",
+    "FixedTexts",
+    "fixed_texts",
     "system_prompt",
 ]
 
@@ -46,6 +52,52 @@ EMERGENCY_TEXT: Final[str] = (
 
 #: Spoken when recording consent is turned on (recording is off by default).
 RECORDING_NOTICE: Final[str] = "This call is now being recorded."
+
+
+@dataclass(frozen=True, slots=True)
+class FixedTexts:
+    """The sentences the agent says word for word, in one language."""
+
+    disclosure: str
+    filler: str
+    no_reply: str
+    emergency: str
+    recording_notice: str
+    #: Said instead of a claim that something is booked or cancelled when it isn't.
+    unconfirmed_claim: str
+
+
+_FIXED_TEXTS: Final[dict[str, FixedTexts]] = {
+    "en": FixedTexts(
+        disclosure=DISCLOSURE_TEXT,
+        filler=FILLER_TEXT,
+        no_reply=NO_REPLY_TEXT,
+        emergency=EMERGENCY_TEXT,
+        recording_notice=RECORDING_NOTICE,
+        unconfirmed_claim=UNCONFIRMED_CLAIM_TEXT,
+    ),
+    "fr": FixedTexts(
+        disclosure=(
+            "Bonjour, vous êtes bien à la ligne de démonstration de Harbourview Physio. Je suis "
+            "une assistante IA pour cette clinique fictive. Comment puis-je vous aider ?"
+        ),
+        filler="Un instant, je vérifie.",
+        no_reply="Désolée, je n'ai pas réussi. Pouvez-vous répéter ?",
+        emergency=(
+            "Cela ressemble à une urgence médicale. Raccrochez et appelez tout de suite le 911 ou "
+            "le numéro d'urgence de votre région, ou rendez-vous à l'urgence la plus proche. Je ne "
+            "peux pas donner de conseil médical ni vous aider davantage. Prenez soin de vous."
+        ),
+        recording_notice="Cet appel est maintenant enregistré.",
+        unconfirmed_claim="Pour être sûre : ce n'est pas encore fait. Voulez-vous que je le fasse ?",
+    ),
+}
+
+
+def fixed_texts(language: str = "en") -> FixedTexts:
+    """The fixed sentences in ``language`` ("fr", "fr-CA"); English for any other."""
+    return _FIXED_TEXTS.get(language.lower().split("-")[0], _FIXED_TEXTS["en"])
+
 
 _SYSTEM_PROMPT_TEMPLATE: Final[str] = """\
 You are the phone assistant for Harbourview Physio, a fictional demo clinic. \

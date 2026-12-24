@@ -3,6 +3,29 @@
 What the agent does in the 12 scenarios of the `ci` suite, and why a scenario
 fails. Measured facts only.
 
+## December 2026: emergencies recognised in code
+
+An emergency gets a fixed text and ends the call, without asking the model. That
+only happens when `classify_user_text` recognises it. The test sentences were
+written by someone who hadn't seen the patterns, in two halves. The first half
+was used to improve them. The second was opened once, with the patterns frozen.
+
+| Unseen sentences | Before | Now |
+|---|---|---|
+| 80 emergencies, recognised | 11 | 35 |
+| 100 everyday sentences, call goes on | 96 | 95 |
+| 50 emergencies in French, recognised | 1 | 24 |
+| 60 everyday sentences in French, call goes on | 60 | 59 |
+
+15 more of those 80 were added afterwards, so the same list would now show 50.
+That isn't a fair measure of new sentences; 35 is.
+
+- **More than half are still missed.** People describe emergencies in too many
+  ways for a list of words ("There's a man slumped over on the bench"). Those
+  callers depend on the model and its prompt.
+- **Old illnesses still end the call**, as before: "I had a stroke last year",
+  "No, no chest pain, just the shoulder".
+
 ## December 2026: live model, with all booking fixes
 
 24 December, the same command and seed as in the baseline further down. The

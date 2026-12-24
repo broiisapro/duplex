@@ -25,9 +25,9 @@ def run_command(
         typer.Option(help="Suite name: smoke | ci | core | full | concurrency | echo_leak."),
     ],
     engines: Annotated[
-        str,
-        typer.Option(help="Engine profile: fake | real."),
-    ] = "fake",
+        str | None,
+        typer.Option(help="Engine profile: fake | real (default: fake, or real in the cloud)."),
+    ] = None,
     llm: Annotated[
         str,
         typer.Option(help="LLM provider: mlx | recorded | openai_compat | scripted."),
@@ -36,6 +36,10 @@ def run_command(
         str,
         typer.Option(help="Transport: livekit | loopback."),
     ] = "livekit",
+    target: Annotated[
+        str,
+        typer.Option(help="Where to call: local | cloud (the hosted demo)."),
+    ] = "local",
     sessions: Annotated[
         str,
         typer.Option(help="Comma-separated concurrency levels, e.g. '1,4,8'."),
@@ -113,7 +117,8 @@ def run_command(
         levels = parse_levels(sessions)
         options = RunOptions(
             suite=suite,
-            engines=engines,  # type: ignore[arg-type]
+            engines=engines or ("real" if target == "cloud" else "fake"),  # type: ignore[arg-type]
+            target=target,
             llm=llm,
             transport=transport,  # type: ignore[arg-type]
             sessions=levels,
