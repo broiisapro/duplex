@@ -154,6 +154,9 @@ class ToolCallParser:
         elif self._written is not None:
             (name, arguments), self._written = self._written, None
             events.append(self._parse_written(name, arguments))
+        elif self._pending.strip() in self._names and self._partial_name_length():
+            # The name alone. No caller says "get_services", so it's a call too.
+            events.append(self._parse_written(self._pending.strip(), ""))
         elif not _partial_tag_length(self._pending):
             _emit_text(events, self._pending)  # held back in case it became a call
         self._pending = ""

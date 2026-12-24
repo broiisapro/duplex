@@ -389,3 +389,19 @@ def test_the_end_of_a_longer_word_is_not_a_tool_name() -> None:
     events = [*parser.feed("The word is pre"), *parser.feed("confirm_booking(1)."), *parser.flush()]
     assert spoken(events) == "The word is preconfirm_booking(1)."
     assert called(events) == []
+
+
+@pytest.mark.parametrize("step", [0, 1, 5])
+@pytest.mark.parametrize(
+    ("text", "speech"),
+    [("end_call", ""), ("I'll check that for you.\nfind_slots\n", "I'll check that for you.\n")],
+)
+def test_a_tool_name_alone_at_the_end_is_a_call(text: str, speech: str, step: int) -> None:
+    events = read(text, step=step)
+    assert spoken(events) == speech
+    assert called(events) == [(text.split()[-1], "{}")]
+
+
+def test_one_word_that_starts_like_a_tool_name_is_speech() -> None:
+    assert spoken(read("The end")) == "The end"
+    assert called(read("The end")) == []
