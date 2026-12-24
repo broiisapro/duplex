@@ -100,7 +100,7 @@ No settings file is needed. [.env.example](.env.example) lists what you can chan
 
 ## Ethics
 
-The agent says it is an AI at the start of every call, and the call page says so too. It speaks only with preset voices and cannot copy anyone's voice. Calls are not recorded unless you tick the consent box, and it says so aloud when you do. The clinic, its staff and its bookings are made up.
+The agent says it is an AI at the start of every call, and the call page says so too. It speaks only with preset voices and cannot copy anyone's voice. Audio is not recorded unless you tick the consent box, and it says so aloud when you do. Every call does leave a text trace on your own machine; see [SECURITY.md](SECURITY.md). The clinic, its staff and its bookings are made up.
 
 <!-- AI usage: a short section written by the author -->
 
