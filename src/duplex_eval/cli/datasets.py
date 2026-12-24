@@ -1,7 +1,7 @@
 """``duplex-eval datasets``: download and sample benchmark datasets.
 
-The download is large (346 MB for LibriSpeech test-clean); progress goes to
-stderr so the command's stdout stays machine-readable.
+The downloads are large (about 350 MB each); progress goes to stderr so the
+command's stdout stays machine-readable.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ datasets_app = typer.Typer(
 def pull_command(
     name: Annotated[
         str,
-        typer.Argument(help="Dataset name: librispeech-test-clean."),
+        typer.Argument(help="Dataset name: librispeech-test-clean or fleurs-fr."),
     ] = "librispeech-test-clean",
     n: Annotated[
         int,
@@ -33,7 +33,7 @@ def pull_command(
     ] = 1234,
     keep_archive: Annotated[
         bool,
-        typer.Option("--keep-archive", help="Keep the downloaded tarball after extraction."),
+        typer.Option("--keep-archive", help="Keep the downloaded files after extraction."),
     ] = False,
     force: Annotated[
         bool,

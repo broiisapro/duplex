@@ -1,11 +1,12 @@
 """Streaming-ASR benchmark on real human speech (PRD FR-1.24).
 
-``duplex-eval asr-bench`` streams LibriSpeech test-clean utterances through the
-agent's own streaming path -- ``ParakeetASR.open()`` and ``push()`` in exact
-20 ms frames, ``finalize()`` at the end of each utterance -- and reports the
-corpus word error rate plus the finalize latency after speech end.  WER uses
-the same :func:`duplex.asr.normalize.normalize_en` normalizer as the eval
-harness, so the number describes what the agent actually hears and commits.
+``duplex-eval asr-bench`` streams the utterances of a dataset (LibriSpeech
+test-clean or FLEURS French) through the agent's own streaming path --
+``ParakeetASR.open()`` and ``push()`` in exact 20 ms frames, ``finalize()`` at
+the end of each utterance -- and reports the corpus word error rate plus the
+finalize latency after speech end.  English is scored with the same
+:func:`duplex.asr.normalize.normalize_en` normalizer as the eval harness, French
+with :func:`duplex_eval.metrics.normalize_fr`.
 
 Real-time pace is the default (one frame every 20 ms, the same schedule the
 pipeline sees); ``fast=True`` pushes frames as soon as the stream accepts them
@@ -32,8 +33,8 @@ from duplex.audio.frames import frames_from_pcm
 from duplex.core.clock import Clock, MonotonicClock
 from duplex.core.protocols import StreamingASR
 from duplex.core.types import ASREvent, AudioFrame
-from duplex_eval.datasets import DatasetError, DatasetUtterance, load_utterances
-from duplex_eval.metrics import percentiles
+from duplex_eval.datasets import DATASETS, DatasetError, DatasetUtterance, load_utterances
+from duplex_eval.metrics import normalize_fr, percentiles
 
 __all__ = [
     "ASR_BENCH_FORMAT",
@@ -56,6 +57,9 @@ DEFAULT_MAX_WER: Final = 0.08
 FRAME_MS: Final = 20
 
 _MS: Final = 1_000_000.0
+
+#: The word-error normalizer for each dataset language.
+_NORMALIZERS: Final[dict[str, Callable[[str], str]]] = {"en": normalize_en, "fr": normalize_fr}
 
 
 class AsrBenchError(RuntimeError):
@@ -194,6 +198,8 @@ async def run_bench(
         msg = f"{dataset}: no utterances to benchmark"
         raise AsrBenchError(msg)
 
+    spec = DATASETS.get(dataset)
+    normalize = _NORMALIZERS[spec.language if spec else "en"]
     engine = (asr_factory or _default_asr)()
     current_clock: Clock = clock or MonotonicClock()
     measured: list[UtteranceResult] = []
@@ -207,7 +213,7 @@ async def run_bench(
                 fast=fast,
                 turn_id=index,
             )
-            reference = normalize_en(utterance.text)
+            reference = normalize(utterance.text)
             if not reference:
                 msg = f"{utterance.id}: the reference transcript is empty after normalization"
                 raise AsrBenchError(msg)
@@ -215,8 +221,8 @@ async def run_bench(
                 UtteranceResult(
                     id=utterance.id,
                     reference=reference,
-                    hypothesis=normalize_en(hypothesis),
-                    wer=float(jiwer.wer(reference, normalize_en(hypothesis))),
+                    hypothesis=normalize(hypothesis),
+                    wer=float(jiwer.wer(reference, normalize(hypothesis))),
                     finalize_ms=finalize_ms,
                 )
             )
