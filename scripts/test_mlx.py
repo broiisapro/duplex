@@ -33,10 +33,10 @@ def _interrupt(signum: int, frame: object) -> None:
     raise KeyboardInterrupt
 
 
-def files_with_tests(paths: Sequence[str], pytest: Sequence[str]) -> list[str]:
+def files_with_tests(paths: Sequence[str], pytest: Sequence[str], root: Path) -> list[str]:
     """Every file under ``paths`` that has a test for the real models."""
     listed = subprocess.run(
-        [*pytest, "--collect-only", *paths], cwd=ROOT, capture_output=True, text=True, check=False
+        [*pytest, "--collect-only", *paths], cwd=root, capture_output=True, text=True, check=False
     )
     # 5: there is no such test, which the caller reports.
     if listed.returncode not in (0, 5):
@@ -45,9 +45,9 @@ def files_with_tests(paths: Sequence[str], pytest: Sequence[str]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def _run(command: Sequence[str]) -> int:
+def _run(command: Sequence[str], root: Path) -> int:
     """Run one file; when this is stopped, let its tests clean up first."""
-    with subprocess.Popen(command, cwd=ROOT) as process:
+    with subprocess.Popen(command, cwd=root) as process:
         try:
             return process.wait()
         except KeyboardInterrupt:
@@ -64,9 +64,10 @@ def main(
     *,
     available: Callable[[], int] = read_available,
     pytest: Sequence[str] = PYTEST,
+    root: Path = ROOT,
 ) -> int:
     parser = argparse.ArgumentParser(description="Run the tests with the real models")
-    parser.add_argument("paths", nargs="*", default=[str(Path("tests"))])
+    parser.add_argument("paths", nargs="*", default=["tests"])
     parser.add_argument("--anyway", action="store_true", help="start with too little memory")
     arguments = parser.parse_args(argv)
 
@@ -79,7 +80,7 @@ def main(
         print("test-mlx: not starting; close something, or use `make test-mlx ANYWAY=1`")
         return 3
 
-    files = files_with_tests(arguments.paths, pytest)
+    files = files_with_tests(arguments.paths, pytest, root)
     if not files:
         print("test-mlx: there is no test for the real models here")
         return 1
@@ -88,7 +89,7 @@ def main(
     try:
         for number, file in enumerate(files, start=1):
             print(f"\ntest-mlx: {number}/{len(files)} {file}", flush=True)
-            if _run([*pytest, file]) != 0:
+            if _run([*pytest, file], root) != 0:
                 failed.append(file)
     except KeyboardInterrupt:
         print("\ntest-mlx: stopped")

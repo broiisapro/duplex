@@ -16,7 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 GB = 1024**3
 #: Like the real one, but for tests that carry no marker and need no model.
-PLAIN = (sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-c", os.devnull)
+PLAIN = (sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider")
 
 
 @pytest.fixture
@@ -35,7 +35,7 @@ def test_every_file_has_a_process_of_its_own_and_all_of_them_run(
     for name in ("one", "two", "three"):
         body = f"pathlib.Path({str(tmp_path)!r}, '{name}.pid').write_text(str(os.getpid()))"
         _write(tmp_path, name, body + ("; assert False" if name == "one" else ""))
-    code = script.main([str(tmp_path)], available=lambda: 20 * GB, pytest=PLAIN)
+    code = script.main(["."], available=lambda: 20 * GB, pytest=PLAIN, root=tmp_path)
     assert code == 1
     assert len({path.read_text() for path in tmp_path.glob("*.pid")}) == 3
     out = capfd.readouterr().out
@@ -48,14 +48,20 @@ def test_it_does_not_start_without_the_memory(
     script: ModuleType, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     _write(tmp_path, "one", "pass")
-    run = [str(tmp_path)]
-    assert script.main(run, available=lambda: 7 * GB, pytest=PLAIN) == 3
+
+    def run(*options: str) -> int:
+        code: int = script.main(
+            [".", *options], available=lambda: 7 * GB, pytest=PLAIN, root=tmp_path
+        )
+        return code
+
+    assert run() == 3
     assert "7.0 GB is available" in capfd.readouterr().out
-    assert script.main([*run, "--anyway"], available=lambda: 7 * GB, pytest=PLAIN) == 0
+    assert run("--anyway") == 0
 
 
 def test_no_tests_is_not_a_pass(script: ModuleType, tmp_path: Path) -> None:
-    assert script.main([str(tmp_path)], available=lambda: 20 * GB, pytest=PLAIN) == 1
+    assert script.main(["."], available=lambda: 20 * GB, pytest=PLAIN, root=tmp_path) == 1
 
 
 def test_stopping_it_stops_the_tests(tmp_path: Path) -> None:
@@ -63,8 +69,9 @@ def test_stopping_it_stops_the_tests(tmp_path: Path) -> None:
     body = f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))"
     _write(tmp_path, "long", f"{body}; __import__('time').sleep(60)")
     code = (
-        f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r}); import test_mlx; "
-        f"sys.exit(test_mlx.main([{str(tmp_path)!r}], available=lambda: 2**40, pytest={PLAIN!r}))"
+        f"import pathlib, sys; sys.path.insert(0, {str(ROOT / 'scripts')!r}); import test_mlx; "
+        f"sys.exit(test_mlx.main(['.'], available=lambda: 2**40, pytest={PLAIN!r}, "
+        f"root=pathlib.Path({str(tmp_path)!r})))"
     )
     with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL) as process:
         deadline = time.monotonic() + 60
