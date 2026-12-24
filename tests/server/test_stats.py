@@ -13,6 +13,7 @@ import pytest
 from duplex.core.clock import FakeClock, MonotonicClock
 from duplex.core.config import Settings
 from duplex.server.app import create_app
+from duplex.server.engines import EngineProfile
 from duplex.server.recorder import RecordingTransport, SessionRecorder
 from duplex.server.session_manager import SessionManager
 from duplex.server.stats import (
@@ -232,7 +233,7 @@ def test_a_missing_role_reports_zero_instead_of_vanishing() -> None:
 
 def test_the_llm_host_is_resolved_only_for_the_local_provider() -> None:
     class Engines:
-        profile = "real"
+        profile: EngineProfile = "real"
         names: ClassVar[dict[str, str]] = {"llm": "openai_compat"}
 
         async def aclose(self) -> None:
@@ -246,7 +247,7 @@ def test_engine_hosts_are_picked_up_by_role() -> None:
     tts_host = FakeHost(2.0)
 
     class Engines:
-        profile = "real"
+        profile: EngineProfile = "real"
         names: ClassVar[dict[str, str]] = {
             "llm": "openai_compat",
             "asr": "parakeet",
