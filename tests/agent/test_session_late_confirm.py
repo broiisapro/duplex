@@ -27,8 +27,8 @@ from duplex.agent.claims import UNCONFIRMED_CLAIM_TEXT
 from duplex.agent.config import SessionConfig
 from duplex.agent.prompts import FILLER_TEXT
 from duplex.core.clock import Clock
-from duplex.core.types import LLMEvent, Message, TextDelta
-from duplex.tools.clinic_client import ClinicClient, ToolError
+from duplex.core.types import LLMEvent, Message, TextDelta, ToolError
+from duplex.tools.clinic_client import ClinicClient
 from duplex.tools.policy import ToolPolicy
 
 ASK = "I'd like an initial assessment next Tuesday at two o'clock."
@@ -133,7 +133,7 @@ async def test_the_model_learns_that_the_booking_was_made(
     assert held == ["booked"]
     assert tools.gave_up == 0
     assert told.messages[-1].content == "No, wait."
-    assert '"booked"' in told.last_result
+    assert "You're booked with" in told.last_result
     assert CUT_OFF not in repr(told.messages)
     # No silence while it waits, and the answer comes after the wait.
     assert spoken(harness)[-3:] == [
@@ -165,7 +165,7 @@ async def test_a_result_that_came_in_the_meantime_needs_no_filler(
         make_harness, [ASK, "Yes, please.", "No, wait."], [*UP_TO_THE_CONFIRM, told], seconds=0.9
     )
     assert tools.gave_up == 0
-    assert '"booked"' in told.last_result
+    assert "You're booked with" in told.last_result
     third_turn = [e.text for e in harness.events_of("agent.text") if e.turn_id == 3]
     assert third_turn == ["It's already booked."]
 
@@ -183,7 +183,7 @@ async def test_the_result_survives_a_second_interruption(
     assert held == ["booked"]
     assert tools.gave_up == 0
     assert told.messages[-1].content == "Hello?"
-    assert '"booked"' in told.last_result
+    assert "You're booked with" in told.last_result
 
 
 async def test_a_late_failure_is_told_too(make_harness: Callable[..., Any]) -> None:
