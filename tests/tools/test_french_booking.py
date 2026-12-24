@@ -332,3 +332,64 @@ def test_a_question_with_a_wish_is_left_to_the_model() -> None:
     assert not asks_only_about_the_clinic(
         "Avez-vous du stationnement ? Et je voudrais un rendez-vous mardi."
     )
+
+
+@pytest.fixture
+async def http() -> AsyncIterator[httpx.AsyncClient]:
+    app = create_app(seed=1234, today=TODAY, admin=True)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://clinic.test") as client:
+        yield client
+
+
+async def test_one_client_speaks_two_languages_at_once(http: httpx.AsyncClient) -> None:
+    english = ClinicClient("http://clinic.test", client=http)
+    search = {"service": "initial_assessment", "day": "tuesday", "time": "14:00"}
+    before = await english.call("find_slots", search)  # its price sentence is kept
+    french = english.speaking("fr")
+    said = await french.call("find_slots", {**search, "day": "mardi"})
+    after = await english.call("find_slots", search)
+    assert said["read_out"].startswith("Ce serait une évaluation initiale")
+    assert "dure" in said["about_service"]
+    assert after["read_out"] == before["read_out"]
+    assert after["about_service"] == before["about_service"]
+    assert (await english.call("clinic_faq", {"q": "Is there parking?"}))["read_out"][:3] == "Yes"
+    assert (await french.speaking("en").call("find_slots", search))["read_out"] == before[
+        "read_out"
+    ]
+
+
+async def test_a_proposal_made_in_english_is_confirmed_with_oui(http: httpx.AsyncClient) -> None:
+    english, gate = ClinicClient("http://clinic.test", client=http), ToolPolicy()
+    search = {"service": "initial_assessment", "day": "tuesday", "time": "14:00"}
+    found = await english.call("find_slots", search)
+    gate.observe("find_slots", search, found)
+    french, french_gate = english.speaking("fr"), gate.speaking("fr")
+    confirm = {"proposal_id": found["proposal_id"]}
+    heard = found["read_out"]
+    yes = TurnContext(previous_agent_text_played=heard, last_user_text="Oui, s'il vous plaît.")
+    no = TurnContext(previous_agent_text_played=heard, last_user_text="Oui, mais jeudi.")
+    assert french_gate.check("confirm_booking", confirm, yes).allowed
+    assert not french_gate.check("confirm_booking", confirm, no).allowed
+    assert not gate.check("confirm_booking", confirm, yes).allowed  # the original is unchanged
+    booked = await french.call("confirm_booking", confirm)
+    french_gate.observe("confirm_booking", confirm, booked)
+    assert booked["read_out"].startswith("C'est réservé avec ")
+    assert gate.confirmed == french_gate.confirmed != ()
+
+    asked = await french.call("propose_cancellation", {"booking_id": booked["booking_id"]})
+    french_gate.observe("propose_cancellation", {}, asked)
+    cancelled = await english.call(
+        "confirm_cancellation",
+        {"booking_id": booked["booking_id"], "proposal_id": asked["proposal_id"]},
+    )
+    assert "is cancelled." in cancelled["read_out"]
+
+
+async def test_only_the_original_closes_the_connection() -> None:
+    client = ClinicClient("http://clinic.test")
+    french = client.speaking("fr")
+    assert french._client is client._client is not None
+    await french.aclose()
+    assert not client._client.is_closed
+    await client.aclose()
