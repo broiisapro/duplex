@@ -189,8 +189,6 @@ def compute_summary(
     records: list[CallRecord],
     meta: RunMeta,
     scenarios: dict[str, Scenario] | list[Scenario] | None = None,
-    *,
-    levels: dict[str, int] | None = None,
 ) -> EvalSummary:
     """Build the frozen eval summary for ``records``.
 
@@ -200,10 +198,8 @@ def compute_summary(
 
     A record's :attr:`~duplex_eval.records.CallRecord.level` is the concurrency
     level the call ran at and is copied to :attr:`ScenarioResult.level`, which
-    is what ``duplex-eval check`` groups the per-level concurrency gates by.
-    ``levels`` maps a session id to its level for callers that cannot stamp the
-    record yet (the wave-05 runner migration); it is consulted only when the
-    record carries no level.  When neither is set the call is level 1.
+    is what ``duplex-eval check`` groups the per-level concurrency gates by.  A
+    record without one counts as level 1.
     """
     by_id = _scenario_map(scenarios)
     if not by_id:
@@ -220,9 +216,7 @@ def compute_summary(
     for record, call in zip(records, metrics.calls, strict=True):
         repeat = repeats.get(record.scenario_id, 0)
         repeats[record.scenario_id] = repeat + 1
-        level = record.level
-        if level is None:
-            level = (levels or {}).get(record.session_id, 1)
+        level = 1 if record.level is None else record.level
         per_scenario.append(
             _scenario_result(record, call, by_id[record.scenario_id].family, repeat, level)
         )
