@@ -135,8 +135,8 @@ const HOURS_SCRIPT = {
   asr_turns: ["What are your hours on Saturday?"],
 };
 
-function healthResponse(models: Record<string, string>): Response {
-  return jsonResponse({ ok: true, models, sessions: { active: 0 } });
+function healthResponse(profile: "fake" | "real", models: Record<string, string>): Response {
+  return jsonResponse({ ok: true, profile, models, sessions: { active: 0 } });
 }
 
 const REAL_MODELS = {
@@ -193,9 +193,13 @@ describe("resolveEvalScript", () => {
 });
 
 describe("reportsFakeEngines", () => {
-  it("accepts only a model table that names the fake engine", () => {
-    expect(reportsFakeEngines({ ok: true, models: FAKE_MODELS })).toBe(true);
-    expect(reportsFakeEngines({ ok: true, models: REAL_MODELS })).toBe(false);
+  it("goes by the engine profile, not by the engine names", () => {
+    expect(reportsFakeEngines({ ok: true, profile: "fake", models: REAL_MODELS })).toBe(true);
+    expect(reportsFakeEngines({ ok: true, profile: "real", models: FAKE_MODELS })).toBe(false);
+  });
+
+  it("treats an answer without a profile as a real server", () => {
+    expect(reportsFakeEngines({ ok: true, models: FAKE_MODELS })).toBe(false);
     expect(reportsFakeEngines({ ok: true })).toBe(false);
     expect(reportsFakeEngines(null)).toBe(false);
   });
@@ -203,7 +207,7 @@ describe("reportsFakeEngines", () => {
 
 describe("requestSession eval scripts", () => {
   it("forwards the script to a fake-engine server", async () => {
-    const { fetchFn, calls } = stackFetch(healthResponse(FAKE_MODELS), [
+    const { fetchFn, calls } = stackFetch(healthResponse("fake", FAKE_MODELS), [
       () => jsonResponse(SESSION),
     ]);
     await requestSession("http://127.0.0.1:8080", { evalScript: HOURS_SCRIPT, fetchFn });
@@ -220,7 +224,7 @@ describe("requestSession eval scripts", () => {
   });
 
   it("never forwards the script to a server that reports real engines", async () => {
-    const { fetchFn, calls } = stackFetch(healthResponse(REAL_MODELS), [
+    const { fetchFn, calls } = stackFetch(healthResponse("real", REAL_MODELS), [
       () => jsonResponse(SESSION),
     ]);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -255,7 +259,7 @@ describe("requestSession eval scripts", () => {
   });
 
   it("retries without the script when the server rejects it", async () => {
-    const { fetchFn, calls } = stackFetch(healthResponse(FAKE_MODELS), [
+    const { fetchFn, calls } = stackFetch(healthResponse("fake", FAKE_MODELS), [
       () => jsonResponse({ error: "eval_scripts_require_fake_engines" }, 400),
       () => jsonResponse(SESSION),
     ]);
@@ -272,7 +276,7 @@ describe("requestSession eval scripts", () => {
   });
 
   it("keeps other 400s as failures", async () => {
-    const { fetchFn } = stackFetch(healthResponse(FAKE_MODELS), [
+    const { fetchFn } = stackFetch(healthResponse("fake", FAKE_MODELS), [
       () => jsonResponse({ error: "unknown_voice", allowed: [] }, 400),
     ]);
     await expect(

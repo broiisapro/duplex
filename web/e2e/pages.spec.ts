@@ -29,7 +29,7 @@ const CONTENT_TYPES: Record<string, string> = {
 function safePath(urlPath: string): string | null {
   const decoded = decodeURIComponent(urlPath.split("?")[0] ?? "/");
   const relative = normalize(decoded).replace(/^([/\\])+/, "");
-  const path = join(PAGES_ROOT, relative === "" ? "trace.html" : relative);
+  const path = join(PAGES_ROOT, relative === "" ? "index.html" : relative);
   if (path !== PAGES_ROOT && !path.startsWith(`${PAGES_ROOT}${sep}`)) return null;
   return path;
 }
@@ -99,4 +99,20 @@ test("the static trace explorer renders the bundled sample session", async ({ pa
   expect(
     requests.some((url) => url.endsWith("/traces/sample.trace.json")),
   ).toBe(true);
+});
+
+test("the start page says what the project is and leads to the explorer", async ({ page }) => {
+  const requests: string[] = [];
+  page.on("request", (request) => requests.push(request.url()));
+
+  await page.goto(`${baseURL}/`);
+
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Duplex");
+  await expect(page.locator("main")).toContainText("fictional demo clinic");
+  await page.getByRole("link", { name: "Open the trace explorer" }).click();
+
+  await expect(page).toHaveURL(`${baseURL}/trace.html`);
+  await expect(page.locator(".timeline-row")).toHaveCount(6);
+  // Following the link loaded nothing from anywhere else.
+  expect(requests.every((url) => url.startsWith(baseURL))).toBe(true);
 });
