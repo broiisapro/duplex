@@ -33,7 +33,7 @@ function turnItem(turn: TurnView, className: string): HTMLLIElement {
   return item;
 }
 
-function renderCallerTranscript(state: SessionState): void {
+export function renderCallerTranscript(state: SessionState): void {
   const list = byId<HTMLOListElement>("caller-transcript");
   const items: HTMLLIElement[] = [];
   for (const turn of state.turns) {
@@ -45,7 +45,7 @@ function renderCallerTranscript(state: SessionState): void {
   list.replaceChildren(...items);
 }
 
-function renderAgentTranscript(state: SessionState): void {
+export function renderAgentTranscript(state: SessionState): void {
   const list = byId<HTMLOListElement>("agent-transcript");
   const items: HTMLLIElement[] = [];
   for (const turn of state.turns) {

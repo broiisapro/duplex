@@ -79,6 +79,16 @@ export default defineConfig({
       testMatch: /(^|\/)pages\.spec\.ts$/,
       use: { ...devices["Desktop Chrome"] },
     },
+    {
+      // `pnpm e2e:public`: the public demo build with a fake Worker and a fake
+      // human check, served by the spec from `dist-public/`.
+      name: "public",
+      testMatch: /(^|\/)public\.spec\.ts$/,
+      use: {
+        ...devices["Desktop Chrome"],
+        launchOptions: { args: fakeDeviceArgs },
+      },
+    },
   ],
   webServer: pagesOnly
     ? undefined
