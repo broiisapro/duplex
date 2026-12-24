@@ -260,6 +260,16 @@ _FRENCH: Final = frozenset(
         "parle",
         "parlez",
         "parlez-vous",
+        # Calls for help are short, and must be answered in the right language.
+        "appelez",
+        "vite",
+        "aidez",
+        "aidez-moi",
+        "secours",
+        "l'aide",
+        "respire",
+        "étouffe",
+        "saigne",
     ]
 )
 #: One of these is enough on its own. The others need a second French word,

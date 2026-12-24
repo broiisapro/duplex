@@ -22,6 +22,7 @@ ENGLISH = [
     "Will you be open?",
     "It's on Rue de la Montagne.",
     "In English, please.",
+    "Call an ambulance!",
 ]
 FRENCH = [
     "Bonjour, je voudrais prendre un rendez-vous mardi.",
@@ -40,6 +41,12 @@ FRENCH = [
     "Non merci.",
     "Vous parlez français ?",
     "Le genou.",
+    "Appelez une ambulance !",
+    "Vite, une ambulance !",
+    "Au secours !",
+    "À l'aide !",
+    "Aidez-moi, vite !",
+    "Il respire plus !",
 ]
 UNCLEAR = ["", "...", "Okay.", "Mm-hmm.", "Dana Whitfield.", "613 555 0142", "Massage.", "14 h 30"]
 #: What English hums and short words were sometimes heard as.
