@@ -17,14 +17,19 @@ single quotes, unclosed strings and unbalanced braces — and then raise
 :class:`ToolCallParseError` instead of yielding a call the model never made.
 
 Call ids are ``call_<n>``, numbered from ``first_id`` (default 1); a provider
-carries the counter across streams of one session so ids stay unique and
+continues from the highest number in the conversation, so ids stay unique and
 deterministic. One ``ToolCallParser`` instance belongs to one token stream.
+
+The local model sometimes writes a call out as text, ``confirm_booking({...})``.
+With ``tool_names`` given, that is parsed as the call it is: a caller must never
+hear it.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from typing import Final
 
 from duplex.core.types import LLMEvent, TextDelta, ToolCallEvent
@@ -68,13 +73,20 @@ class ToolCallParser:
     noise, not speech).
     """
 
-    def __init__(self, *, first_id: int = 1) -> None:
+    def __init__(self, *, first_id: int = 1, tool_names: Iterable[str] = ()) -> None:
         if first_id < 1:
             msg = f"first_id must be >= 1 (got {first_id})"
             raise ValueError(msg)
         self._next_id = first_id
         self._pending = ""
         self._inside: str | None = None
+        self._names = tuple(tool_names)
+        choices = "|".join(map(re.escape, self._names))
+        self._written_re = re.compile(rf"\b({choices})\s*\(") if choices else None
+        #: The tool whose written-out call is being read, and what came after "(".
+        self._written: tuple[str, str] | None = None
+        #: Whether the text passed on so far ends inside a word.
+        self._mid_word = False
 
     @property
     def next_id(self) -> int:
@@ -86,16 +98,38 @@ class ToolCallParser:
         self._pending += text
         events: list[LLMEvent] = []
         while True:
+            if self._written is not None:
+                name, arguments = self._written
+                arguments += self._pending
+                self._pending = ""
+                end = _closing_bracket(arguments)
+                if end is None:
+                    self._written = (name, arguments)
+                    return events
+                self._written = None
+                self._pending = arguments[end + 1 :]
+                events.append(self._parse_written(name, arguments[:end]))
+                continue
             if self._inside is None:
                 index = self._pending.find(OPEN_TAG)
+                call = self._find_written()
+                if call is not None and (index < 0 or call.start() < index):
+                    _emit_text(events, self._pending[: call.start()])
+                    self._mid_word = False
+                    self._written = (call[1], "")
+                    self._pending = self._pending[call.end() :]
+                    continue
                 if index >= 0:
                     _emit_text(events, self._pending[:index])
+                    self._mid_word = False
                     self._inside = ""
                     self._pending = self._pending[index + len(OPEN_TAG) :]
                     continue
-                hold = _partial_tag_length(self._pending)
+                hold = max(_partial_tag_length(self._pending), self._partial_name_length())
                 cut = len(self._pending) - hold
                 _emit_text(events, self._pending[:cut])
+                if cut:
+                    self._mid_word = re.match(r"\w", self._pending[cut - 1]) is not None
                 self._pending = self._pending[cut:]
                 return events
             combined = f"{self._inside}{self._pending}"
@@ -117,8 +151,36 @@ class ToolCallParser:
             content, self._inside = self._inside, None
             if content.strip():
                 events.append(self._parse_block(content))
+        elif self._written is not None:
+            (name, arguments), self._written = self._written, None
+            events.append(self._parse_written(name, arguments))
+        elif self._pending.strip() in self._names and self._partial_name_length():
+            # The name alone. No caller says "get_services", so it's a call too.
+            events.append(self._parse_written(self._pending.strip(), ""))
+        elif not _partial_tag_length(self._pending):
+            _emit_text(events, self._pending)  # held back in case it became a call
         self._pending = ""
         return events
+
+    def _find_written(self) -> re.Match[str] | None:
+        """The first ``name(`` in the text; the end of a longer word is no name."""
+        if self._written_re is None:
+            return None
+        matches = self._written_re.finditer(self._pending)
+        return next((m for m in matches if m.start() or not self._mid_word), None)
+
+    def _partial_name_length(self) -> int:
+        """Length of the last word if it may still become a written-out call."""
+        match = re.search(r"\b(\w+)(\s*)$", self._pending)
+        if match is None or (self._mid_word and match.start() == 0):
+            return 0
+        word, space = match.groups()
+        begins = any(name == word or (not space and name.startswith(word)) for name in self._names)
+        return len(match[0]) if begins else 0
+
+    def _parse_written(self, name: str, arguments: str) -> ToolCallEvent:
+        """``name({...})`` in plain text: the same call, without the tags."""
+        return self._parse_block(f'{{"name": "{name}", "arguments": {arguments.strip() or "{}"}}}')
 
     def _parse_block(self, content: str) -> ToolCallEvent:
         payload = content.strip()
@@ -157,6 +219,24 @@ def repair_json_payload(text: str) -> str:
     JSON string that may need the same repairs the streamed parser applies.
     """
     return _repair_json(text)
+
+
+def _closing_bracket(text: str) -> int | None:
+    """Index of the ")" that ends the arguments, ignoring those inside strings."""
+    depth, in_string, escaped = 0, False, False
+    for index, character in enumerate(text):
+        if in_string:
+            in_string = escaped or character != '"'
+            escaped = character == "\\" and not escaped
+        elif character == '"':
+            in_string = True
+        elif character == "(":
+            depth += 1
+        elif character == ")":
+            if depth == 0:
+                return index
+            depth -= 1
+    return None
 
 
 def _emit_text(events: list[LLMEvent], text: str) -> None:
