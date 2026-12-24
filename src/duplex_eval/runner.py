@@ -46,6 +46,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -114,6 +115,10 @@ FIXED_IDS_ENV: Final = "DUPLEX_EVAL_DETERMINISTIC_IDS"
 #: The clinic calendar pinned by the eval suites (a Monday).
 DEFAULT_CLINIC_TODAY: Final = "2026-11-02"
 DEFAULT_SEED: Final = 1234
+#: How long the server may take to end calls whose callers hung up. It gives
+#: one call two seconds, so this is only reached when something hangs.
+SESSION_END_WAIT_S: Final = 30.0
+SESSION_END_POLL_S: Final = 0.25
 #: Caller frame duration, for the received-gap drop estimate.
 FRAME_NS: Final = 20_000_000
 #: Gaps longer than this are turn boundaries, not dropped frames.
@@ -296,6 +301,13 @@ class LevelStats:
     peak_rss_mb: float | None = None
     loop_lag_p99_ms: float | None = None
     notes: list[str] = field(default_factory=list)
+    #: Calls that ended without a crash, a timeout or a noted error, which is
+    #: what the ``sessions_completed_rate`` gate counts.
+    completed: int = 0
+    #: The longest p95 wait of any call for each model (asr, llm, tts).
+    wait_p95_ms_by_model: dict[str, float] = field(default_factory=dict)
+    #: The one-minute load average before and after the level.
+    load_avg: tuple[float, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -308,6 +320,9 @@ class LevelStats:
             "host_wait_p95_ms": self.host_wait_p95_ms,
             "peak_rss_mb": self.peak_rss_mb,
             "loop_lag_p99_ms": self.loop_lag_p99_ms,
+            "completed": self.completed,
+            "wait_p95_ms_by_model": dict(self.wait_p95_ms_by_model),
+            "load_avg": list(self.load_avg),
             "notes": self.notes,
         }
 
@@ -764,6 +779,30 @@ async def _health(client: httpx.AsyncClient, agent_url: str) -> dict[str, Any] |
     return payload if isinstance(payload, dict) else None
 
 
+def _open_calls(health: Mapping[str, Any] | None) -> int:
+    """The live calls in ``GET /api/health``; 0 when it doesn't say."""
+    sessions = (health or {}).get("sessions")
+    active = sessions.get("active") if isinstance(sessions, dict) else None
+    return active if isinstance(active, int) else 0
+
+
+async def _wait_until_ended(client: httpx.AsyncClient, agent_url: str, others: int) -> int:
+    """Wait until the server ended the calls that just finished.
+
+    Calls it still holds would take part in the next scenario: they use the
+    models, change the clinic and count towards the server's limit. ``others``
+    were open before the run. Returns how many calls are left after the wait.
+    """
+    deadline = time.monotonic() + SESSION_END_WAIT_S
+    while True:
+        left = _open_calls(await _health(client, agent_url)) - others
+        if left <= 0:
+            return 0
+        if time.monotonic() >= deadline:
+            return left
+        await asyncio.sleep(SESSION_END_POLL_S)
+
+
 async def fetch_session_stats(
     agent_url: str,
     session_id: str,
@@ -918,8 +957,10 @@ def compute_level_stats(
 
     v2v: list[float] = []
     caller_drops: list[float] = []
+    completed = 0
     for record in records:
         call = measure_call(record, scenarios.get(record.scenario_id))
+        completed += not call.session_leak
         v2v.extend(call.v2v_ms)
         rate = _dropped_frame_rate(record)
         if rate is not None:
@@ -934,6 +975,10 @@ def compute_level_stats(
     host_wait: float | None = None
     rss: float | None = None
     loop_lag: float | None = None
+    by_model: dict[str, float] = {}
+    for stat in session_stats:
+        for model, wait_ms in stat.host_queue_wait_p95_ms.items():
+            by_model[model] = max(by_model.get(model, 0.0), wait_ms)
     if session_stats:
         late_rate = late / outbound if outbound else None
         total_outbound = outbound + dropped
@@ -985,6 +1030,8 @@ def compute_level_stats(
         peak_rss_mb=rss,
         loop_lag_p99_ms=loop_lag,
         notes=notes,
+        completed=completed,
+        wait_p95_ms_by_model=dict(sorted(by_model.items())),
     )
 
 
@@ -1118,13 +1165,29 @@ async def run_suite(
                         "the agent server doesn't report its settings (config.sha256 in "
                         "GET /api/health); this run can't be told apart by them"
                     )
+            open_before = _open_calls(health_payload)
+            stopped = ""
             load_start = _load_avg()
             for level in options.sessions:
                 level_records: list[CallRecord] = []
                 level_stats: list[SessionRuntimeStats] = []
                 level_stats_errors: list[str] = []
+                load_before = _load_avg()[:1]
                 for repeat in range(options.repeat):
                     for scenario in plan.scenarios:
+                        if stopped:
+                            level_records.extend(
+                                _with_level(
+                                    _failed_record(
+                                        scenario,
+                                        f"eval-{scenario.id}-l{level}-r{repeat}-n{copy_index}",
+                                        f"not run: {stopped}",
+                                    ),
+                                    level,
+                                )
+                                for copy_index in range(level)
+                            )
+                            continue
                         if options.reset_clinic:
                             reset_error = await _reset_clinic(
                                 client,
@@ -1173,16 +1236,28 @@ async def run_suite(
                                 session_stats_by_id[result.record.session_id] = result.stats
                             if result.stats_error:
                                 level_stats_errors.append(result.stats_error)
+                        if options.transport == "livekit":
+                            left = await _wait_until_ended(client, agent_url, open_before)
+                            if left:
+                                stopped = (
+                                    f"the server had {left} calls still open "
+                                    f"{SESSION_END_WAIT_S:.0f} s after {scenario.id} at "
+                                    f"{level} at once, although the callers had hung up"
+                                )
+                                warnings.append(f"the run stopped early: {stopped}")
                 level_health = health_payload
                 if options.transport == "livekit":
                     level_health = await _health(client, agent_url) or health_payload
-                stats[level] = compute_level_stats(
-                    level,
-                    level_records,
-                    plan.by_id(),
-                    session_stats=level_stats,
-                    stats_errors=level_stats_errors,
-                    health=level_health,
+                stats[level] = replace(
+                    compute_level_stats(
+                        level,
+                        level_records,
+                        plan.by_id(),
+                        session_stats=level_stats,
+                        stats_errors=level_stats_errors,
+                        health=level_health,
+                    ),
+                    load_avg=(*load_before, *_load_avg()[:1]),
                 )
                 records.extend(level_records)
             load_end = _load_avg()
@@ -1430,6 +1505,30 @@ def _apply_level_stats(
         result.sessions.peak_rss_mb = rss
 
 
+def runtime_table(stats: Mapping[int, LevelStats]) -> list[str]:
+    """One Markdown row per concurrency level, header first."""
+    lines = [
+        "| Level | Calls | Completed | Late frames | Dropped frames | Wait p95 per model "
+        "| Peak RSS | Loop lag p99 | Load average |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for level, stat in sorted(stats.items()):
+        waits = ", ".join(f"{name} {ms:.0f} ms" for name, ms in stat.wait_p95_ms_by_model.items())
+        cells = [
+            str(level),
+            str(stat.calls),
+            str(stat.completed),
+            _fmt_rate(stat.late_frame_rate),
+            _fmt_rate(stat.dropped_frame_rate),
+            waits or _fmt_ms(stat.host_wait_p95_ms),
+            "—" if stat.peak_rss_mb is None else f"{stat.peak_rss_mb:.0f} MB",
+            _fmt_ms(stat.loop_lag_p99_ms),
+            " -> ".join(f"{load:.1f}" for load in stat.load_avg) or "—",
+        ]
+        lines.append(f"| {' | '.join(cells)} |")
+    return lines
+
+
 def _append_runtime_section(
     report_path: Path,
     stats: Mapping[int, LevelStats],
@@ -1437,12 +1536,10 @@ def _append_runtime_section(
     load_start: Sequence[float],
     load_end: Sequence[float],
 ) -> None:
-    """Append the server-runtime table that the shared report renderer lacks.
+    """Append the server's numbers per level to the report that was just written.
 
-    ``report.py`` is agent j's module; the per-session counters live in the
-    frozen summary but its Markdown rows predate them. The runner therefore
-    adds one section to the report it just wrote, so a failed gate can be
-    diagnosed from the committed artefact without opening ``summary.json``.
+    They let a failed gate be understood from the report alone, without opening
+    ``summary.json``.
     """
     if not stats:
         return
@@ -1452,25 +1549,8 @@ def _append_runtime_section(
         "",
         f"- **Load average:** {_format_load(load_start)} -> {_format_load(load_end)}",
         "",
-        "| Level | Calls | Late frames | Dropped frames | Host queue wait p95 | Peak RSS | Loop lag p99 |",
-        "|---|---|---|---|---|---|---|",
+        *runtime_table(stats),
     ]
-    for level, stat in sorted(stats.items()):
-        lines.append(
-            "| "
-            + " | ".join(
-                [
-                    str(level),
-                    str(stat.calls),
-                    _fmt_rate(stat.late_frame_rate),
-                    _fmt_rate(stat.dropped_frame_rate),
-                    _fmt_ms(stat.host_wait_p95_ms),
-                    "—" if stat.peak_rss_mb is None else f"{stat.peak_rss_mb:.0f} MB",
-                    _fmt_ms(stat.loop_lag_p99_ms),
-                ]
-            )
-            + " |"
-        )
     notes = sorted({note for stat in stats.values() for note in stat.notes})
     if notes:
         lines.extend(["", "Notes:"])

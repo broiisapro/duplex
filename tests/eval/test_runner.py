@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -169,6 +170,9 @@ async def test_concurrency_levels_are_reported_per_level(
     assert levels[1]["calls"] == 2
     assert levels[2]["calls"] == 4
     assert any("not reported" in note for note in levels[1]["notes"])
+    assert all(len(levels[n]["load_avg"]) == 2 for n in (1, 2))  # before and after
+    report = (out / "report.md").read_text(encoding="utf-8")
+    assert "| Level | Calls | Completed |" in report
     # Per-scenario SessionStats.n carries the level for the check command.
     assert {row.sessions.n for row in result.summary.per_scenario} == {1, 2}
 
@@ -253,6 +257,52 @@ async def test_a_server_without_a_fingerprint_is_a_warning(
     )
     assert result.summary.agent_config_sha256 is None
     assert any("settings" in warning for warning in result.warnings)
+
+
+def _sessions(monkeypatch: pytest.MonkeyPatch, active: list[int]) -> None:
+    """A server that reports these open calls one after the other, then the last."""
+
+    async def health(*_args: Any) -> dict[str, Any]:
+        count = active.pop(0) if len(active) > 1 else active[0]
+        return {"ok": True, "config": {"sha256": "ab" * 32}, "sessions": {"active": count}}
+
+    monkeypatch.setattr(runner_module, "_health", health)
+    monkeypatch.setattr(runner_module, "SESSION_END_POLL_S", 0.0)
+
+
+async def test_the_next_scenario_waits_until_the_server_ended_the_calls(
+    catalogue: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _finished_calls(monkeypatch)
+    # One call of somebody else's is open all the time and is no reason to wait.
+    active = [1, 3, 2, 1]
+    _sessions(monkeypatch, active)
+    result = await run_suite(
+        _options(*catalogue, tmp_path / "out", transport="livekit", sessions=(2,)),
+        synth=FakeCallerSynth(),
+    )
+    assert active == [1]
+    assert result.total == 4
+    assert not any("still open" in warning for warning in result.warnings)
+
+
+async def test_a_server_that_keeps_its_calls_stops_the_run(
+    catalogue: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _finished_calls(monkeypatch)
+    _sessions(monkeypatch, [0, 2])
+    monkeypatch.setattr(runner_module, "SESSION_END_WAIT_S", 0.0)
+    result = await run_suite(
+        _options(*catalogue, tmp_path / "out", transport="livekit", sessions=(1, 2)),
+        synth=FakeCallerSynth(),
+    )
+    assert any("2 calls still open" in warning for warning in result.warnings)
+    # The first call ran. The five after it count as failed, not as left out.
+    assert result.total == 6
+    assert result.exit_code == 1
+    not_run = [r for r in result.records if any("not run" in error for error in r.errors)]
+    assert len(not_run) == 5
+    assert [record.level for record in result.records] == [1, 1, 2, 2, 2, 2]
 
 
 def test_compute_level_stats_uses_caller_clock_latency_and_gaps() -> None:
@@ -465,6 +515,34 @@ def test_gpu_lock_holder_reports_a_held_lock(tmp_path: Path) -> None:
         child.terminate()
         child.wait(timeout=5)
     assert gpu_lock_holder(path) is None
+
+
+def test_a_level_reports_each_models_wait_and_the_calls_that_completed() -> None:
+    def record(session_id: str, ended_reason: str) -> CallRecord:
+        return CallRecord(
+            scenario_id="x",
+            session_id=session_id,
+            caller_voice="am_adam",
+            ended_reason=ended_reason,
+        )
+
+    stats = compute_level_stats(
+        2,
+        [record("s0", "agent_end_call"), record("s1", "timeout")],
+        {},
+        session_stats=[
+            SessionRuntimeStats(session_id="s0", host_queue_wait_p95_ms={"asr": 5.0, "llm": 30.0}),
+            SessionRuntimeStats(session_id="s1", host_queue_wait_p95_ms={"asr": 9.0, "tts": 7.0}),
+        ],
+    )
+    assert stats.completed == 1
+    assert stats.wait_p95_ms_by_model == {"asr": 9.0, "llm": 30.0, "tts": 7.0}
+    assert stats.as_dict()["wait_p95_ms_by_model"] == {"asr": 9.0, "llm": 30.0, "tts": 7.0}
+    lines = runner_module.runtime_table({2: replace(stats, load_avg=(3.25, 17.5))})
+    assert lines[0].startswith("| Level | Calls | Completed |")
+    assert lines[2].split(" | ")[:3] == ["| 2", "2", "1"]
+    assert "asr 9 ms, llm 30 ms, tts 7 ms" in lines[2]
+    assert "3.2 -> 17.5" in lines[2]
 
 
 def test_cli_refuses_to_start_when_the_gpu_lock_is_held(
