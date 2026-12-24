@@ -124,3 +124,16 @@ test("the mock session walks through the scripted states and events", async ({ p
   // The AI banner stayed visible the whole time.
   await expect(banner).toBeVisible();
 });
+
+test("a consent box left ticked is sent to the next call too", async ({ page }) => {
+  await page.goto("/?mock=1");
+  const connect = page.locator("#connect");
+  const sent = () => page.evaluate(() => window.__duplexMock?.sent ?? []);
+
+  await connect.click();
+  await page.locator("#consent").check();
+  await connect.click();
+
+  await connect.click();
+  await expect.poll(sent).toMatchObject([{ type: "consent.update", recording: true }]);
+});

@@ -39,7 +39,7 @@ from duplex.agent.ports import NullTracer, ToolPolicyPort, Tracer
 from duplex.agent.session import AgentSession
 from duplex.audio.resample import resample
 from duplex.core.cancel import CancelToken
-from duplex.core.clock import Clock
+from duplex.core.clock import Clock, MonotonicClock
 from duplex.core.config import Settings
 from duplex.core.protocols import (
     ASRStream,
@@ -60,6 +60,7 @@ from duplex.testing.fakes import (
     ScriptedProvider,
 )
 from duplex.tools.policy import ToolPolicy
+from duplex.tools.registry import TOOL_SPECS
 from duplex.transport.loopback import LoopbackCallerEnd, LoopbackTransport, loopback_pair
 from duplex.turn.endpointer import Endpointer, EndpointerConfig
 from duplex_eval.driver import DriverOutcome, Hearer, PlayedLine, ScenarioDriver, TurnSource
@@ -78,6 +79,7 @@ __all__ = [
     "LoopbackCaller",
     "LoopbackEngines",
     "ReplayLLM",
+    "SlowClock",
     "SpeechTTS",
     "build_loopback_record",
     "fake_engines_for",
@@ -449,9 +451,11 @@ async def load_live_engines(
     """Load the detection models and the local language model for a live run.
 
     ``llm_factory`` replaces the local model (tests). Without it, one short
-    answer is generated here, so the first call does not pay for the loading.
+    answer is generated here from the agent's own prompt and tools, so the
+    first call pays neither for the loading nor for reading them.
     """
     from duplex.agent.factory import load_engines
+    from duplex.agent.prompts import system_prompt
     from duplex.llm.factory import make_provider
     from duplex.llm.mlx_local import MLXLocalProvider
 
@@ -475,8 +479,12 @@ async def load_live_engines(
     }
     try:
         if llm_factory is None:
+            opening = [
+                Message(role="system", content=system_prompt(clinic_today)),
+                Message(role="user", content="Hello"),
+            ]
             async for _event in local_model(max_tokens=8).stream(
-                [Message(role="user", content="Hello")], [], CancelToken()
+                opening, list(TOOL_SPECS), CancelToken()
             ):
                 pass
     except BaseException:
@@ -488,6 +496,32 @@ async def load_live_engines(
         clinic_today=clinic_today,
         llm_factory=llm_factory or (recording_model if recording else local_model),
     )
+
+
+class SlowClock:
+    """Real time, slowed down: one second on it takes ``factor`` seconds.
+
+    A call in one process gets every pause, limit and audio frame from its
+    clock. So on a computer that is ``factor`` times too slow for the language
+    model, a call on this clock goes as it would on a fast one. What the agent
+    says and does can be judged there, but not how fast it is.
+    """
+
+    def __init__(self, factor: float) -> None:
+        if factor < 1:
+            msg = f"a clock can only be slowed down (got {factor})"
+            raise ValueError(msg)
+        self.factor = factor
+        self._real = MonotonicClock()
+
+    def now_ns(self) -> int:
+        return round(self._real.now_ns() / self.factor)
+
+    async def sleep(self, seconds: float) -> None:
+        await self._real.sleep(seconds * self.factor)
+
+    async def sleep_until(self, t_ns: int) -> None:
+        await self.sleep((t_ns - self.now_ns()) / 1_000_000_000)
 
 
 class LoopbackCaller:

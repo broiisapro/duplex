@@ -21,6 +21,10 @@ from duplex.core.types import Done, LLMEvent, Message, ToolSpec
 
 __all__ = ["EarlyReply", "same_words"]
 
+#: More events than one reply has (256 tokens at most). A model that goes on and
+#: on has to wait here until its answer is used.
+MAX_WAITING_EVENTS: Final = 512
+
 _WORD: Final = re.compile(r"[\w']+")
 
 
@@ -33,14 +37,22 @@ class EarlyReply:
     """One request to the model whose answer may never be used."""
 
     def __init__(
-        self, llm: LLMProvider, history: Sequence[Message], text: str, tools: list[ToolSpec]
+        self,
+        llm: LLMProvider,
+        history: Sequence[Message],
+        text: str,
+        tools: list[ToolSpec],
+        hint: Sequence[Message] = (),
     ) -> None:
         self.text = text
         self._history = list(history)
+        self._hint = list(hint)
         self._cancel = CancelToken()
-        self._events: asyncio.Queue[LLMEvent | Exception | None] = asyncio.Queue()
+        self._events: asyncio.Queue[LLMEvent | Exception | None] = asyncio.Queue(
+            maxsize=MAX_WAITING_EVENTS
+        )
         self._tokens = 0
-        messages = [*self._history, Message(role="user", content=text)]
+        messages = [*self._history, Message(role="user", content=text), *self._hint]
         self.task = asyncio.create_task(
             self._read(llm.stream(messages, tools, self._cancel)), name="duplex-early-reply"
         )
@@ -52,10 +64,13 @@ class EarlyReply:
 
     def answers(self, messages: Sequence[Message]) -> bool:
         """Whether this is the reply to ``messages``."""
+        at = len(self._history)  # where the caller's words are
         return (
-            list(messages[:-1]) == self._history
-            and messages[-1].role == "user"
-            and same_words(messages[-1].content, self.text)
+            list(messages[:at]) == self._history
+            and list(messages[at + 1 :]) == self._hint
+            and len(messages) > at
+            and messages[at].role == "user"
+            and same_words(messages[at].content, self.text)
         )
 
     async def events(self) -> AsyncIterator[LLMEvent]:
@@ -72,6 +87,9 @@ class EarlyReply:
         """Stop the model. Never waits: a stuck one must not hold up the call."""
         self._cancel.set()
         self.task.cancel()
+        if self._events.full():
+            self._events.get_nowait()
+        self._events.put_nowait(None)  # wakes a turn that is waiting for the next word
 
     async def _read(self, stream: AsyncIterator[LLMEvent]) -> None:
         try:
@@ -80,9 +98,8 @@ class EarlyReply:
                     self._tokens = event.usage.get("completion_tokens", self._tokens)
                 else:
                     self._tokens += 1
-                self._events.put_nowait(event)
+                await self._events.put(event)
         except Exception as error:
             if not self._cancel.is_set:
-                self._events.put_nowait(error)
-        finally:
-            self._events.put_nowait(None)
+                await self._events.put(error)
+        await self._events.put(None)

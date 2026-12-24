@@ -70,6 +70,7 @@ from duplex_eval.loopback_caller import (
     LoopbackCaller,
     LoopbackEngines,
     ReplayLLM,
+    SlowClock,
     fake_engines_for,
     load_live_engines,
 )
@@ -186,6 +187,8 @@ class RunOptions:
     start_clinic: bool = True
     llm_fixtures_dir: Path | None = None
     require_gpu_free: bool = False
+    #: How many times slower than real time a loopback call runs (:class:`SlowClock`).
+    slowdown: float = 1.0
     #: ``cloud`` calls the hosted demo instead of a local agent server.
     target: str = "local"
     #: Scenario ids to run; empty runs the whole suite.
@@ -539,6 +542,10 @@ def validate_options(options: RunOptions) -> None:
         )
     if options.caller_hears not in ("audio", "text"):
         raise RunError(f"--caller-hears must be audio or text (got {options.caller_hears!r})")
+    if options.slowdown < 1:
+        raise RunError(f"--slowdown must be at least 1 (got {options.slowdown:g})")
+    if options.slowdown > 1 and options.transport != "loopback":
+        raise RunError("--slowdown needs --transport loopback; a server has its own clock")
     if options.target not in ("local", "cloud"):
         raise RunError(f"--target must be local or cloud (got {options.target!r})")
     if options.target == "cloud":
@@ -780,6 +787,16 @@ def _server_config_sha256(health: Mapping[str, Any]) -> str | None:
     if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value):
         return value
     return None
+
+
+def _names_from_server(assumed: dict[str, str], reported: dict[str, Any]) -> dict[str, str]:
+    """The engines the server says it runs, over the ones assumed from the options."""
+    names = {str(role): str(name) for role, name in reported.items()}
+    if "s2s" in names:
+        # One model from sound to sound does everything; there is no other.
+        only = names["s2s"]
+        return {"asr": only, "llm": only, "tts": only, "transport": assumed["transport"], **names}
+    return {**assumed, **names}
 
 
 async def server_health(client: httpx.AsyncClient, agent_url: str) -> dict[str, Any] | None:
@@ -1082,7 +1099,7 @@ async def run_suite(
     )
     if not plan.scenarios:
         raise RunError(f"suite {plan.name!r} has no scenarios")
-    clock = clock or MonotonicClock()
+    clock = clock or (SlowClock(options.slowdown) if options.slowdown > 1 else MonotonicClock())
     built_synth = synth is None
     synth = synth or build_synth(options)
     agent_url = (options.agent_url or DEFAULT_AGENT_URL).rstrip("/")
@@ -1091,6 +1108,11 @@ async def run_suite(
     loopback_settings = settings.model_copy(update={"llm_provider": options.llm})
 
     warnings: list[str] = []
+    if options.slowdown > 1:
+        warnings.append(
+            f"the calls ran {options.slowdown:g} times slower than real time; "
+            "no time in this result says how fast the agent is"
+        )
     llm_fixtures_dir = options.llm_fixtures_dir
     if options.llm == "recorded" and llm_fixtures_dir is None:
         candidate = REPO_ROOT / "evals" / "fixtures" / "llm" / plan.name
@@ -1157,9 +1179,10 @@ async def run_suite(
         """Write everything about the levels that are finished."""
         engines = _engine_names(options)
         if isinstance(health_payload, dict) and isinstance(health_payload.get("engines"), dict):
-            engines.update({str(k): str(v) for k, v in health_payload["engines"].items()})
+            engines = _names_from_server(engines, health_payload["engines"])
         meta = RunMeta(
-            run_id=f"{plan.name}-s{options.seed}-l{'-'.join(str(level) for level in stats)}",
+            run_id=f"{plan.name}-s{options.seed}-l{'-'.join(str(level) for level in stats)}"
+            + (f"-{options.slowdown:g}x-slower" if options.slowdown > 1 else ""),
             git_sha=_git_sha(),
             engines=engines,
             sessions=list(stats),
@@ -1394,12 +1417,13 @@ async def _one_call(
         engine_profile=options.engines,
         settings=settings,
     )
+    # The limit for a whole call is the only one that isn't on the call's clock.
     call = await loop_caller.run_call(
         scenario,
         synth,
         turn_source=turn_source,
         hearer=hearer,
-        timeout_s=options.timeout_s,
+        timeout_s=options.timeout_s * options.slowdown,
         session_id=session_id,
     )
     record = call.record
@@ -1646,6 +1670,7 @@ def _write_run_files(
         "engines": options.engines,
         "llm": options.llm,
         "transport": options.transport,
+        "slowdown": options.slowdown,
         "target": options.target,
         "sessions": list(options.sessions),
         "repeat": options.repeat,
