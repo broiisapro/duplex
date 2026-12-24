@@ -267,7 +267,7 @@ class _RunState:
     last_injection_end_ns: int | None = None
     #: When the caller finished the turn that still has no answer.
     unanswered_since_ns: int | None = None
-    #: The agent said it is thinking or speaking, and hasn't said it is done.
+    #: The agent said it is thinking, speaking or paused, and hasn't said it is done.
     agent_busy: bool = False
     sent_frames: int = 0
     late_frames: int = 0
@@ -642,7 +642,7 @@ class ScenarioDriver:
             elif isinstance(event, AgentTextEvent):
                 state.chunk_events.append((t_ns, event))
             elif isinstance(event, AgentStateEvent):
-                state.agent_busy = event.state in ("thinking", "speaking")
+                state.agent_busy = event.state in ("thinking", "speaking", "paused")
             elif isinstance(event, TranscriptFinalEvent):
                 state.committed_turns += 1
                 if state.committed_turns > self._scenario.max_turns:
