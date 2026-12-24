@@ -15,12 +15,13 @@ the clinic always agree on what "Tuesday" means.
 from __future__ import annotations
 
 import contextlib
+import copy
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Final
+from typing import Any, Final, Self
 
 import httpx
 
@@ -138,7 +139,26 @@ class ClinicClient:
         self._summaries: dict[str, str] = {}
         self._moves: dict[str, _Move] = {}
         self._half_moved: dict[str, _Move] = {}
-        self._handlers = {
+        self._handlers = self._tools()
+
+    def speaking(self, language: str) -> Self:
+        """This client in another language, for one call; the original stays as it is.
+
+        Both share the connection, the open proposals and the moves, so what was
+        proposed in one language can be confirmed in the other. Only the original
+        closes the connection.
+        """
+        self._open_client()  # so that the copy doesn't open one of its own
+        other = copy.copy(self)
+        other._owns_client = False
+        other._say = read_outs(language)
+        other._french = isinstance(other._say, FrenchReadOuts)
+        other._about_services = None  # said in the original's language
+        other._handlers = other._tools()  # bound to the copy
+        return other
+
+    def _tools(self) -> dict[str, Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]]:
+        return {
             "get_services": self._get_services,
             "find_slots": self._find_slots,
             "propose_booking": self._propose_booking,
@@ -189,7 +209,7 @@ class ClinicClient:
 
     # -- HTTP plumbing -------------------------------------------------------
 
-    async def _ensure_client(self) -> httpx.AsyncClient:
+    def _open_client(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout)
             self._owns_client = True
@@ -203,7 +223,7 @@ class ClinicClient:
         params: Mapping[str, str] | None = None,
         json_body: Mapping[str, Any] | None = None,
     ) -> Any:
-        client = await self._ensure_client()
+        client = self._open_client()
         try:
             response = await client.request(method, path, params=params, json=json_body)
         except httpx.HTTPError as exc:
