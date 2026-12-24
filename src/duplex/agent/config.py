@@ -55,6 +55,8 @@ class SessionConfig:
     playback_lookahead_ms: int = 200
     #: LLM-to-TTS chunk queue bound (PRD §5).
     chunk_queue_max: int = 4
+    #: Caller audio kept from before a turn opens and sent to the ASR first.
+    preroll_ms: int = 300
     #: TTS voice id for the agent.
     voice: str = DEFAULT_VOICE
     #: Session identity used in events and the ASR stream.
