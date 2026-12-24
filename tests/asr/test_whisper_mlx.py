@@ -156,18 +156,20 @@ async def test_finalize_without_audio_is_empty_and_calls_no_model() -> None:
     assert engine.transcribed_lengths == []
 
 
-async def test_turn_is_capped_at_15_seconds() -> None:
+@pytest.mark.parametrize(("spoken_s", "final_s"), [(20, 20), (55, 45)])
+async def test_a_long_turn_keeps_its_beginning(spoken_s: int, final_s: int) -> None:
+    """The final covers up to 45 s of speech; partials look at the last 15 s."""
     engine = StubWhisperASR()
-    stream = engine.open("cap")
-    task, _ = await start_consumer(stream)
-    for _ in range(1000):  # 20 s
+    stream = engine.open("long")
+    watcher = EventWatcher()
+    task = asyncio.create_task(watcher.consume(stream))
+    for _ in range(spoken_s * 50):
         await stream.push(silence_frames(1, start_ns=0)[0])
+    await watcher.wait_for(1)
     await stream.finalize()
     await stream.aclose()
     await asyncio.wait_for(task, timeout=1.0)
-    assert len(engine.transcribed_lengths[-1:]) == 1
-    assert engine.transcribed_lengths[-1] <= 15 * SAMPLE_RATE
-    assert engine.transcribed_lengths[-1] > 15 * SAMPLE_RATE - 320
+    assert engine.transcribed_lengths == [15 * SAMPLE_RATE, final_s * SAMPLE_RATE]
 
 
 async def test_push_rejects_frames_that_are_not_16k() -> None:
