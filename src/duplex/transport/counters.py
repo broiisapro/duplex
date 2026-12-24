@@ -67,6 +67,8 @@ class TurnFrames:
     frames_out: int
     #: Frames from the first to the last audible one, quiet ones between included.
     frames_heard: int = 0
+    #: Audible frames only.
+    frames_loud: int = 0
 
     @property
     def played_ms(self) -> float:
@@ -77,6 +79,11 @@ class TurnFrames:
     def heard_ms(self) -> float:
         """How long the voice itself lasts, without the silence around it."""
         return self.frames_heard * FRAME_MS
+
+    @property
+    def loud_ms(self) -> float:
+        """How much of it is sound; the receiver has less when audio was lost inside."""
+        return self.frames_loud * FRAME_MS
 
 
 @dataclass(slots=True)
@@ -123,7 +130,7 @@ class OutboundLedger:
     def turns(self) -> tuple[TurnFrames, ...]:
         """The frames still counted as played, per turn, ordered by ``turn_id``."""
         return tuple(
-            TurnFrames(turn_id, len(audible), _audible_span(audible))
+            TurnFrames(turn_id, len(audible), _audible_span(audible), sum(audible))
             for turn_id, audible in sorted(self._by_turn.items())
         )
 

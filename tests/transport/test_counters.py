@@ -161,13 +161,14 @@ def test_heard_ms_runs_from_the_first_to_the_last_audible_frame() -> None:
     for _ in range(3):
         ledger.accepted(turn_id=2, audible=False)
     first, second = ledger.turns()
-    assert (first.played_ms, first.heard_ms) == (140.0, 80.0)  # the pause inside counts
-    assert (second.played_ms, second.heard_ms) == (60.0, 0.0)
+    # The quiet frame between two audible ones is heard as a pause, but isn't loud.
+    assert (first.played_ms, first.heard_ms, first.loud_ms) == (140.0, 80.0, 60.0)
+    assert (second.played_ms, second.heard_ms, second.loud_ms) == (60.0, 0.0, 0.0)
 
     for _ in range(3):  # a clear takes the newest frames back, two of them audible
         ledger.removed(1, intentional=True)
     first = ledger.turns()[0]
-    assert (first.played_ms, first.heard_ms) == (80.0, 20.0)
+    assert (first.played_ms, first.heard_ms, first.loud_ms) == (80.0, 20.0, 20.0)
 
 
 async def test_the_silence_around_a_voice_is_played_but_not_heard() -> None:
@@ -178,7 +179,7 @@ async def test_the_silence_around_a_voice_is_played_but_not_heard() -> None:
         await transport.play(outbound(turn_id=1, amplitude=amplitude))
     clock.advance(200)
     (turn,) = transport.turn_frames()
-    assert (turn.frames_out, turn.played_ms, turn.heard_ms) == (8, 160.0, 80.0)
+    assert (turn.played_ms, turn.heard_ms, turn.loud_ms) == (160.0, 80.0, 60.0)
 
 
 async def test_two_turns_one_interrupted_give_exact_counts() -> None:
