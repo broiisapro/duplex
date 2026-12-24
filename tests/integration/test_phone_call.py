@@ -26,6 +26,8 @@ pytestmark = pytest.mark.livekit
 
 INFRA = Path(__file__).parents[2] / "infra"
 PORTS = resolve_ports(23_000)
+LAN = subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split()[0]
+print("LAN", LAN)
 SIP_PORT, RTP_PORTS = 23_060, "23200-23219"
 CALLER = "+15145550123"
 COMPOSE = ["docker", "compose", "-f", str(INFRA / "compose.yml")]
@@ -35,6 +37,7 @@ ENV = {
     **{name: str(port) for name, port in PORTS.port_env().items()},
     "COMPOSE_PROJECT_NAME": "duplex-phone-test",
     "DUPLEX_PORT_BASE": "23000",
+    "SIP_ADDRESS": LAN,
     "SIP_PORT": str(SIP_PORT),
     "SIP_RTP_PORTS": RTP_PORTS,
 }
@@ -96,7 +99,7 @@ class Phone:
         self.signal = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sound = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         for item in (self.signal, self.sound):
-            item.bind(("127.0.0.1", 0))
+            item.bind((LAN, 0))
         self.signal.settimeout(20)
         self.sound.settimeout(0.02)
         self.call_id, self.tag, self.to_tag = uuid.uuid4().hex, uuid.uuid4().hex[:8], ""
@@ -104,26 +107,26 @@ class Phone:
     def _send(self, method: str, number: int, body: str = "") -> None:
         port = self.signal.getsockname()[1]
         lines = [
-            f"{method} sip:clinic@127.0.0.1:{SIP_PORT} SIP/2.0",
-            f"Via: SIP/2.0/UDP 127.0.0.1:{port};rport;branch=z9hG4bK{uuid.uuid4().hex[:10]}",
+            f"{method} sip:clinic@{LAN}:{SIP_PORT} SIP/2.0",
+            f"Via: SIP/2.0/UDP {LAN}:{port};rport;branch=z9hG4bK{uuid.uuid4().hex[:10]}",
             "Max-Forwards: 70",
-            f"From: <sip:{CALLER}@127.0.0.1>;tag={self.tag}",
-            f"To: <sip:clinic@127.0.0.1>{self.to_tag}",
+            f"From: <sip:{CALLER}@{LAN}>;tag={self.tag}",
+            f"To: <sip:clinic@{LAN}>{self.to_tag}",
             f"Call-ID: {self.call_id}",
             f"CSeq: {number} {method}",
-            f"Contact: <sip:{CALLER}@127.0.0.1:{port}>",
+            f"Contact: <sip:{CALLER}@{LAN}:{port}>",
             *(["Content-Type: application/sdp"] if body else []),
             f"Content-Length: {len(body)}",
         ]
         message = "\r\n".join(lines) + "\r\n\r\n" + body
-        self.signal.sendto(message.encode(), ("127.0.0.1", SIP_PORT))
+        self.signal.sendto(message.encode(), (LAN, SIP_PORT))
 
     def call(self) -> None:
         offer = [
             "v=0",
             "o=- 1 1 IN IP4 127.0.0.1",
             "s=-",
-            "c=IN IP4 127.0.0.1",
+            f"c=IN IP4 {LAN}",
             "t=0 0",
             f"m=audio {self.sound.getsockname()[1]} RTP/AVP 0",
             "a=rtpmap:0 PCMU/8000",
@@ -136,7 +139,8 @@ class Phone:
             answer = self.signal.recv(65_535).decode()
             assert not re.match(r"SIP/2\.0 [3-6]", answer), answer
         self.to_tag = ";tag=" + _find(r"(?im)^To:.*tag=([^;\s]+)", answer)
-        self.media = ("127.0.0.1", int(_find(r"m=audio (\d+)", answer)))
+        print("ANSWER", answer)
+        self.media = (_find(r"c=IN IP4 (\S+)", answer), int(_find(r"m=audio (\d+)", answer)))
         self._send("ACK", 1)
 
     def listen(self, seconds: float) -> int:
@@ -168,6 +172,7 @@ def test_the_agent_answers_a_phone_call(agent: Path) -> None:
     phone = Phone()
     phone.call()
     loud = phone.listen(8)
+    print("LOUD", loud)
     assert loud > 25, f"only {loud} packets with sound: the agent didn't speak"
     assert _active() == 1
     phone.hang_up()
