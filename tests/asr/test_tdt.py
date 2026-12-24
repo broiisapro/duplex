@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from duplex.asr._tdt import GreedyWalk, greedy_text, latin_tokens
+from duplex.asr._tdt import GreedyWalk, greedy_text, hum_tokens, latin_tokens
 from duplex.asr.parakeet import ParakeetASR
 from duplex.core.types import Priority
 
@@ -87,10 +87,33 @@ def test_only_letters_of_other_alphabets_are_left_out() -> None:
     assert latin_tokens(kept + left_out) == [True] * len(kept) + [False] * len(left_out) + [True]
 
 
-class OneFrameModel:
-    """Hears one frame, in which the Cyrillic token scores best (needs MLX, no weights)."""
+HUM_PIECES = ("▁M", "m", "-", "hm", "▁Mo", "▁Uh", "huh", "▁A", "ha", "▁At", "▁", "")
 
-    vocabulary = ("\N{CYRILLIC CAPITAL LETTER YA}", "yeah")
+
+@pytest.mark.parametrize(
+    ("said", "pieces"),
+    [
+        ("", {"▁M", "▁Uh", "▁A", "▁"}),
+        ("▁M", {"m"}),
+        ("▁Mm", {"-", "hm"}),
+        ("▁Mm-", {"hm"}),
+        ("▁Uh-", {"huh"}),
+        ("▁A", {"ha"}),
+        ("▁Aha", set()),
+        ("▁At", set()),
+        ("▁We ▁M", set()),
+    ],
+)
+def test_only_the_first_word_of_a_turn_can_become_a_hum(said: str, pieces: set[str]) -> None:
+    assert {HUM_PIECES[i] for i in hum_tokens(HUM_PIECES, said)} == pieces
+
+
+class OneFrameModel:
+    """Hears one frame with the given scores (needs MLX, no weights)."""
+
+    vocabulary: tuple[str, ...] = ("\N{CYRILLIC CAPITAL LETTER YA}", "yeah")
+    #: The two tokens and the blank.
+    token_scores = (3.0, 2.0, 1.0)
     durations = (0, 1)
     max_symbols = 10
 
@@ -108,8 +131,8 @@ class OneFrameModel:
             n_fft=512,
             dither=0.0,
         )
-        # Scores of the two tokens and the blank, then of the two durations.
-        scores = mx.array([[[3.0, 2.0, 1.0, 0.0, 1.0]]])
+        # The scores of the two durations come last.
+        scores = mx.array([[[*self.token_scores, 0.0, 1.0]]])
         nothing = mx.zeros((1, 1, 1))
         self.encoder = lambda mel: (scores, mx.array([1]))
         self.decoder = lambda token, state: (nothing, (nothing, nothing))
@@ -150,3 +173,21 @@ async def test_the_real_model_gives_the_library_text() -> None:
     assert {name: found for name, (found, _) in texts.items()} == {
         name: expected for name, (_, expected) in texts.items()
     }
+
+
+@pytest.mark.mlx
+@pytest.mark.parametrize(
+    ("scores", "text"),
+    [
+        ((2.0, 1.5, 0.0), "Mm"),  # a close call becomes the hum
+        ((3.0, 1.5, 0.0), "Mom"),  # a clear word stays
+        ((1.0, 1.5, 1.6), ""),  # silence stays silence
+    ],
+)
+def test_the_first_word_leans_towards_a_hum(scores: tuple[float, ...], text: str) -> None:
+    class HumModel(OneFrameModel):
+        vocabulary = ("▁Mom", "▁Mm")
+        token_scores = scores  # type: ignore[assignment]
+
+    heard = ParakeetASR()._transcribe_blocking(HumModel(), np.zeros(16000, dtype=np.int16))
+    assert heard == text
