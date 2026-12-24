@@ -11,7 +11,7 @@ import {
 import { askQuestion, installScriptedMicrophone } from "../scriptedMic";
 
 /**
- * The real-agent session (`pnpm -C web e2e:real`, DoD step 5).
+ * The real-agent session (`pnpm e2e:real` in `web/`, DoD step 5).
  *
  * Not part of CI: it needs `make dev` running on this port base with the real
  * engines (Parakeet + Qwen3-4B + Kokoro on MLX, holding the GPU lock), so it

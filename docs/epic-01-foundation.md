@@ -56,10 +56,9 @@ in parity by tests: `infra/ports.sh` (shell) and `src/duplex/config_ports.py`
 | Jaeger UI | 16686 | B+686 |
 
 The highest derived port is `B+882`, so the maximum base is **64653**. Parallel
-worktrees use spaced bases (10000, 11000, …); CI derives a **per-runner** base
-from `RUNNER_NAME` (`duplex-mac-<N>` → `20000 + N*1000`; other runners →
-`30000 + (GITHUB_RUN_ID % 30) * 1000`) in `infra/ci-port-base.sh`, so two jobs
-can never collide on derived ports.
+worktrees use spaced bases (10000, 11000, …). CI uses base 20000: every job has
+its own machine, and the ports stay below 32768, where Linux starts handing out
+ports to outgoing connections.
 
 ### Infrastructure stack
 
@@ -83,22 +82,24 @@ per check and ends with exactly `doctor: OK` or `doctor: FAIL (<n> problems)`.
 
 ### CI
 
-`.github/workflows/ci.yml` defines four required jobs on the self-hosted
-macOS/ARM64 runners:
+`.github/workflows/ci.yml` runs on GitHub's hosted Linux ARM64 runners
+(`ubuntu-24.04-arm`), each job on a fresh virtual machine:
 
 | Job | What it runs |
 |---|---|
 | `lint` | `make lint`: ruff check + format, mypy, web `tsc` + eslint, schema drift check |
-| `test-unit` | downloads the `ci` model profile (~11 MB), then `pytest -m "not mlx"` |
-| `e2e-fake` | LiveKit + Jaeger stack up, fake-engine end-to-end placeholder, stack down |
-| `web` | web typecheck, lint, vitest, build, Playwright Chromium e2e |
+| `test-unit` | checks that no MLX package is installed, downloads the `ci` model profile (~11 MB), then `pytest -m "not mlx and not realtime"` |
+| `e2e-fake` | LiveKit + Jaeger stack up, LiveKit tests, fake-engine agent smoke, stack down |
+| `web` | web typecheck, lint, vitest, build, Playwright Chromium e2e against a fake-engine agent, static trace pages |
+| `required` | red unless all four jobs above passed |
 
-`.github/workflows/models-smoke.yml` runs the real-model tests on workflow
-dispatch and nightly, serialized by a `mlx-gpu` concurrency group; it is never a
-required check. CI currently runs on a single CPU-capped runner, so the four
-jobs of a PR queue serially. Required checks are configured **without** the
-"branches must be up to date" policy, so every pull request rebases onto the
-current `main` and re-runs its checkpoint immediately before the final push.
+The tests that use the real MLX models run by hand on a Mac
+(`make models-smoke`). Required checks are configured **without** the "branches
+must be up to date" policy.
+
+While the repository was private, CI ran on self-hosted macOS/ARM64 runners. The
+script that gave each of those runners its own port base and the separate
+real-model workflow were removed with them.
 
 ### Core contracts
 
@@ -184,9 +185,8 @@ marked `skip`/`skipif`/`xfail` always fails.
 | Partials from a full decode of the turn so far, every 300 ms; one final from a full decode of the whole turn | The environment spike found that streaming Parakeet with wide attention context finalizes nothing for ~20 s; batch decoding the turn buffer produces exact finals. Partials first used the streaming decoder, which was slower and often empty or wrong. |
 | Kokoro G2P dependency set (`misaki`, `num2words`, `spacy`, `phonemizer-fork`, `espeakng-loader`, `en_core_web_sm`) | The minimal set mlx-audio's Kokoro path actually imports; avoids a Homebrew espeak dependency. |
 | `Transport.playback_stats()` method instead of a return value on `clear_playback()` | Keeps the PRD's `clear_playback() -> None` signature while making played/dropped/queued sample counts exact. |
-| Per-runner CI port bases | Each self-hosted runner runs one job at a time, so a base derived from the runner name can never collide even when a job binds several derived ports. |
-| Single CPU-capped CI runner | One machine, one core for CI: jobs queue serially, which is accepted as the throughput bottleneck; workflows use single-worker settings and longer timeouts. |
-| Required checks without the up-to-date policy, rebase before push | The checks (`lint`, `test-unit`, `e2e-fake`, `web`) gate every merge, while parallel work converges by rebasing onto `main` immediately before the final push. |
+| GitHub's hosted Linux runners for CI | A public repository must not run other people's code on a personal Mac. Every job gets its own machine, so jobs share no state and can use the same ports. |
+| Required checks without the up-to-date policy | The checks (`lint`, `test-unit`, `e2e-fake`, `web`) gate every merge without forcing every open pull request to be updated after each merge. |
 | One lockfile for macOS and Linux | MLX packages are marker-gated so Linux CI resolves the same workspace without them. |
 | `FakeClock` semantics (synchronous wake in deadline order, `settle()`) | Every timestamped decision (endpointing, playback, barge-in) is a pure function of the injected clock, so tests never depend on wall-clock or the scheduler. |
 
