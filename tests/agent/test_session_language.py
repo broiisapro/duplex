@@ -9,7 +9,16 @@ from typing import Any
 
 import pytest
 
+from agent.test_conversation_booking import (
+    TODAY,
+    SteppedModel,
+    clinic,
+    confirm_booking,
+    find,
+    newest,
+)
 from duplex.agent.config import SessionConfig
+from duplex.agent.ports import Multilingual
 from duplex.agent.prompts import fixed_texts
 from duplex.core.cancel import CancelToken
 from duplex.core.events import ConsentUpdateEvent
@@ -24,6 +33,7 @@ from duplex.core.types import (
     ToolSpec,
 )
 from duplex.testing.fakes import FakeASR, FakeASRStream, FakeToolBackend, FakeTTS
+from duplex.tools.clinic_client import ClinicClient
 from duplex.tools.policy import ToolPolicy
 from duplex.tts import voice_for
 
@@ -95,12 +105,14 @@ async def talk(
     make_harness: Callable[..., Any],
     lines: Sequence[Line],
     scripts: Sequence[Sequence[LLMEvent]] | None = None,
+    model: Any = None,
+    today: str = "2026-10-20",
     **kwargs: Any,
 ) -> Any:
-    model = Model(scripts or [say(f"Answer {n}.") for n in range(1, len(lines) + 1)])
+    model = model or Model(scripts or [say(f"Answer {n}.") for n in range(1, len(lines) + 1)])
     harness = make_harness(
         provider_wrapper=lambda _inner, _clock: model,
-        config=SessionConfig(today_iso="2026-10-20", session_id="language", voice=ENGLISH_VOICE),
+        config=SessionConfig(today_iso=today, session_id="language", voice=ENGLISH_VOICE),
         **kwargs,
     )
     harness.session._asr = Recogniser(lines, harness.clock)
@@ -275,3 +287,50 @@ async def test_the_confirmation_rules_follow_the_language(make_harness: Callable
     harness = await talk(make_harness, lines, policy=Rules())
     assert asked == ["fr", "en"]
     await harness.close()
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        ("I'd like an initial assessment on Tuesday at two.", "en"),
+        ("Je voudrais une première évaluation mardi à 14 h.", "fr"),
+    ],
+    ids=["asked in English", "asked in French"],
+)
+@pytest.mark.parametrize(("answer", "booked"), [("Oui, réservez.", True), ("Non.", False)])
+async def test_a_booking_is_confirmed_in_french(
+    make_harness: Callable[..., Any], ask: Line, answer: str, booked: bool
+) -> None:
+    """The real clinic and the real rules; only a clear yes books, in any mix."""
+
+    def read_out(messages: list[Message]) -> list[LLMEvent]:
+        return [TextDelta(newest(messages, "read_out"))]
+
+    steps = [find("tuesday", time="14:00"), read_out, confirm_booking, read_out]
+    async with clinic() as http:
+        before = (await http.get("/admin/state")).json()["bookings"]
+        shared = ClinicClient("http://clinic", client=http, today=TODAY)
+        harness = await talk(
+            make_harness,
+            [ask, (answer, "fr")],
+            model=SteppedModel(steps),
+            today=TODAY.isoformat(),
+            tools=shared,
+            policy=ToolPolicy(),
+        )
+        after = (await http.get("/admin/state")).json()["bookings"]
+        await harness.close()
+    starts = [b["slot"]["start"][:16] for b in after if b not in before]
+    assert starts == (["2026-11-03T14:00"] if booked else [])
+    said = " ".join(text for voice, text in harness.tts.said if voice == FRENCH_VOICE)
+    assert ("C'est réservé" in said) is booked
+    if ask[1] == "fr":
+        assert "le mardi 3 novembre à 14 heures" in said
+        assert "Tuesday" not in said
+    assert harness.session._tools is not shared
+    assert not shared._french  # the next call still starts in English
+
+
+def test_the_real_parts_can_change_their_language() -> None:
+    assert isinstance(ToolPolicy(), Multilingual)
+    assert isinstance(ClinicClient("http://clinic"), Multilingual)
