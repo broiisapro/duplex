@@ -128,12 +128,11 @@ def _default_transport_factory(
     settings: Settings, clock: Clock
 ) -> Callable[[RoomAssignment], Transport]:
     """The real (LiveKit) transport factory for ``settings``."""
+    from duplex.transport.livekit_rt import LiveKitTransport, load_library
+
+    load_library()
 
     def factory(assignment: RoomAssignment) -> Transport:
-        from duplex.transport.livekit_rt import (  # type: ignore[import-not-found, unused-ignore]
-            LiveKitTransport,
-        )
-
         transport: Transport = LiveKitTransport(
             assignment.url, assignment.token, identity=assignment.identity, clock=clock
         )

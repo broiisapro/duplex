@@ -1,6 +1,6 @@
 """Spoken read-back summaries for the fictional clinic's booking flow.
 
-The agent must speak a proposal's ``summary`` before ``ToolPolicy`` (wave 03)
+The agent must speak a proposal's ``summary`` before ``ToolPolicy``
 accepts the matching confirm call, so the format is stable and covered by
 tests. The booking read-back always contains the service name, the
 practitioner name, the weekday, the date and the start time, for example:

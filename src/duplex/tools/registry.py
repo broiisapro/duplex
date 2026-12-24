@@ -1,4 +1,4 @@
-"""The nine clinic tools exposed to the LLM (PRD FR-1.16; K28).
+"""The nine clinic tools exposed to the LLM (PRD FR-1.16).
 
 Every :class:`~duplex.core.types.ToolSpec` here is taught to the model by the
 system prompt and routed by :class:`duplex.tools.clinic_client.ClinicClient`.

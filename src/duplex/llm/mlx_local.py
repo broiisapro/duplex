@@ -1,4 +1,4 @@
-"""Local Qwen3-4B on MLX — the default ``LLMProvider`` (PRD FR-1.7; K21).
+"""Local Qwen3-4B on MLX — the default ``LLMProvider`` (PRD FR-1.7).
 
 All MLX work runs inside a :class:`~duplex.models.host.ModelHost` thread at
 priority :attr:`~duplex.core.types.Priority.LLM`; the event loop only parses

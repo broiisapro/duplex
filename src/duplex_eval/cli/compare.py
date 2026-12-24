@@ -1,16 +1,11 @@
-"""``duplex-eval compare``: side-by-side table across several runs.
-
-Implemented in Epic 08 (Phase 3 benchmark comparisons). The command is
-registered now with its frozen options so that only the body is left to write.
-"""
+"""``duplex-eval compare``: side-by-side table across several runs."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated
 
 import typer
-
-from duplex.cli.stub import stub
 
 
 def compare_command(
@@ -20,4 +15,12 @@ def compare_command(
     ],
 ) -> None:
     """Print one comparison table across the given run directories."""
-    stub("compare", "08")
+    from duplex_eval.compare import CompareError, load_runs, render_comparison
+
+    try:
+        runs = load_runs([Path(directory) for directory in dirs])
+    except CompareError as exc:
+        for line in str(exc).splitlines():
+            typer.echo(f"compare: {line}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(render_comparison(runs))

@@ -10,7 +10,8 @@ can't know what was asked, which goes wrong in three ways:
 * "Four thirty works. Yes." sounds like a yes, but not to two o'clock. An answer
   that names another service, date, day, time or practitioner never counts, and
   neither does one that asks for "next week" or "the other one".
-* "Leave it, that's fine." sounds like a yes, but not to cancelling or moving.
+* "Leave it, that's fine." and "Sure, I'll be there." sound like a yes, but not to
+  cancelling or moving. There, a yes may hold nothing but agreement.
 """
 
 from __future__ import annotations
@@ -18,12 +19,13 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Final
 
 from duplex.asr.normalize import normalize_en
 from duplex.turn.affirm import Affirmation, classify_affirmation
 
-__all__ = ["Change", "agrees", "says_it_works", "spoken_time"]
+__all__ = ["Change", "agrees", "says_it_works", "spoken_day", "spoken_time"]
 
 type _Time = tuple[str, str, str]  # hour, minute and "am", "pm" or "" when not said
 
@@ -80,6 +82,37 @@ _DATES: Final = tuple(
         rf"\bthe (?P<day>(?!(?:first|second|third)\b){_DAY_OF_MONTH})\b",
     )
 )
+_MONTHS: Final = _MONTH[3:-1].split("|")
+_WEEKDAYS: Final = _WEEKDAY[3:-1].split("|")
+_SHORT_WEEKDAYS: Final = [day[:3] for day in _WEEKDAYS]
+_SHORT_WEEKDAY: Final = re.compile(rf"\b({'|'.join(_SHORT_WEEKDAYS)})(?:s|r|rs)?\b")
+_UNITS: Final = _NTH[3:-1].split("|")
+_DAY_NUMBERS: Final = {
+    word: number
+    for number, word in enumerate(
+        [
+            *_UNITS,
+            *["tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth"],
+            *["sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth"],
+            *[f"twenty {unit}" for unit in _UNITS],
+            *["thirtieth", "thirty first"],
+        ],
+        1,
+    )
+}
+_NAMED_DAYS: Final = {
+    "today": 0,
+    "tomorrow": 1,
+    "day after tomorrow": 2,
+    "the day after tomorrow": 2,
+}
+_IN_NEXT_WEEK: Final = re.compile(
+    rf"(?P<before>{_WEEKDAY}) next week|next week (?:on )?(?P<after>{_WEEKDAY})"
+)
+_WHOLE_DATE: Final = re.compile(
+    rf"(?:(?P<weekday>{_WEEKDAY}) )?(?:(?P<month>{_MONTH}) (?:the )?(?P<day>{_DAY_OF_MONTH})"
+    rf"|the (?P<day_first>{_DAY_OF_MONTH})(?: of (?P<month_after>{_MONTH}))?)"
+)
 _FIRST_EVENING_HOUR: Final = 5
 #: What callers call the clinic's services.
 _SERVICES: Final = re.compile(
@@ -95,6 +128,61 @@ _SOMETHING_ELSE: Final = re.compile(
 _KEEP_IT: Final = re.compile(
     r"\b(?:keep|keeping|leave|leaving|as (?:it|they) (?:is|are)|let it (?:stand|be)|stays?"
     r"|(?:i'll|i will|i'm|i am)(?: still)? (?:come|coming|be there))\b"
+)
+#: All the words that a yes to a cancellation or a move may have, besides the change itself.
+_AGREEMENT: Final = frozenset(
+    [
+        "yes",
+        "yeah",
+        "yep",
+        "yup",
+        "sure",
+        "okay",
+        "alright",
+        "right",
+        "correct",
+        "absolutely",
+        "definitely",
+        "agreed",
+        "confirm",
+        "confirmed",
+        "of",
+        "course",
+        "please",
+        "do",
+        "go",
+        "ahead",
+        "so",
+        "that",
+        "that's",
+        "this",
+        "it",
+        "it's",
+        "is",
+        "the",
+        "one",
+        "i",
+        "for",
+        "me",
+        "with",
+        "and",
+        "now",
+        "let's",
+        "fine",
+        "good",
+        "great",
+        "perfect",
+        "works",
+        "sounds",
+        "would",
+        "be",
+        "all",
+        "thanks",
+        "thank",
+        "you",
+        "very",
+        "much",
+    ]
 )
 #: "with me" is about the caller, not about a practitioner.
 _NOT_A_NAME: Final = frozenset(
@@ -182,7 +270,17 @@ def agrees(answer: str, change: Change, *, cancels: bool, moves_from: Change | N
     if repeated:
         # Judge what's left without the repeated change, and never accept a question.
         return "?" not in answer and _is_yes(", ".join(kept))
+    if (cancels or moves_from is not None) and not all(_only_agrees(c, change) for c in kept):
+        return False
     return _is_yes(answer)
+
+
+def _only_agrees(clause: str, change: Change) -> bool:
+    """Whether ``clause`` holds nothing but agreement and the words of ``change``."""
+    for pattern in (*_DATES, *_TIMES, re.compile(rf"\b{_WEEKDAY}\b")):
+        clause = pattern.sub(" ", clause)
+    named = {*change.practitioner.split(), *change.service.split(), *_AROUND_A_TIME}
+    return set(clause.split()) <= _AGREEMENT | named
 
 
 def says_it_works(answer: str, change: Change) -> bool:
@@ -227,6 +325,52 @@ def spoken_time(text: str) -> str | None:
     elif hour < _FIRST_MORNING_HOUR:
         hour += 12
     return f"{hour:02d}:{_minutes(minute):02d}"
+
+
+def spoken_day(text: str, *, today: date) -> date | None:
+    """The day that ``text`` names ("next Wednesday"), or ``None`` if there isn't exactly one.
+
+    A weekday is the next one there is, today included; "next Monday" on a Monday
+    is a week later. A date is never in the past, unless it is an ISO date.
+    """
+    try:
+        return date.fromisoformat(text.strip())
+    except ValueError:
+        said = re.sub(r"^on |(?: in the)? (?:morning|afternoon|evening)$", "", normalize_en(text))
+        said = _SHORT_WEEKDAY.sub(lambda m: _WEEKDAYS[_SHORT_WEEKDAYS.index(m[1])], said)
+    if said in _NAMED_DAYS:
+        return today + timedelta(days=_NAMED_DAYS[said])
+    if later := re.fullmatch(r"(?:a|one) week from (.+)", said):
+        start = spoken_day(later[1], today=today)
+        return None if start is None else start + timedelta(weeks=1)
+    if match := _IN_NEXT_WEEK.fullmatch(said):
+        monday = today + timedelta(days=7 - today.weekday())
+        return monday + timedelta(days=_WEEKDAYS.index(match["before"] or match["after"]))
+    if match := re.fullmatch(rf"(?P<next>next )?(?:this )?(?:coming )?(?P<day>{_WEEKDAY})", said):
+        ahead = (_WEEKDAYS.index(match["day"]) - today.weekday()) % len(_WEEKDAYS)
+        return today + timedelta(days=ahead or (len(_WEEKDAYS) if match["next"] else 0))
+    return _spoken_date(said, today)
+
+
+def _spoken_date(said: str, today: date) -> date | None:
+    """The next day with this date ("wednesday november fourth", "the fourth")."""
+    match = _WHOLE_DATE.fullmatch(said)
+    if match is None:
+        return None
+    number = _DAY_NUMBERS[match["day"] or match["day_first"]]
+    month = match["month"] or match["month_after"]
+    for ahead in range(13):
+        year, zero_based = divmod(today.year * 12 + today.month - 1 + ahead, 12)
+        if month and _MONTHS[zero_based] != month:
+            continue
+        try:
+            found = date(year, zero_based + 1, number)
+        except ValueError:
+            continue
+        if found >= today:
+            weekday = match["weekday"]
+            return found if weekday in (None, _WEEKDAYS[found.weekday()]) else None
+    return None
 
 
 def _minutes(words: str) -> int:

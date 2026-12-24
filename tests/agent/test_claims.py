@@ -1,4 +1,4 @@
-"""The completion-claim classifier (K35): a table of claims and non-claims.
+"""The completion-claim classifier: a table of claims and non-claims.
 
 Bias: a sentence that says a booking/cancellation already happened is a claim,
 even when the wording is loose; a question, a proposal, a future promise or a

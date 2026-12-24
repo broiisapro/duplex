@@ -63,7 +63,8 @@ class HostStats:
     """A snapshot of host load over the rolling window of recent requests.
 
     ``queue_depth`` is the number of requests waiting right now; ``wait_ms_p95``
-    is the 95th percentile of enqueue-to-start waits in the window (ms); and
+    is the 95th percentile of enqueue-to-start waits in the window (ms), without
+    the time the model took to load; and
     ``busy_ratio`` is the fraction of window wall-time the worker spent running
     requests (0.0 when the window is empty).
     """
@@ -156,6 +157,7 @@ class ModelHost[T]:
         self._closed = False
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
+        self._ready_ns = 0
         self._model: T | None = None
         self._load_error: BaseException | None = None
         self._stats = _StatsWindow()
@@ -293,6 +295,7 @@ class ModelHost[T]:
             self._serve_failures(exc)
             return
         self._model = model
+        self._ready_ns = time.monotonic_ns()
         self._ready.set()
         while True:
             item = self._queue.get()
@@ -331,7 +334,7 @@ class ModelHost[T]:
             _Sample(
                 started_ns=started_ns,
                 finished_ns=finished_ns,
-                wait_ns=started_ns - request.enqueued_ns,
+                wait_ns=started_ns - max(request.enqueued_ns, self._ready_ns),
             )
         )
 

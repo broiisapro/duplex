@@ -1,7 +1,7 @@
-"""Run orchestration: suites, concurrency levels, clinic resets and results.
+"""Running suites: concurrency levels, clinic resets and results.
 
 ``duplex-eval run`` executes a named suite through simulated callers and writes
-one run directory via agent j's ``write_run``: ``summary.json``,
+one run directory via :func:`duplex_eval.report.write_run`: ``summary.json``,
 ``report.md`` and one compact JSON record per call.
 
 Transports:
@@ -205,7 +205,7 @@ class RunOptions:
 
 @dataclass(frozen=True, slots=True)
 class SessionRuntimeStats:
-    """One session's server-side runtime counters (wave-05 interfaces section 2).
+    """One session's server-side runtime counters.
 
     Fetched from ``GET /api/sessions/{id}/stats`` after the call. ``outbound``
     counts frames handed to the transport; ``late`` those handed over more than
@@ -436,7 +436,7 @@ def load_suite_plan(
 ) -> SuitePlan:
     """Load a suite by name (or YAML path) and resolve its scenarios.
 
-    Uses agent j's loader when it is on main (``duplex_eval.scenarios``);
+    Uses the loader in :mod:`duplex_eval.scenarios` when it can be imported;
     otherwise a minimal reader understands the same suite file shape. A
     ``name`` that is an existing YAML path is accepted (tests and ad-hoc
     suites), and its scenarios resolve from ``scenarios_dir``.
@@ -591,8 +591,8 @@ class ClinicProcess:
     """A clinic the runner may have started for this run.
 
     ``started`` is true only when this process launched the clinic; a clinic
-    that was already healthy is never stopped by the runner (decision K31:
-    never signal a process you did not start).
+    that was already healthy is never stopped by the runner, because
+    somebody else may be using it.
     """
 
     url: str
