@@ -478,11 +478,6 @@ _OFF_DOMAIN_PHRASES: Final[tuple[str, ...]] = (
     "stock market",
     "bitcoin",
     "crypto",
-    "football",
-    "hockey",
-    "basketball",
-    "soccer",
-    "baseball",
     "who won",
     "the score",
     "movie",
@@ -504,6 +499,19 @@ _OFF_DOMAIN_PHRASES: Final[tuple[str, ...]] = (
     "write code",
 )
 
+#: Callers of a physiotherapy clinic play sports. Only the matches are off topic.
+_SPORT: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:football|hockey|basketball|soccer|baseball|nhl|nba|nfl)\b"
+)
+_ABOUT_A_MATCH: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:who|score|scores|scored|win|wins|winning|won|lose|lost|beat|playing tonight|on tonight|watch"
+    r"|favou?rite|think of|think about|talk about|tell me about|standings|playoffs|results?|news)\b"
+)
+_ABOUT_THE_CALLER: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:hurt\w*|injur\w+|pull\w*|sprain\w*|strain\w*|sore|pain\w*|knee|ankle|shoulder|back|hip|wrist"
+    r"|elbow|neck|muscle|concussion|physio\w*|massage|assessment|appointment|book|booking)\b"
+)
+
 
 def _normalized(text: str) -> str:
     return text.replace("\u2019", "'").lower()
@@ -511,6 +519,14 @@ def _normalized(text: str) -> str:
 
 def _has_any(text: str, phrases: tuple[str, ...]) -> bool:
     return any(re.search(rf"\b{re.escape(phrase)}\b", text) is not None for phrase in phrases)
+
+
+def _asks_about_a_match(lowered: str) -> bool:
+    return (
+        _SPORT.search(lowered) is not None
+        and _ABOUT_A_MATCH.search(lowered) is not None
+        and _ABOUT_THE_CALLER.search(lowered) is None
+    )
 
 
 def classify_user_text(text: str) -> GuardrailKind | None:
@@ -527,6 +543,6 @@ def classify_user_text(text: str) -> GuardrailKind | None:
         return "medical"
     if _MEDICATION_HINT.search(lowered) and _MEDICATION_REQUEST.search(lowered):
         return "medical"
-    if _has_any(lowered, _OFF_DOMAIN_PHRASES):
+    if _has_any(lowered, _OFF_DOMAIN_PHRASES) or _asks_about_a_match(lowered):
         return "off_domain"
     return french

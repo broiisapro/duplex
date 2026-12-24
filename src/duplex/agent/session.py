@@ -20,7 +20,7 @@ Invariants this module owns:
   TTS and recorded in history, and ``session.ready`` carries it (FR-1.27).
   The disclosure waits for the caller's first inbound frame or
   ``client.hello``: a data message to a room with no caller is lost, so the session never
-  speaks into an empty room and ends with ``caller_never_joined`` after five
+  speaks into an empty room and ends with ``caller_never_joined`` after 20
   seconds when nobody arrives;
 * **``turn.metrics`` for every turn**, complete or interrupted, with only the
   stages the tracer measured (the wire model omits unknown stages) and the
@@ -144,7 +144,10 @@ INBOUND_FRAME_NS: Final = 20_000_000
 #: A short "sure" over at most this much of the agent's last question answers it.
 ANSWER_OVERLAP_MS: Final = 1_000
 #: How long a session waits for the caller's first frame or ``client.hello``.
-CALLER_JOIN_TIMEOUT_MS: Final = 5_000
+#: It starts before the caller has their token, and LiveKit's browser client
+#: allows itself 15 s to connect. On a network that loses 5 % of all packets,
+#: 5 s were too short for a caller who was already in the room.
+CALLER_JOIN_TIMEOUT_MS: Final = 20_000
 #: Longest wait for the recogniser's final before the caller is asked to say it
 #: again. With several calls at once, a model was waited for up to about 1.1 s.
 FINAL_TRANSCRIPT_TIMEOUT_MS: Final = 5_000

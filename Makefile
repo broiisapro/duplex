@@ -11,7 +11,7 @@ SCHEMA_BANNER = /* This file is produced by make schemas from schemas/*.json; do
 
 .DEFAULT_GOAL := setup
 
-.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency _eval-run schemas schemas-check
+.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency eval-netem _eval-run schemas schemas-check
 
 # Install the Python workspace and the web app.
 setup:
@@ -136,14 +136,22 @@ models-smoke:
 eval-full:
 	@$(MAKE) --no-print-directory _eval-run SUITE=full SESSIONS=1 OUT=evals/results/p1
 
+# Needs a quiet Mac and `make infra-up`: it doesn't start when the load is above
+# 4 or less than 12 GB of memory is available, and stops when memory runs short.
 eval-concurrency:
-	@$(MAKE) --no-print-directory _eval-run SUITE=concurrency SESSIONS=1,4,8 OUT=evals/results/p1-conc
+	@$(UV) run python scripts/calls_at_once.py --out "$${OUT:-evals/results/p1-conc}"
 
 # The `ci` suite is the fake-engine gate; it owns its own infra and clinic.
 eval-ci: e2e-fake
 
+# A suite's calls from a container with a bad network (no loss, 2 % and 5 % loss,
+# 80 ms delay), with the fake engines: make eval-netem, or with SUITE=ci. Needs
+# Docker; see infra/netem/README.md. The script reads SUITE and OUT itself.
+eval-netem:
+	@sh infra/netem/run.sh
+
 # Internal: one real-engine suite run. `SUITE`, `SESSIONS` and `OUT` are set by
-# the two targets above.
+# `eval-full`.
 _eval-run:
 	@sh -c 'set -eu; \
 	  eval "$$(sh infra/ports.sh)"; \
