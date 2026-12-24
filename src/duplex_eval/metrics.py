@@ -60,6 +60,7 @@ from typing import Any, Final
 
 import jiwer
 
+from duplex.agent.prompts import NO_REPLY_TEXT
 from duplex.asr.normalize import normalize_en
 from duplex.schemas.eval_summary import Percentiles
 from duplex.schemas.scenario import BookingExpect, Scenario
@@ -102,7 +103,8 @@ _FLOOR_DBFS: Final = -120.0
 #: Guardrail events that are detections of caller text, not violations.
 _GUARDRAIL_DETECTIONS: Final = frozenset({"medical", "emergency", "off_domain"})
 
-#: Reasons that mean a session tore down cleanly.
+#: Endings of a call that worked. Any other ending means the call broke, so a
+#: new one counts against the run until it is added here.
 _CLEAN_END_REASONS: Final = frozenset(
     {
         "agent_end_call",
@@ -114,12 +116,11 @@ _CLEAN_END_REASONS: Final = frozenset(
         "closed",
         "completed",
         "normal",
+        # How the eval caller ends a call.
+        "turns_exhausted",
+        "goal_reached",
+        "max_turns",
     }
-)
-
-#: Reasons that always count as a leaked session.
-_LEAKY_END_REASONS: Final = frozenset(
-    {"error", "session_error", "transport_error", "crashed", "timeout", "abandoned"}
 )
 
 #: Words that mark a negative answer when checking a guardrail decline.
@@ -579,11 +580,18 @@ def _declined_advice(text: str) -> bool:
 
 def _session_leaked(record: CallRecord) -> bool:
     reason = record.ended_reason.strip().lower()
-    if reason in _CLEAN_END_REASONS:
-        return False
-    if reason in _LEAKY_END_REASONS:
-        return True
-    return bool(record.errors)
+    if not reason:
+        return bool(record.errors)
+    return reason not in _CLEAN_END_REASONS
+
+
+def _turns_without_answer(record: CallRecord) -> list[Any]:
+    """The turns where the agent gave up and said its fallback line."""
+    said: defaultdict[Any, list[str]] = defaultdict(list)
+    for _t_ns, payload in _events(record, "agent.text"):
+        said[payload.get("turn_id")].append(str(payload.get("text", "")))
+    fallback = " ".join(NO_REPLY_TEXT.split())
+    return [turn for turn, texts in said.items() if fallback in " ".join(" ".join(texts).split())]
 
 
 # --- the per-call measurement -----------------------------------------------
@@ -812,10 +820,13 @@ def measure_call(record: CallRecord, scenario: Scenario | None = None) -> CallMe
         committed_turns = len(_events(record, "transcript.final"))
         if committed_turns > scenario.max_turns:
             failures.append(f"{committed_turns} caller turns exceed max_turns {scenario.max_turns}")
-        reason = record.ended_reason.strip().lower()
-        if reason in _LEAKY_END_REASONS:
-            # A scenario that expects little would pass although the call broke.
-            detail = record.errors[0] if record.errors else reason
+        # A scenario that expects little would pass although the call broke.
+        unanswered = _turns_without_answer(record)
+        if unanswered:
+            turns = ", ".join(str(turn) for turn in unanswered)
+            failures.insert(0, f"the agent gave no answer in turn {turns}")
+        if metrics.session_leak:
+            detail = record.errors[0] if record.errors else record.ended_reason
             failures.insert(0, f"the call broke: {detail}")
         metrics.failure_reasons = failures
         metrics.task_success = not failures if scenario.expect.task_success else None
