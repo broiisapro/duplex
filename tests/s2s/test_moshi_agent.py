@@ -88,7 +88,7 @@ async def _call(
     running = asyncio.create_task(session.run())
     heard: list[AudioFrame] = []
     listening = asyncio.create_task(_listen(caller, heard))
-    await _until(lambda: bool(transport.sent_events))  # session.ready
+    assert not transport.sent_events  # nobody would get them yet
     start = clock.now_ns()
     for frame in frames_from_pcm(pcm, 16_000, 0):
         await asyncio.sleep(max(0.0, (start + frame.t_mono_ns - clock.now_ns()) / 1e9))
@@ -141,6 +141,19 @@ async def test_a_call_ends_when_the_caller_is_gone(worker: MoshiWorker) -> None:
     running = asyncio.create_task(session.run())
     await transport.close()
     await asyncio.wait_for(running, 10)
+
+
+async def test_a_call_that_nobody_joins_ends(
+    worker: MoshiWorker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("duplex.s2s.adapter.CALLER_JOIN_TIMEOUT_MS", 10)
+    transport, _ = loopback_pair(MonotonicClock())
+    await transport.start()
+    session = S2SAgentAdapter(worker, transport, session_id="s1", clock=MonotonicClock())
+    await asyncio.wait_for(session.run(), 10)
+    [end] = transport.sent_events
+    assert isinstance(end, SessionEndEvent)
+    assert end.reason == "caller_never_joined"
 
 
 async def test_the_server_runs_one_moshi_call_at_a_time(worker: MoshiWorker) -> None:

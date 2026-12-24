@@ -8,6 +8,7 @@ tools and says no disclosure or safety sentence. It is for test callers only.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Final, Protocol
@@ -15,6 +16,7 @@ from typing import Final, Protocol
 import numpy as np
 from numpy.typing import NDArray
 
+from duplex.agent.session import CALLER_JOIN_TIMEOUT_MS
 from duplex.audio import FrameResampler, frames_from_pcm
 from duplex.core.clock import Clock
 from duplex.core.events import AgentTextEvent, SessionEndEvent, SessionReadyEvent
@@ -69,6 +71,16 @@ class S2SAgentAdapter:
         """Talk until the caller is gone or :meth:`close` is called."""
         try:
             await self._model.reset()
+            sound = self._transport.incoming_audio()
+            try:
+                async with asyncio.timeout(CALLER_JOIN_TIMEOUT_MS / 1000):
+                    heard = await anext(sound, None)
+            except TimeoutError:
+                self._reason = self._reason and "caller_never_joined"
+                return
+            if heard is None:
+                return
+            # Not earlier, because LiveKit drops events sent to an empty room.
             await self._transport.send_event(
                 SessionReadyEvent(
                     session_id=self._session_id,
@@ -78,8 +90,8 @@ class S2SAgentAdapter:
                 )
             )
             resampler = FrameResampler(16_000, SAMPLE_RATE)
-            block: list[NDArray[np.int16]] = []
-            async for heard in self._transport.incoming_audio():
+            block = [frame.pcm for frame in resampler.push(heard)]
+            async for heard in sound:
                 for frame in resampler.push(heard):
                     block.append(frame.pcm)
                     if len(block) * len(frame.pcm) == BLOCK_SAMPLES:
