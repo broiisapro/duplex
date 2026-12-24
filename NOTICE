@@ -66,6 +66,7 @@ Third-party models used (downloaded at runtime, not vendored):
 Third-party data used (downloaded at runtime, not vendored):
 
 - LibriSpeech test-clean (speech recognition benchmark data) — https://www.openslr.org/12 — Licence: CC-BY-4.0 (Vassil Panayotov et al., ICASSP 2015)
+- FLEURS, French (fr_fr) test split (speech recognition benchmark data) — https://huggingface.co/datasets/google/fleurs — Licence: CC-BY-4.0 (Alexis Conneau et al., Google, 2022); converted to 16-bit FLAC in the local cache
 
 --------------------------------------------------------------------------------
 

@@ -163,7 +163,7 @@ class PlaybackSettings:
 class AudioSettings:
     """What the server does to the caller's audio before anything hears it."""
 
-    server_aec: bool = False
+    server_aec: bool = True
 
 
 @dataclass(frozen=True, slots=True)

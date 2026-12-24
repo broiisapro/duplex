@@ -56,7 +56,7 @@ class SessionConfig:
     #: Caller audio kept from before a turn opens and sent to the ASR first.
     preroll_ms: int = 300
     #: Cancel the agent's echo here for callers whose device doesn't do it.
-    server_aec: bool = False
+    server_aec: bool = True
     #: Start the model while the end of the caller's turn is still undecided.
     speculative: bool = False
     #: TTS voice id for the agent.

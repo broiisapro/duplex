@@ -226,12 +226,12 @@ async def test_an_agent_that_hears_itself_gets_over_it(
         server_aec=False,
         device=device,
         echo_delay_ns=echo_delay_ms * 1_000_000,
-        more_ms=5_000,
+        more_ms=8_000,
         scripts=[[TextDelta("Sure, that works."), Done({}, "stop")]] * 5,
     )
     assert paused_at_ms is not None
-    assert harness.playback.pauses == 2
-    assert harness.session.false_pauses == (2 if echo_delay_ms == 60 else 0)
+    assert harness.playback.pauses == 3
+    assert harness.session.false_pauses == (3 if echo_delay_ms == 60 else 0)
     assert any(event.played for event in harness.events_of("agent.text"))
     await harness.close()
 
@@ -254,13 +254,13 @@ def talking_agent(make_harness: Callable[..., Any], transcripts: list[str]) -> A
 @pytest.mark.parametrize(
     ("said", "echo"),
     [
-        (["", ""], True),
-        ([""], False),
-        (["What time do you open?", "What time do you open?"], False),
-        (["", "What time do you open?", ""], False),
-        (["I'm an AI", "Sure, that"], True),
+        (["", "", ""], True),
+        (["", ""], False),
+        (["What time do you open?"] * 3, False),
+        (["", "", "What time do you open?", "", ""], False),
+        (["I'm an AI", "Sure, that", "Sure, that works."], True),
     ],
-    ids=["nothing", "nothing, once", "the caller", "in between", "its own words"],
+    ids=["nothing", "nothing, twice", "the caller", "in between", "its own words"],
 )
 async def test_only_sounds_without_a_word_of_the_caller_count(
     make_harness: Callable[..., Any],
@@ -295,13 +295,13 @@ async def test_the_model_is_not_asked_about_nothing(make_harness: Callable[..., 
 async def test_a_sentence_heard_to_its_end_starts_the_count_again(
     make_harness: Callable[..., Any], cancellers: list[RecordingCanceller]
 ) -> None:
-    harness = talking_agent(make_harness, ["", "What time do you open?", ""])
+    harness = talking_agent(make_harness, ["", "", "What time do you open?", ""])
     await join(harness, hello(aec=True))
-    await interrupt(harness, 1, frames=5)
+    await interrupt(harness, 2, frames=5)
     await harness.run_until(lambda: harness.session.state == "listening")
     await harness.speak_then_silence(20, 0)
     await interrupt(harness, 1, frames=5)
-    assert harness.session.false_pauses == 2
+    assert harness.session.false_pauses == 3
     assert cancellers == []
     await harness.close()
 
@@ -311,9 +311,9 @@ async def test_only_headphones_end_it(
 ) -> None:
     """The echo is proven, so a device that says it has none isn't believed."""
     loud = AudioFrame(pcm=np.full(MIC_FRAME, 8000, np.int16), sample_rate=16000, t_mono_ns=0)
-    harness = talking_agent(make_harness, ["", ""])
+    harness = talking_agent(make_harness, ["", "", ""])
     await join(harness, hello(aec=True))
-    await interrupt(harness, 2)
+    await interrupt(harness, 3)
     await join_again(harness, hello(aec=True, seq=2))
     assert len(cancellers) == 1
     assert harness.session._without_echo(loud).pcm.max() == 4000
