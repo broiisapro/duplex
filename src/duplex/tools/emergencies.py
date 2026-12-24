@@ -44,7 +44,7 @@ _PATTERNS: Final[tuple[str, ...]] = (
     rf"(?:{_CANT}|hardly|barely|struggl\w+ to|struggl\w+|trouble|difficulty|hard to|fighting to)"
     r" (?:even |really |properly )?breath(?:e|ing)?",
     r"short(?:ness)? of breath|gasping|suffocat\w+",
-    rf"(?:{_CANT}|trouble) (?:even |seem to )?catch(?:ing)? (?:my|his|her|their) breath|catch my breath and",
+    rf"(?:{_CANT}|trouble) (?:even |seem to )?catch(?:ing)? (?:my|his|her|their) breath|cant get (?:my|his|her) breath",
     r"(?:isnt|is not|not|stopped|barely|hardly|arent) breathing|(?:no|without a) pulse",
     r"(?:elephant|brick|rock|something heavy|weight) (?:\w+ )?(?:sitting )?on my chest"
     r"|heart\b.{0,20}\b(?:racing|pounding|stopping|skipping|weird)\b.{0,40}\b(?:arm|sweat\w*|dizzy|faint)",
@@ -130,10 +130,13 @@ _PATTERNS: Final[tuple[str, ...]] = (
     r"(?:splash\w*|in (?:my|his|her) (?:face|eyes?))|burn(?:ed|t) (?:both|all) (?:my|his|her)"
     r"|burn(?:ed|t) (?:my|his|her) \w+ (?:really |very |so )?bad\w*",
     r"(?:oil|kettle|boiling)\b.{0,20}\b(?:all over|came down)|just got hit|got hit (?:outside|in front)",
-    r"(?:hes|shes) (?:hitting|beating|hurting|choking) me|breaking in(?:to)? (?:my|our)|(?:got|has) a (?:knife|gun)"
+    r"(?:hes|shes) (?:hitting|beating|hurting|choking) me|breaking in(?:to)? (?:my|our)|(?:hes|shes|guy|man|he|she) (?:\w+ )?(?:got|has|with|waving) a (?:knife|gun)\b(?! (?:in|massag\w+))"
     r"|hiding (?:from him|from her|with my kids|in the (?:bathroom|closet))",
     r"see the (?:babys )?head|babys coming (?:right )?now|babys coming like|(?:had|having) the baby (?:in the|right|now)"
     r"|(?:baby|newborn|he|she) (?:isnt|is not) crying",
+    r"\bcpr on\b|overdos(?:ing|ed)|stuck in (?:his|her|my) throat|(?:wont|doesnt|isnt) (?:quit|stop) bleeding"
+    r"|doesnt look like (?:hes|shes) breathing|caught fire|(?:need|call|get) the police|kill me if"
+    r"|swelling shut|swollen (?:closed|shut)|having the baby(?! (?:in|on|next|this|at))|seeing flashes|smashed under|trapped under",
     # Someone who may take their own life.
     r"(?:want|wanna|ready|going) to die|wish i (?:was|were) dead|better off dead|no reason to live",
     r"dont want to (?:live|be alive|be here anymore|go on (?:living|like this|anymore)|wake up)|end(?:ing)? (?:my (?:own )?life|it all)",
@@ -150,7 +153,7 @@ _PATTERNS: Final[tuple[str, ...]] = (
     r"(?:los(?:t|ing)|no) control (?:of|over) (?:my|his|her|the) (?:bladder|bowels?)",
     r"worst headache",
     rf"(?:baby|child|son|daughter|he|she|hes|shes|lips?|{_WHOSE} (?:face|skin))\b.{{0,12}}\b"
-    r"(?:turning|turned|going|gone|is|are|all) blue|hes blue|shes blue",
+    r"(?:turning|turned|going|gone|is|are|all|look|looks) (?:blue|purple)|hes blue|shes blue",
 )
 _EMERGENCY: Final = re.compile(rf"\b(?:{'|'.join(_PATTERNS)})\b")
 
