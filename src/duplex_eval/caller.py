@@ -26,7 +26,7 @@ import httpx
 import numpy as np
 
 from duplex.core.clock import Clock, MonotonicClock
-from duplex.core.events import ServerEvent, server_event_from_json
+from duplex.core.events import ClientEvent, ServerEvent, server_event_from_json
 from duplex.core.types import AudioFrame
 from duplex.schemas.scenario import Scenario
 from duplex_eval.driver import (
@@ -287,6 +287,15 @@ class LiveKitChannel:
         live = rtc.AudioFrame.create(CALLER_SAMPLE_RATE, 1, FRAME_SAMPLES)
         np.frombuffer(live.data, dtype=np.int16)[:] = frame.pcm
         await self._source.capture_frame(live)
+
+    async def send_event(self, event: ClientEvent) -> None:
+        """Publish one client event, as the browser does."""
+        if self._room is None:
+            msg = "the channel is not connected"
+            raise CallerError(msg)
+        await self._room.local_participant.publish_data(
+            event.model_dump_json(), reliable=True, topic=EVENTS_TOPIC
+        )
 
     def received_audio(self) -> AsyncIterator[AudioFrame]:
         return self._audio_iter()

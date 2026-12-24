@@ -26,7 +26,7 @@ import numpy as np
 import pytest
 
 from duplex.core.clock import Clock, MonotonicClock
-from duplex.core.events import ServerEvent, SessionReadyEvent
+from duplex.core.events import ClientEvent, ServerEvent, SessionReadyEvent
 from duplex.core.types import AudioFrame
 from duplex.schemas.scenario import Scenario
 from duplex_eval.caller import (
@@ -153,6 +153,9 @@ class PacingChannel:
         self.clock = clock
         self.sent: list[_Send] = []
         self._stop = asyncio.Event()
+
+    async def send_event(self, event: ClientEvent) -> None:
+        del event
 
     async def send_audio(self, frame: AudioFrame) -> None:
         self.sent.append(_Send(at_ns=time.monotonic_ns(), scheduled_ns=frame.t_mono_ns))
