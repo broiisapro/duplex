@@ -1,0 +1,353 @@
+"""The agent does not interrupt itself when its own voice comes back.
+
+A made-up room plays the agent's audio back into the caller's microphone, late
+and 20 dB quieter. The agent speaks recorded speech, because the fake engine's
+tone does not set off voice detection.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+import soundfile as sf
+from numpy.typing import NDArray
+
+import duplex.agent.session as session_module
+from duplex.agent.config import SessionConfig
+from duplex.audio.resample import resample
+from duplex.audio.vad import SileroVAD, load_silero_session
+from duplex.core.cancel import CancelToken
+from duplex.core.events import ClientHelloEvent
+from duplex.core.types import AudioFrame, VADEvent
+from duplex.testing.fakes import FakeVAD
+
+FIXTURES = Path(__file__).parents[2] / "fixtures" / "audio"
+MIC_FRAME = 320
+AGENT_FRAME = 480
+FRAME_NS = 20_000_000
+#: How late the echo is; the microphone hears the agent this much after it plays.
+ECHO_DELAY_NS = 6 * FRAME_NS
+ECHO_GAIN = 0.1  # -20 dB
+
+Pcm = NDArray[np.int16]
+
+
+def clip(name: str) -> Pcm:
+    pcm: Pcm = sf.read(FIXTURES / f"{name}.wav", dtype="int16")[0]
+    return pcm
+
+
+def config(*, server_aec: bool) -> SessionConfig:
+    return SessionConfig(today_iso="2026-10-20", session_id="test-session", server_aec=server_aec)
+
+
+def hello(*, aec: bool = False, headphones: bool | None = None, seq: int = 1) -> ClientHelloEvent:
+    return ClientHelloEvent(
+        session_id="test-session", seq=seq, ua="pytest", aec=aec, headphones=headphones
+    )
+
+
+class SpeechTTS:
+    """Says the same recorded speech whatever the text is."""
+
+    sample_rate = 24000
+
+    def __init__(self) -> None:
+        pcm = np.concatenate([clip(name) for name in ("complete", "book_tuesday", "incomplete")])
+        self.pcm = pcm[: len(pcm) // MIC_FRAME * MIC_FRAME]
+        self._out = resample(self.pcm, 16000, 24000)
+        #: Agent frame -> the same 20 ms at the microphone's rate.
+        self.at_microphone = {
+            self._out[24 * at : 24 * at + AGENT_FRAME].tobytes(): self.pcm[
+                16 * at : 16 * at + MIC_FRAME
+            ]
+            for at in range(0, len(self.pcm) // 16, 20)
+        }
+
+    def voices(self) -> list[str]:
+        return ["af_heart"]
+
+    async def synthesize(
+        self, text: str, voice: str, cancel: CancelToken
+    ) -> AsyncIterator[AudioFrame]:
+        for at in range(0, len(self._out), AGENT_FRAME):
+            if cancel.is_set:
+                return
+            yield AudioFrame(pcm=self._out[at : at + AGENT_FRAME], sample_rate=24000, t_mono_ns=0)
+
+
+class ListeningVAD(FakeVAD):
+    """Keeps every frame voice detection was given."""
+
+    def __init__(self) -> None:
+        super().__init__(energy_threshold=100)
+        self.heard: list[AudioFrame] = []
+
+    def process(self, frame: AudioFrame) -> list[VADEvent]:
+        self.heard.append(frame)
+        return list(super().process(frame))
+
+
+class RecordingCanceller:
+    """Stands in for ``EchoCanceller`` and writes down what it is asked to do."""
+
+    made: list[RecordingCanceller]
+
+    def __init__(self) -> None:
+        self.waiting: list[AudioFrame] = []
+        self.pushed: list[AudioFrame] = []
+        self.cleared = 0
+        self.most_waiting_ms = 0
+        self.made.append(self)
+
+    @property
+    def waiting_ms(self) -> int:
+        return len(self.waiting) * 20
+
+    def push_far(self, frame: AudioFrame) -> None:
+        self.waiting.append(frame)
+        self.pushed.append(frame)
+
+    def clear_far(self) -> None:
+        self.waiting.clear()
+        self.cleared += 1
+
+    def process(self, near: AudioFrame) -> AudioFrame:
+        self.most_waiting_ms = max(self.most_waiting_ms, self.waiting_ms)
+        if self.waiting:
+            self.waiting.pop(0)
+        return AudioFrame(pcm=near.pcm // 2, sample_rate=16000, t_mono_ns=near.t_mono_ns)
+
+
+@pytest.fixture
+def cancellers(monkeypatch: pytest.MonkeyPatch) -> list[RecordingCanceller]:
+    made: list[RecordingCanceller] = []
+    monkeypatch.setattr(RecordingCanceller, "made", made, raising=False)
+    monkeypatch.setattr(session_module, "EchoCanceller", RecordingCanceller)
+    return made
+
+
+@pytest.fixture(scope="module")
+def silero() -> Any:
+    try:
+        return load_silero_session()
+    except FileNotFoundError as missing:
+        pytest.skip(str(missing))
+
+
+async def call_in_an_echoing_room(
+    make_harness: Callable[..., Any],
+    silero: Any,
+    *,
+    server_aec: bool,
+    caller: Pcm | None = None,
+    caller_at_ms: int = 0,
+) -> tuple[Any, int | None]:
+    """Run the agent's first sentence with its echo in the caller's microphone.
+
+    Returns the harness and when the agent first paused, in milliseconds.
+    """
+    paused_at_ms = None
+    tts = SpeechTTS()
+    harness = make_harness(
+        vad=SileroVAD(session=silero), tts=tts, config=config(server_aec=server_aec)
+    )
+    await harness.start(join=False)
+    harness.transport.inject_client_event(hello())
+    await harness.pump()
+    noise = np.random.default_rng(8)
+    for step in range(len(tts.pcm) // MIC_FRAME + 25):
+        now = harness.clock.now_ns()
+        mic = noise.standard_normal(MIC_FRAME) * 8
+        for sent in harness.transport.accepted_frames():
+            if sent.play_at_ns <= now - ECHO_DELAY_NS < sent.play_at_ns + FRAME_NS:
+                mic += tts.at_microphone[sent.frame.pcm.tobytes()] * ECHO_GAIN
+        at = (step * 20 - caller_at_ms) * 16
+        if caller is not None and 0 <= at <= len(caller) - MIC_FRAME:
+            mic += caller[at : at + MIC_FRAME]
+        pcm = np.clip(mic, -32768, 32767).astype(np.int16)
+        harness.transport.inject_audio(AudioFrame(pcm=pcm, sample_rate=16000, t_mono_ns=now))
+        await harness.pump()
+        if paused_at_ms is None and harness.playback.pauses:
+            paused_at_ms = step * 20
+    return harness, paused_at_ms
+
+
+async def test_the_agent_hears_itself_without_the_canceller(
+    make_harness: Callable[..., Any], silero: Any
+) -> None:
+    """The control: this room does make the agent stop."""
+    harness, paused_at_ms = await call_in_an_echoing_room(make_harness, silero, server_aec=False)
+    assert paused_at_ms is not None
+    await harness.close()
+
+
+async def test_the_agent_does_not_interrupt_itself_with_the_canceller(
+    make_harness: Callable[..., Any], silero: Any
+) -> None:
+    harness, paused_at_ms = await call_in_an_echoing_room(make_harness, silero, server_aec=True)
+    assert paused_at_ms is None
+    assert harness.session.turns_committed == 0
+    assert [event.played for event in harness.events_of("agent.text")] == [True]
+    await harness.close()
+
+
+async def test_the_caller_can_still_interrupt_over_the_echo(
+    make_harness: Callable[..., Any], silero: Any
+) -> None:
+    caller = clip("hours")
+    harness, paused_at_ms = await call_in_an_echoing_room(
+        make_harness, silero, server_aec=True, caller=caller, caller_at_ms=5000
+    )
+    assert paused_at_ms is not None
+    assert 5000 < paused_at_ms <= 5000 + len(caller) // 16
+    assert harness.session.bargeins_confirmed == 1
+    await harness.close()
+
+
+async def join(harness: Any, event: ClientHelloEvent | None) -> None:
+    await harness.start(join=False)
+    if event is not None:
+        harness.transport.inject_client_event(event)
+    await harness.pump()
+
+
+@pytest.mark.parametrize(
+    ("server_aec", "event"),
+    [
+        (False, hello()),
+        (True, hello(aec=True)),
+        (True, hello(headphones=True)),
+        (True, None),
+    ],
+    ids=["switched-off", "device-cancels", "headphones", "device-unknown"],
+)
+async def test_the_callers_audio_is_left_alone(
+    make_harness: Callable[..., Any],
+    cancellers: list[RecordingCanceller],
+    server_aec: bool,
+    event: ClientHelloEvent | None,
+) -> None:
+    vad = ListeningVAD()
+    harness = make_harness(vad=vad, config=config(server_aec=server_aec))
+    await join(harness, event)
+    harness.inject_speech()
+    await harness.pump()
+    assert cancellers == []
+    assert vad.heard[-1].pcm.max() == 8000
+    await harness.close()
+
+
+async def test_every_listener_gets_the_cleaned_audio(
+    make_harness: Callable[..., Any], cancellers: list[RecordingCanceller]
+) -> None:
+    vad = ListeningVAD()
+    harness = make_harness(vad=vad, config=config(server_aec=True), transcripts=["hello"])
+    to_recogniser: list[AudioFrame] = []
+    opened = harness.asr.open
+
+    def listening_open(session_id: str) -> Any:
+        stream = opened(session_id)
+        push = stream.push
+
+        async def record(frame: AudioFrame) -> None:
+            to_recogniser.append(frame)
+            await push(frame)
+
+        stream.push = record
+        return stream
+
+    harness.asr.open = listening_open
+    await join(harness, hello())
+    await harness.run_until(lambda: harness.session.state == "listening")
+    await harness.speak_then_silence(20, 0)
+    assert len(cancellers) == 1
+    assert vad.heard[-1].pcm.max() == 4000
+    assert to_recogniser
+    assert to_recogniser[-1].pcm.max() == 4000
+    await harness.close()
+
+
+async def test_a_second_hello_keeps_or_drops_the_canceller(
+    make_harness: Callable[..., Any], cancellers: list[RecordingCanceller]
+) -> None:
+    """What it has learned survives a reconnect; plugging in headphones ends it."""
+    vad = ListeningVAD()
+    harness = make_harness(vad=vad, config=config(server_aec=True))
+    await join(harness, hello())
+    await join_again(harness, hello(seq=2))
+    assert len(cancellers) == 1
+    harness.inject_speech()
+    await harness.pump()
+    assert vad.heard[-1].pcm.max() == 4000
+
+    await join_again(harness, hello(headphones=True, seq=3))
+    harness.inject_speech()
+    await harness.pump()
+    assert vad.heard[-1].pcm.max() == 8000
+    await harness.close()
+
+
+async def join_again(harness: Any, event: ClientHelloEvent) -> None:
+    harness.transport.inject_client_event(event)
+    await harness.pump()
+
+
+async def test_it_gets_every_frame_that_is_played_and_forgets_the_rest(
+    make_harness: Callable[..., Any], cancellers: list[RecordingCanceller]
+) -> None:
+    harness = make_harness(config=config(server_aec=True), transcripts=["hello"])
+    await join(harness, hello())
+    for _ in range(10):
+        harness.inject_silence()
+        await harness.pump()
+    (canceller,) = cancellers
+    sent = [out.frame for out in harness.transport.accepted_frames()]
+    assert sent
+    assert [f.pcm.tobytes() for f in canceller.pushed] == [f.pcm.tobytes() for f in sent]
+
+    await harness.speak_then_silence(2, 0)
+    assert harness.playback.pauses == 1
+    assert canceller.cleared >= 1
+    assert canceller.waiting == [], "audio that was thrown away can't come back as an echo"
+    await harness.close()
+
+
+async def test_agent_audio_does_not_pile_up_while_the_caller_is_muted(
+    make_harness: Callable[..., Any], cancellers: list[RecordingCanceller]
+) -> None:
+    """A muted microphone may send nothing, and the canceller counts time in its frames."""
+    harness = make_harness(config=config(server_aec=True))
+    await join(harness, hello())
+    for _ in range(30):
+        await harness.pump()
+    (canceller,) = cancellers
+    assert canceller.waiting_ms > 400
+    harness.inject_silence()
+    await harness.pump()
+    assert canceller.most_waiting_ms <= 400
+    await harness.close()
+
+
+@pytest.mark.parametrize("method", ["__init__", "process"])
+async def test_a_canceller_that_fails_does_not_cost_the_call(
+    make_harness: Callable[..., Any],
+    cancellers: list[RecordingCanceller],
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+) -> None:
+    def broken(*_args: object) -> None:
+        raise RuntimeError("the audio module failed")
+
+    monkeypatch.setattr(RecordingCanceller, method, broken)
+    vad = ListeningVAD()
+    harness = make_harness(vad=vad, config=config(server_aec=True))
+    await join(harness, hello())
+    assert len(harness.events_of("session.ready")) == 1
+    await harness.speak_then_silence(2, 0)
+    assert [frame.pcm.max() for frame in vad.heard] == [8000, 8000]
+    await harness.close()

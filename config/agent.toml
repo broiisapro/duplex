@@ -73,6 +73,13 @@ today_iso = ""
 lookahead_ms = 200
 max_chunks = 4
 
+[audio]
+# server_aec: take the agent's own voice out of the caller's audio on the
+#   server (true or false). It only acts when the caller's client says that its
+#   device doesn't cancel echo and that no headphones are in use: with no echo
+#   to remove, it nearly mutes a caller who talks over the agent early on.
+server_aec = false
+
 [asr]
 # partial_cadence_ms: streaming partial cadence (> 0).
 # max_turn_seconds: audio buffered per caller turn (> 0).

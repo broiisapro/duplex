@@ -166,6 +166,8 @@ class Playback:
         *,
         max_chunks: int = DEFAULT_MAX_CHUNKS,
         on_first_frame: Callable[[int], None] | None = None,
+        on_frame: Callable[[AudioFrame], None] | None = None,
+        on_clear: Callable[[], None] | None = None,
     ) -> None:
         if lookahead_ms <= 0:
             msg = f"lookahead_ms must be positive (got {lookahead_ms})"
@@ -192,6 +194,10 @@ class Playback:
         self._closing = False
         self._runner: asyncio.Task[None] | None = None
         self._on_first_frame = on_first_frame
+        #: Told about each frame before the transport gets it, and about every
+        #: time the frames the transport still holds are thrown away.
+        self._on_frame = on_frame
+        self._on_clear = on_clear
         self._completed_samples = 0
         self._completed_words = 0
         #: Counters exposed for tests and the session's metrics.
@@ -269,7 +275,7 @@ class Playback:
         self._paused = True
         self.pauses += 1
         self._buffer_end_ns = self._clock.now_ns()
-        self._transport.clear_playback()
+        self._clear_transport()
         current = self._current
         if current is not None:
             for index in range(current.first_unrealized, len(current.schedule)):
@@ -299,7 +305,7 @@ class Playback:
             if not chunk.complete:
                 chunk.cancelled = True
                 chunk.finished.set()
-        self._transport.clear_playback()
+        self._clear_transport()
         self._buffer_end_ns = self._clock.now_ns()
         self._notify()
 
@@ -397,6 +403,11 @@ class Playback:
             self._runner = asyncio.get_running_loop().create_task(
                 self._run(), name="duplex-playback"
             )
+
+    def _clear_transport(self) -> None:
+        self._transport.clear_playback()
+        if self._on_clear is not None:
+            self._on_clear()
 
     def _notify(self) -> None:
         """Wake every waiter; the event is replaced so no wake-up is lost."""
@@ -527,6 +538,8 @@ class Playback:
                 self._started_turns.add(chunk.turn_id)
                 if self._on_first_frame is not None:
                     self._on_first_frame(chunk.turn_id)
+            if self._on_frame is not None:
+                self._on_frame(frame)
             await self._transport.play(frame)
             self.frames_forwarded += 1
             slot_ns = None

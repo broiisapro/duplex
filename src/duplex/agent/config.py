@@ -55,6 +55,8 @@ class SessionConfig:
     playback_lookahead_ms: int = 200
     #: LLM-to-TTS chunk queue bound (PRD §5).
     chunk_queue_max: int = 4
+    #: Cancel the agent's echo here for callers whose device doesn't do it.
+    server_aec: bool = False
     #: TTS voice id for the agent.
     voice: str = DEFAULT_VOICE
     #: Session identity used in events and the ASR stream.
