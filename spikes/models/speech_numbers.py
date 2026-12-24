@@ -1,4 +1,4 @@
-"""Word errors on normal and phone sound, on a Mac in CI.
+"""Word errors on long turns, and the time they take, on a Mac in CI.
 
 Pass this file to pytest. It isn't in the normal test run.
 Results go to ``$RUNNER_TEMP/on-demand``, which the workflow keeps.
@@ -16,19 +16,15 @@ from pathlib import Path
 import jiwer
 import numpy as np
 import pytest
-import soundfile as sf
 
 from duplex.asr.normalize import normalize_en
 from duplex.asr.parakeet import ParakeetASR
-from duplex.audio import frames_from_pcm, phone_quality
+from duplex.audio import frames_from_pcm
 from duplex.core.protocols import ASREvent
 from duplex.models.gpu_lock import GpuLock
 from duplex_eval.datasets import DATASETS, DatasetError, load_utterances, pull_dataset
 
 pytestmark = pytest.mark.skipif("RUNNER_TEMP" not in os.environ, reason="only for a CI machine")
-ROOT = Path(__file__).resolve().parents[2]
-FIXTURES = ROOT / "fixtures" / "audio"
-BUDGET_S = 25 * 60
 
 
 def _out() -> Path:
@@ -54,38 +50,44 @@ async def _hear(asr: ParakeetASR, pcm: np.ndarray) -> ASREvent:
 
 
 async def _measure() -> dict[str, object]:
-    asr = ParakeetASR()
-    french, rate = sf.read(FIXTURES / "french.wav", dtype="int16")
-    assert rate == 16000
-    heard = []
-    for name, pcm in (("normal", french), ("phone", phone_quality(french, 16000))):
-        final = await _hear(asr, pcm)
-        heard.append((name, final.language, final.text))
-        print("FRENCH", *heard[-1], flush=True)
+    """Word errors on the clips over 15 s, and the time a final takes by length."""
     utterances = load_utterances()
-    order = np.random.default_rng(7).permutation(len(utterances))
-    rows = []
-    end = time.monotonic() + BUDGET_S
-    for index in order:
-        if time.monotonic() > end:
-            break
-        said = utterances[index]
-        normal = await _hear(asr, said.pcm)
-        phone = await _hear(asr, phone_quality(said.pcm, 16000))
-        rows.append([normalize_en(text) for text in (said.text, normal.text, phone.text)])
-    await asr.aclose()
-    for name, column in (("normal", 1), ("phone", 2)):
-        got = jiwer.process_words([row[0] for row in rows], [row[column] for row in rows])
-        words = got.hits + got.substitutions + got.deletions
+    rows, times = [], []
+    limits = {"60 s": 60.0, "15 s": 15.0}
+    for name, limit in limits.items():
+        asr = ParakeetASR(max_turn_seconds=limit)
+        for said in utterances:
+            if len(said.pcm) <= 15 * 16000:
+                continue
+            final = await _hear(asr, said.pcm)
+            rows.append([name, normalize_en(said.text), normalize_en(final.text)])
+        picked = [row for row in rows if row[0] == name]
+        got = jiwer.process_words([row[1] for row in picked], [row[2] for row in picked])
+        print(f"limit {name}: {len(picked)} clips, WER {got.wer:.2%}, deleted {got.deletions}")
+        await asr.aclose()
+    asr = ParakeetASR()
+    speech = np.concatenate([said.pcm for said in utterances[:40]])
+    await _hear(asr, speech[: 16000 * 5])  # loads the model
+    for seconds in (5, 10, 15, 20, 30, 45, 60) * 5:
+        stream = asr.open("t")
+        for frame in frames_from_pcm(speech[: 16000 * seconds], 16000, 0):
+            stream._turn_arrays.append(frame.pcm)  # no partials beside it
+        started = time.monotonic()
+        final = await stream.finalize()
+        took = 1000 * (time.monotonic() - started)
+        times.append((seconds, took, len(final.text.split())))
+        await stream.aclose()
+    for seconds in (5, 10, 15, 20, 30, 45, 60):
+        took = sorted(ms for length, ms, _ in times if length == seconds)
+        words = {count for length, _, count in times if length == seconds}
         print(
-            f"{name}: {len(rows)} of {len(utterances)} clips, {words} words, WER {got.wer:.2%},"
-            f" sub {got.substitutions} del {got.deletions} ins {got.insertions}",
-            flush=True,
+            f"final of {seconds} s: median {took[2]:.0f} ms, worst {took[-1]:.0f} ms, words {words}"
         )
-    return {"french": heard, "rows": rows, "load": os.getloadavg()}
+    await asr.aclose()
+    return {"rows": rows, "times": times, "load": os.getloadavg()}
 
 
-def test_word_errors_normal_and_phone() -> None:
+def test_long_turns() -> None:
     name = "librispeech-test-clean"
     try:
         pull_dataset(name, n=200, seed=1234)
