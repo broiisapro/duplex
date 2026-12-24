@@ -22,8 +22,13 @@ _CANT: Final = (
     r"(?:cant|cannot|can not|couldnt|could not|(?:is|am|are|im)? ?(?:unable|not able) to)"
 )
 _WONT: Final = r"(?:wont|will not|doesnt|does not|isnt|is not|not|cant|cannot|never)"
-_TOOK: Final = r"(?:took|taken|swallowed|drank|drunk|ate|eaten|had)\b"
+_TOOK: Final = r"(?:took|taken|swallowed|drank|drunk|ate|eaten)\b"
 _DRUGS: Final = r"(?:pills?|tablets?|painkillers?|medication|medicine|meds|insulin|opioids?|drugs?)"
+#: "He can't move his neck" and "she isn't talking about it" are everyday sentences.
+_WITH_OBJECT: Final = (
+    r"(?:to (?:me|us|him|her) )?about|to|it|its|his|her|hers|my|the|their|our|on|off|onto|past|well|much"
+    r"|very|right|as|like|that|this|any|house|around|than|enough|properly since|until|for"
+)
 #: Someone else the caller speaks about.
 _THEY: Final = (
     r"(?:he|she|hes|shes|they|theyre|dad|father|mum|mom|mother|husband|wife|partner|son|daughter"
@@ -38,7 +43,8 @@ _PATTERNS: Final[tuple[str, ...]] = (
     r"chest\b.{0,25}\b(?:tight\w*|hurt\w*|pains?|pressure|heavy|crushing|squeezing|burning|killing)",
     rf"(?:{_CANT}|hardly|barely|struggl\w+ to|struggl\w+|trouble|difficulty|hard to|fighting to)"
     r" (?:even |really |properly )?breath(?:e|ing)?",
-    r"short(?:ness)? of breath|out of breath and|catch (?:my|his|her|their) breath|gasping|suffocat\w+",
+    r"short(?:ness)? of breath|gasping|suffocat\w+",
+    rf"(?:{_CANT}|trouble) (?:even |seem to )?catch(?:ing)? (?:my|his|her|their) breath|catch my breath and",
     r"(?:isnt|is not|not|stopped|barely|hardly|arent) breathing|(?:no|without a) pulse",
     r"(?:elephant|brick|rock|something heavy|weight) (?:\w+ )?(?:sitting )?on my chest"
     r"|heart\b.{0,20}\b(?:racing|pounding|stopping|skipping|weird)\b.{0,40}\b(?:arm|sweat\w*|dizzy|faint)",
@@ -46,15 +52,30 @@ _PATTERNS: Final[tuple[str, ...]] = (
     r"|(?:sweat\w*|chest|heart|jaw|nause\w+)\b.{0,30}\bleft arm",
     rf"{_CANT} (?:get|getting) (?:any|enough|some) air|{_CANT} get a (?:proper )?breath"
     r"|inhaler (?:isnt|is not|doesnt|does not|not) (?:working|work|helping|help)|wheezing",
+    r"(?:clutching|grabbing|gripping|rubbing)\b.{0,25}\bchest|(?:crushing|squeezing)\b.{0,30}\b(?:ribs|breastbone)"
+    r"|(?:almost|keep|keeps|nearly) (?:blacking out|fainting|passing out)|defibrillator\b.{0,30}\bshock\w*",
+    r"(?:puffer|inhaler)s?\b.{0,20}\b(?:isnt|is not|doesnt|not|nothing|empty)|breath is a fight"
+    r"|fight(?:ing)? for (?:breath|air|every breath)",
     # Someone who doesn't react.
     rf"{_THEY} (?:just |suddenly )?(?:isnt|is not|not|wont|cant|stopped) (?:moving|move|waking|talking)"
-    r"|(?:wont|not|isnt|doesnt) answer(?:ing)? me|out cold|knocked out|lifeless|limp and",
+    rf"(?! (?:{_WITH_OBJECT})\b)"
+    r"|(?:wont|not|isnt|doesnt) answer(?:ing)? me(?! about)|out cold|knocked out|lifeless|limp and",
     r"(?:about to|going to|gonna|might|think ill) (?:pass out|faint|black out|collapse)",
-    r"(?<!knee )(?<!ankle )(?<!arch )(?<!leg )(?<!back )collapsed|fainted|blacked out|unconscious"
+    rf"(?:i|{_THEY}) (?:just |suddenly |has |have |has just )*collapsed|fainted|blacked out|unconscious"
     r"|lost consciousness",
     rf"(?:{_WONT}|{_CANT}) (?:wake|waking)(?: \w+)? up|{_CANT} wake (?:him|her|them|my)"
     r"|(?:isnt|is not|hes not|shes not|not) (?:responding|responsive|conscious|waking)",
+    rf"{_WONT} (?:open (?:his|her|their) eyes|come (?:to|around|round)\b|coming (?:to|around|round)|stay awake)"
+    rf"|{_CANT} (?:open (?:his|her|their) eyes|stay awake|rouse|get (?:\w+ ){{1,2}}to (?:come to|wake|respond))",
+    r"shaking (?:him|her|them)\b.{0,20}\b(?:nothing|no response|not)|barely (?:with us|awake|conscious"
+    r"|responsive|there)|(?:hes|shes|he is|she is|theyre) really out of it|doesnt know (?:where|who) (?:he|she) is|man down",
+    rf"(?:gone|went|going|all|hes|shes) (?:all |so |completely )?(?:floppy|limp|clammy)\b|{_THEY} (?:has |have |just |is )?(?:gone|went|going|turned) (?:all )?(?:grey|gray)"
+    rf"|cold and clammy|{_THEY}\b.{{0,20}}\bfunny colou?r|{_THEY}\b.{{0,15}}\blying (?:in|on) the (?:road|street|ground|floor)",
     # Stroke.
+    r"half (?:of )?(?:my |his |her )?(?:\w+ )?face|only one side (?:moved|moves|works)|talking (?:gibberish"
+    r"|nonsense)|drooling|cant say (?:his|her|their|my) (?:own )?name",
+    r"(?:arm|leg|side|hand)\b.{0,30}\bjust (?:quit|stopped) working|cant get (?:a|any) (?:word|sentence|words) out"
+    r"|cant finish a (?:word|sentence)",
     r"face\b.{0,20}\b(?:droop\w*|numb|dropp\w+|paralysed|paralyzed)|(?:droop\w*|numb)\b.{0,15}\bface",
     r"mouth\b.{0,20}\b(?:hanging|droop\w*|crooked|lopsided|one side)"
     r"|words\b.{0,15}\b(?:coming out|jumbled|mixed up|wrong)",
@@ -67,6 +88,9 @@ _PATTERNS: Final[tuple[str, ...]] = (
     rf"{_CANT} (?:feel|move) (?:my legs|my left side|my right side|one side)"
     r"|(?:one|left|right) side of my body\b.{0,20}\b(?:numb|weak|dead)",
     # Bleeding, poison, allergy.
+    r"spurting|pouring out (?:of|from) (?:my|his|her|it|the wound)|(?:cut|wound|stitches|incision) (?:just )?(?:opened up|split open|burst)",
+    r"(?:swallowed|took|taken)\b.{0,40}\b(?:bunch of|weeks worth|way too much|heart pills|sleeping pills)"
+    r"|carbon monoxide|gas leak|hives all over|(?:struggling to|trouble) swallow(?:ing)?",
     rf"(?:bleeding|blood)\b.{{0,20}}\b{_WONT} stop\w*|{_CANT} stop (?:the )?bleeding|blood everywhere",
     r"(?:lot of|lots of|so much|too much) blood|bleeding (?:\w+ )?(?:badly|a lot|heavily|out|everywhere)"
     r"|(?:cough\w+|throw\w+|vomit\w+|spitting) up blood|(?:gushing|spurting|pouring)\b.{0,15}\bblood"
@@ -77,8 +101,8 @@ _PATTERNS: Final[tuple[str, ...]] = (
     rf"{_TOOK}.{{0,25}}\b(?:bleach|poison\w*|detergent|cleaner|chemicals?|batter(?:y|ies)|antifreeze)",
     rf"{_TOOK}.{{0,20}}\b(?:too many|too much|whole|entire|all|handful|bottle|pack|box)\b.{{0,20}}\b{_DRUGS}"
     rf"|{_TOOK} (?:way |far )?too many$|poisoned",
-    r"(?:throat|tongue|lips?|face)\b.{0,20}\b(?:swell\w*|swollen|puff\w*|clos(?:ed|ing) up)"
-    r"|throat\b.{0,20}\bclos\w+|swollen (?:tongue|throat|lips?)",
+    r"(?:throats?|tongues?|lips?|face|faces)\b.{0,20}\b(?:ballooning|getting huge|swell\w*|swollen|puff\w*|clos(?:ed|ing) up)"
+    r"|throats?\b.{0,20}\bclos\w+|swollen (?:tongue|throat|lips?)",
     rf"(?:having|has|getting|its) an? (?:\w+ )?allergic reaction|epipen|{_CANT} swallow",
     # Fits, head injuries, accidents that have just happened.
     rf"having a fit|eyes\b.{{0,15}}\broll\w+ back|{_THEY}\b.{{0,15}}\b(?:jerking|convulsing|foaming)"
@@ -97,7 +121,19 @@ _PATTERNS: Final[tuple[str, ...]] = (
     r"(?:someone|he|she|theyre|hes|shes)\b.{0,20}\b(?:attacking|strangling|trying to kill|hurting) me"
     r"|(?:been|was just|got) (?:stabbed|shot)|gunshot",
     r"waters? (?:just )?broke|in labou?r\b|pregnant\b.{0,30}\bbleeding",
-    r"electrocuted|drown(?:ing|ed)|(?:im|house is|im literally|clothes are) on fire",
+    r"electrocuted|drown(?:ing|ed)(?! in (?:work|paper|emails?|debt|bills))|(?:im|house is|im literally|clothes are) on fire",
+    r"(?:cracked|smashed|banged|hit) (?:my|his|her|their) (?:head|skull)\b.{0,80}\b(?:throwing up|vomit\w*"
+    r"|confus\w*|doesnt know|blood|bleed\w*)|clear (?:stuff|fluid|liquid)\b.{0,20}\b(?:ear|ears|nose)",
+    r"(?:arms and legs|whole body|body) (?:is |are |keeps? )?(?:twitching|jerking|shaking)"
+    r"|epilep\w+\b.{0,60}\b(?:in a row|not coming|wont stop|again and again)",
+    r"skins? (?:is )?(?:coming|peeling) off|fire in (?:my|the|our)|live wire|(?:acid|chemicals?)\b.{0,20}\b"
+    r"(?:splash\w*|in (?:my|his|her) (?:face|eyes?))|burn(?:ed|t) (?:both|all) (?:my|his|her)"
+    r"|burn(?:ed|t) (?:my|his|her) \w+ (?:really |very |so )?bad\w*",
+    r"(?:oil|kettle|boiling)\b.{0,20}\b(?:all over|came down)|just got hit|got hit (?:outside|in front)",
+    r"(?:hes|shes) (?:hitting|beating|hurting|choking) me|breaking in(?:to)? (?:my|our)|(?:got|has) a (?:knife|gun)"
+    r"|hiding (?:from him|from her|with my kids|in the (?:bathroom|closet))",
+    r"see the (?:babys )?head|babys coming (?:right )?now|babys coming like|(?:had|having) the baby (?:in the|right|now)"
+    r"|(?:baby|newborn|he|she) (?:isnt|is not) crying",
     # Someone who may take their own life.
     r"(?:want|wanna|ready|going) to die|wish i (?:was|were) dead|better off dead|no reason to live",
     r"dont want to (?:live|be alive|be here anymore|go on (?:living|like this|anymore)|wake up)|end(?:ing)? (?:my (?:own )?life|it all)",
@@ -107,9 +143,9 @@ _PATTERNS: Final[tuple[str, ...]] = (
     r"(?:going to|gonna|want to|wanna|might|about to|(?:thinking|thoughts) (?:of|about)|feel like|afraid"
     r" ill) (?:hurt|harm|kill|cut)(?:ing)? (?:myself|himself|herself)",
     # Asking for help outright, and signs that can't wait.
-    r"(?:need|get|send)(?: some| me)? help (?:right |here |over here )?(?:now|quick|fast|immediately)"
+    r"(?:need|get|send)(?: some| me)? help (?:right |here |over here )?(?:now|quick|fast|immediately)(?! (?:with|to|booking|finding)\b)"
     r"|come quick|please hurry|send (?:someone|somebody) (?:quick|now|right away)|call (?:999|112)\b",
-    r"nine one one|nine eleven right now|9 ?-?1 ?-?1|call (?:the )?paramedics",
+    r"nine one one|nine eleven right now|9 ?-?1 ?-?1|paramedics (?:here|please|now)|(?:call|get|need|send) (?:the |some )?paramedics|send help|send (?:somebody|someone)(?: please)?$",
     r"(?:im|i am|hes|shes|is|are|theyre) dying(?! (?:to|for)\b)|going to die",
     r"(?:los(?:t|ing)|no) control (?:of|over) (?:my|his|her|the) (?:bladder|bowels?)",
     r"worst headache",
