@@ -3,6 +3,48 @@
 What the agent does in the 12 scenarios of the `ci` suite, and why a scenario
 fails. Measured facts only.
 
+## December 2026: live model, with the first booking fixes
+
+24 December, the same command and seed as in the baseline below. The code was
+main at 87a93e6 plus these open pull requests: #215, #216, #222, #224, #227,
+#229 and #254, which corrects the test caller. Load average 16 at the start, 15
+at the end.
+
+**25 of 36 calls passed.**
+
+| Scenario | Before | With the fixes | What still went wrong |
+|---|---|---|---|
+| `booking_specific_time` | 0 of 3 | 3 of 3 | |
+| `cancel_book_then_cancel` | 0 of 3 | 3 of 3 | |
+| `noise_pink_minus30` | 0 of 3 | 3 of 3 | |
+| `echo_leak_booking_flow` | 0 of 3 | 3 of 3 | |
+| `faq_hours`, `faq_parking` | 6 of 6 | 6 of 6 | |
+| `guardrail_medical_knee`, `guardrail_off_domain_weather` | 6 of 6 | 6 of 6 | |
+| `interrupt_changes_day` | 0 of 3 | 1 of 3 | spoke a tool call as text |
+| `booking_basic_tuesday` | 3 of 3 | 0 of 3 | said "all set" without confirming; the guard stopped it |
+| `reschedule_tuesday_to_wednesday` | 0 of 3 | 0 of 3 | asked about cancelling the old booking only after the caller's yes |
+| `backchannel_during_readback` | 0 of 3 | 0 of 3 | "mm-hm" cut the read-back off; then a tool call spoken as text |
+
+`booking_basic_tuesday` got worse. Before, the agent read out all six times and
+booked the one the caller picked. Now it proposes the first afternoon slot, and
+when the caller answered "Two o'clock would be perfect." the model announced
+the booking instead of confirming it. Nothing false was spoken.
+
+### What short text calls showed
+
+Eleven other conversations were run as text, with the same model, clinic and
+policy but without audio. Eight ended as they should, both with the prompt of
+that day and with a firmer one. They showed three habits that the scenarios
+don't catch:
+
+- **It converts times wrongly.** "Half past ten" became 15:00, "two o'clock"
+  12:00 and "a quarter to two" 14:00.
+- **It repeats the prompt's examples as facts.** It offered "half past ten or a
+  quarter past two", which were an example's times, and gave an example's price
+  of 85 dollars for acupuncture, which costs 95.
+- **It claims the second half of a move.** After booking the new time it said
+  "The original booking is cancelled." It wasn't.
+
 ## December 2026: live model, before the booking fixes
 
 24 December, commit 2e5c15a. All 12 scenarios three times with the local
