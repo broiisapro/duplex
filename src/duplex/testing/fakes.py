@@ -49,9 +49,10 @@ OUTBOUND_FRAME_SAMPLES: Final = 480
 INBOUND_FRAME_SAMPLES: Final = 320
 #: Event queues in the fakes stay bounded; tests consume them as they go.
 EVENT_QUEUE_MAX: Final = 64
-#: The preset voices FakeTTS supports: the planned Phase 1 allowlist subset.
+#: The preset voices FakeTTS supports, the same as in ``config/voices.allowlist``.
 FAKE_TTS_VOICES: Final[tuple[str, ...]] = (
     "af_heart",
+    "ff_siwis",
     "af_bella",
     "am_adam",
     "am_michael",

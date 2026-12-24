@@ -21,6 +21,10 @@ from duplex.core.types import Done, LLMEvent, Message, ToolSpec
 
 __all__ = ["EarlyReply", "same_words"]
 
+#: More events than one reply has (256 tokens at most). A model that goes on and
+#: on has to wait here until its answer is used.
+MAX_WAITING_EVENTS: Final = 512
+
 _WORD: Final = re.compile(r"[\w']+")
 
 
@@ -38,7 +42,9 @@ class EarlyReply:
         self.text = text
         self._history = list(history)
         self._cancel = CancelToken()
-        self._events: asyncio.Queue[LLMEvent | Exception | None] = asyncio.Queue()
+        self._events: asyncio.Queue[LLMEvent | Exception | None] = asyncio.Queue(
+            maxsize=MAX_WAITING_EVENTS
+        )
         self._tokens = 0
         messages = [*self._history, Message(role="user", content=text)]
         self.task = asyncio.create_task(
@@ -72,6 +78,9 @@ class EarlyReply:
         """Stop the model. Never waits: a stuck one must not hold up the call."""
         self._cancel.set()
         self.task.cancel()
+        if self._events.full():
+            self._events.get_nowait()
+        self._events.put_nowait(None)  # wakes a turn that is waiting for the next word
 
     async def _read(self, stream: AsyncIterator[LLMEvent]) -> None:
         try:
@@ -80,9 +89,8 @@ class EarlyReply:
                     self._tokens = event.usage.get("completion_tokens", self._tokens)
                 else:
                     self._tokens += 1
-                self._events.put_nowait(event)
+                await self._events.put(event)
         except Exception as error:
             if not self._cancel.is_set:
-                self._events.put_nowait(error)
-        finally:
-            self._events.put_nowait(None)
+                await self._events.put(error)
+        await self._events.put(None)

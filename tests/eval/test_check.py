@@ -34,6 +34,7 @@ PHASE1 = REPO_ROOT / "evals" / "thresholds" / "phase1.toml"
 PHASE2 = REPO_ROOT / "evals" / "thresholds" / "phase2.toml"
 PHASE4_FR = REPO_ROOT / "evals" / "thresholds" / "phase4-fr.toml"
 PHASE4_AEC = REPO_ROOT / "evals" / "thresholds" / "phase4-aec.toml"
+PHASE5 = REPO_ROOT / "evals" / "thresholds" / "phase5-sip.toml"
 NETEM = REPO_ROOT / "evals" / "thresholds" / "phase3-netem.toml"
 PROFILES = ("none", "loss_2", "loss_5", "delay_80")
 CONCURRENCY = REPO_ROOT / "evals" / "thresholds" / "phase1-concurrency.toml"
@@ -72,6 +73,30 @@ def _summary(*, n_scenarios: int = 48, metrics: EvalMetrics | None = None) -> Ev
         n_runs=0,
         metrics=metrics or _good_metrics(),
     )
+
+
+def _phone_summary(*, success: float, leaks: int = 0, n_scenarios: int = 8) -> EvalSummary:
+    metrics = _good_metrics()
+    metrics.task_success_rate = success
+    metrics.session_leaks = leaks
+    return _summary(n_scenarios=n_scenarios, metrics=metrics)
+
+
+@pytest.mark.parametrize(
+    ("summary", "failure"),
+    [
+        (_phone_summary(success=0.75), None),
+        (_phone_summary(success=0.625), "task_success 0.625"),
+        (_phone_summary(success=1.0, leaks=1), "session_leaks 1"),
+        (_phone_summary(success=1.0, n_scenarios=7), "scenarios 7"),
+    ],
+)
+def test_phone_limits(tmp_path: Path, summary: EvalSummary, failure: str | None) -> None:
+    path = _write_summary(tmp_path, summary)
+    result = runner.invoke(duplex_eval_app, ["check", str(path), "--thresholds", str(PHASE5)])
+    assert result.exit_code == (0 if failure is None else 1), result.output
+    expected = "THRESHOLDS: PASS (3/3)" if failure is None else f"THRESHOLDS: FAIL — {failure}"
+    assert expected in result.output
 
 
 def _concurrency_summary() -> EvalSummary:

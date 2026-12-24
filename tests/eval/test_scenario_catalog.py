@@ -227,7 +227,7 @@ def test_the_repo_validates_end_to_end() -> None:
 
     outcome = CliRunner().invoke(app, ["scenarios", "validate"])
     assert outcome.exit_code == 0, outcome.output
-    assert "scenarios: OK (64 scenarios, 5 suites)" in outcome.output
+    assert "scenarios: OK (64 scenarios, 6 suites)" in outcome.output
 
 
 def test_the_french_suite_holds_every_french_call() -> None:
@@ -236,3 +236,13 @@ def test_the_french_suite_holds_every_french_call() -> None:
     assert set(load_suite("fr").scenarios) == {scenario.id for scenario in french}
     assert {"booking", "cancel", "faq", "guardrail"} <= {scenario.family for scenario in french}
     assert not set(load_suite("full").scenarios) & {scenario.id for scenario in french}
+
+
+def test_the_phone_suite_is_eight_calls_from_the_full_suite() -> None:
+    scenarios = {scenario.id: scenario for scenario in _catalogue()}
+    phone = load_suite("sip-core")
+
+    assert len(phone.scenarios) == len(set(phone.scenarios)) == 8
+    assert set(phone.scenarios) <= set(load_suite("full").scenarios)
+    families = {scenarios[scenario_id].family for scenario_id in phone.scenarios}
+    assert families == {"booking", "reschedule", "cancel", "faq", "interruption", "guardrail"}

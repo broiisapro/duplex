@@ -87,6 +87,7 @@ SUITE_SIZES: Final[dict[str, int | None]] = {
     "concurrency": 8,
     "full": None,
     "fr": None,
+    "sip-core": 8,
 }
 
 _WEEKDAYS: Final = frozenset(
