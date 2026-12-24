@@ -59,12 +59,15 @@ function render(): void {
   button.textContent = inCall() ? "Hang up" : "Start a call";
   button.disabled = !inCall() && humanToken === "";
 
+  // Not the session's status line: that one is written for developers.
   byId("call-status").textContent =
     message !== ""
       ? message
-      : inCall()
-        ? state.statusLine
-        : humanToken === ""
+      : state.phase === "connecting"
+        ? "Connecting…"
+        : state.phase === "live"
+          ? "On the call. Speak whenever you like."
+          : humanToken === ""
           ? "Checking that you are human…"
           : "Ready. Your browser will ask for the microphone.";
 
