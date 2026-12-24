@@ -1,4 +1,4 @@
-"""Eval-script sessions in the fake-engine agent server (interfaces §1, K43).
+"""Eval-script sessions in the fake-engine agent server.
 
 The HTTP contract is exercised with the server's doubles (no models, no
 network); the script plumbing is exercised against the real ``EngineSet``

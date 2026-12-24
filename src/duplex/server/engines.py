@@ -1,8 +1,8 @@
-"""Engine access for the agent server (wave-04 interfaces.md §2).
+"""Engine access for the agent server.
 
-The engine factory belongs to the agent workstream: ``duplex.agent.factory``
-loads one shared :class:`~duplex.agent.factory.EngineSet` per process and
-wires one pipeline per session. This module is the server's single import
+The engine factory is part of the agent: ``duplex.agent.factory`` loads one
+shared :class:`~duplex.agent.factory.EngineSet` per process and wires one
+pipeline per session. This module is the server's single import
 point for both, plus the small :class:`EngineSetLike` shape the session
 manager needs, so the server never depends on the factory's internals.
 

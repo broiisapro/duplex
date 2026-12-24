@@ -1,6 +1,6 @@
 """The loopback transport's timing, backpressure and data-channel behaviour.
 
-The shared frozen semantics live in ``tests/contract/test_transport_contract.py``;
+What every transport must do is tested in ``tests/contract/test_transport_contract.py``;
 this module adds what only the loopback can show: the play-out schedule on the
 injected clock (the caller hears a frame at its play time, never earlier), the
 one-way latency option, a 60 s stream without drift, and the inbound queue's

@@ -1,4 +1,4 @@
-"""TurnTrace: the session's ``Tracer`` implementation (interfaces.md section 1).
+"""TurnTrace: the session's ``Tracer`` implementation.
 
 A session calls :meth:`TurnTrace.begin_turn` when a user turn opens, records
 named truth points with :meth:`TurnTrace.mark` (server monotonic nanoseconds
@@ -20,8 +20,8 @@ numbers are written to ``runs/<session_id>/trace.v1.json`` on
 ├── ``tool.call``         one per tool call, with masked arguments
 └── ``bargein.pause`` / ``bargein.cancel``  point spans
 
-**Stage definitions** (interfaces.md section 1, mirrored by the latency-budget
-table in :mod:`duplex_eval.budget`)::
+**Stage definitions** (the latency-budget table in :mod:`duplex_eval.budget` uses
+the same ones)::
 
     endpoint        = eot - speech_end
     eot_decision    = eot_detector_end - eot_detector_start   (inside endpoint)

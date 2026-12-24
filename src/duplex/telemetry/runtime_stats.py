@@ -2,7 +2,7 @@
 
 ``snapshot()`` is a pure read: it does not create tasks, does not touch a model
 thread and returns a plain dict ready to embed in ``GET /api/health``.  The
-agent server (another workstream) decides when to call it.
+agent server decides when to call it.
 
 ``rss_mb`` comes from :func:`resource.getrusage`, which reports the process's
 peak resident set size (bytes on macOS, kilobytes on Linux) -- no extra
