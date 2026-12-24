@@ -134,6 +134,8 @@ CLIENT_QUEUE_CAPACITY: Final = 16
 CONTROL_QUEUE_CAPACITY: Final = 16
 #: Safety valve: a model that keeps calling tools forever is cut off.
 MAX_TOOL_ROUNDS: Final = 8
+#: The transport hands over the caller's audio in frames of 20 ms.
+INBOUND_FRAME_NS: Final = 20_000_000
 #: How long a session waits for the caller's first frame or ``client.hello``.
 CALLER_JOIN_TIMEOUT_MS: Final = 5_000
 #: Every stage of the ``StagesMs`` model; only stages the tracer measured are sent.
@@ -162,7 +164,7 @@ class EventQueueMetrics:
 
 @dataclass(frozen=True, slots=True)
 class _BargeInDeadline:
-    """Control event: the 400 ms decision deadline of the current pause passed."""
+    """Control event: the decision deadline of the current pause passed."""
 
 
 class AgentSession:
@@ -557,7 +559,7 @@ class AgentSession:
             await self._finish_bargein(event)
 
     def _begin_bargein(self, event: SpeechStart) -> None:
-        """Pause playback immediately and arm the 400 ms decision deadline."""
+        """Pause playback immediately and arm the decision deadline."""
         self._playback.pause()  # stops forwarding and clears the transport queue
         now = self._clock.now_ns()  # the pause latency ends at clear_playback()
         latency_ms = max(0.0, (now - event.t_mono_ns) / 1_000_000)
@@ -591,7 +593,9 @@ class AgentSession:
         bargein = self._bargein
         if bargein is None:
             return
-        duration_s = max(0.0, (event.t_mono_ns - bargein.start_ns) / 1_000_000_000)
+        # Both times are the start of a frame, and the last frame is sound too.
+        sound_ns = event.t_mono_ns - bargein.start_ns + INBOUND_FRAME_NS
+        duration_s = max(0.0, sound_ns / 1_000_000_000)
         verdict = decide_at_speech_end(self._backchannels, bargein.last_text, duration_s)
         if verdict == "resume":
             self._reject_bargein(event.t_mono_ns)
@@ -599,7 +603,7 @@ class AgentSession:
             await self._confirm_bargein()
 
     async def _on_bargein_deadline(self) -> None:
-        """400 ms of caller speech: confirm unless the text is still a backchannel."""
+        """Time is up: confirm unless the text is still a backchannel."""
         bargein = self._bargein
         if bargein is None:
             return
@@ -614,7 +618,6 @@ class AgentSession:
         self._bargein = None
         self._cancel_decide_task()
         turn_id = self._machine.turn_id
-        self.bargeins_confirmed += 1
         self._tracer.mark("bargein.cancel", turn_id, self._clock.now_ns())
         started = self._clock.now_ns()
         await self._interrupt_active_turn("bargein")
@@ -623,6 +626,7 @@ class AgentSession:
         latency_ms = (self._clock.now_ns() - started) / 1_000_000
         self.last_cancel_latency_ms = latency_ms
         self.cancel_latencies_ms.append(latency_ms)
+        self.bargeins_confirmed += 1  # counted once the turn is really gone
 
     def _reject_bargein(self, speech_end_ns: int) -> None:
         """Resume the paused chunk and drop the backchannel's endpointer turn."""
@@ -656,6 +660,11 @@ class AgentSession:
         if bargein is None or event.t_mono_ns < bargein.start_ns:
             return
         bargein.last_text = event.text
+        # The first partial covers about a quarter second and is often a wrong
+        # guess. It is kept for the deadline and the end of the sound.
+        covered_ms = (event.t_mono_ns - bargein.start_ns) / 1_000_000
+        if covered_ms < self._config.bargein_words_after_ms:
+            return
         if event.text.strip() and not may_still_be_backchannel(event.text):
             await self._confirm_bargein()
 

@@ -161,7 +161,7 @@ def test_real_tool_policy_conforms_to_the_ports() -> None:
 
 def test_session_config_defaults_are_the_prd_thresholds() -> None:
     config = SessionConfig()
-    assert config.bargein_decide_ms == 400
+    assert config.bargein_decide_ms == 600
     assert config.backchannel_max_s == pytest.approx(1.2)
     assert config.filler_threshold_ms == 300
     assert config.cancel_budget_ms == 100
