@@ -141,18 +141,60 @@ def test_a_turn_lasts_until_the_end_of_its_last_frame() -> None:
     assert turn.duration_ms == pytest.approx(1000.0)
 
 
-async def test_a_gap_inside_a_turn_shows_in_the_loud_audio(
+def _with_gap(first: int, last: int) -> CallRecord:
+    """The one-second call with silence in place of the voice in these frames."""
+    record = _livekit_record()
+    record.frames[first:last] = [
+        replace(frame, rms_dbfs=-90.0) for frame in record.frames[first:last]
+    ]
+    return record
+
+
+async def test_400_ms_of_silence_inside_a_turn_fail(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Silence in place of 200 ms of voice leaves the turn's length as it was."""
-    record = _livekit_record()
-    record.frames[20:30] = [replace(frame, rms_dbfs=-90.0) for frame in record.frames[20:30]]
+    """The turn's length stays as it was, and here every word is still heard."""
     stats = replace(_stats(t0=1000.0), heard_ms_by_turn={0: 1000.0}, loud_ms_by_turn={0: 1000.0})
-    report = await _livekit_roundtrip(monkeypatch, tmp_path, record, stats)
+    report = await _livekit_roundtrip(monkeypatch, tmp_path, _with_gap(15, 35), stats)
+    assert report.wer == 0.0
     assert report.duration_error == pytest.approx(0.0)
-    assert report.turns[0].sent_loud_ms == pytest.approx(1000.0)
-    assert report.turns[0].received_loud_ms == pytest.approx(800.0)
-    assert report.table()[-1].split()[-3:] == ["1000", "800", "-20.0%"]
+    assert not report.passed
+    assert "FAIL" in report.line()
+    assert report.failures[0].reason == "40.0% of the loud audio is missing"
+    assert report.table()[-1].split()[-3:] == ["1000", "600", "-40.0%"]
+
+
+async def test_the_opening_turn_is_not_checked_for_missing_audio(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The caller may join after it starts, which is no gap."""
+    record = _with_gap(0, 10)
+    record.utterances = [
+        replace(record.utterances[0], first_sample_ns=2_000_000_000, last_sample_ns=3_000_000_000)
+    ]
+    stats = replace(_stats(t0=1000.0), loud_ms_by_turn={0: 1000.0})
+    report = await _livekit_roundtrip(monkeypatch, tmp_path, record, stats)
+    assert report.failures == []
+    assert any("opening turn skipped" in note for note in report.notes)
+
+
+@pytest.mark.parametrize(
+    ("sent_ms", "heard_ms", "passes"),
+    [
+        (6620.0, 6380.0, True),  # the largest loss of a good real call, 3.6 %
+        (6000.0, 5700.0, True),  # exactly 5 %
+        (6000.0, 5680.0, False),
+        (6000.0, 0.0, False),
+        (6000.0, 6400.0, True),  # nothing is missing
+        (0.0, 0.0, True),  # nothing to lose
+    ],
+)
+async def test_a_turn_may_lose_up_to_five_percent_of_its_loud_audio(
+    sent_ms: float, heard_ms: float, passes: bool
+) -> None:
+    turn = replace(_said(1000.0), loud_ms=heard_ms, sent_loud_ms=sent_ms)
+    report = await evaluate([turn], hypotheses=["We are open."], expected_ms=[1000.0])
+    assert report.passed is passes, report.failures
 
 
 def test_a_turn_with_unplayed_text_is_interrupted() -> None:

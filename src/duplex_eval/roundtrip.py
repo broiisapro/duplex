@@ -4,7 +4,7 @@ This is the check ORCHESTRATOR's "what verified means" asks for: it catches
 sample-rate and format bugs on the agent's outbound path -- chipmunk audio
 (played at the wrong rate), slow audio, clipped or dropped audio.
 
-Two measurements:
+Three measurements:
 
 * **intelligibility** -- the received agent audio is transcribed with an ASR
   and compared with the text the agent says it played (``agent.text``), via
@@ -17,6 +17,10 @@ Two measurements:
   audible frame, by the same -45 dBFS rule as here. A voice adds silence around
   its words that ``played_ms`` counts and a caller can't hear. The tolerance is
   2%.
+
+* **gaps** -- silence in place of voice inside a turn doesn't change its length,
+  so the amount of loud audio is compared as well (``loud_ms``, LiveKit only).
+  More than 5% missing fails the turn.
 
 The command prints exactly one summary line::
 
@@ -54,6 +58,7 @@ __all__ = [
     "DEFAULT_WER_MAX",
     "DURATION_TOLERANCE",
     "FAKE_TTS_MS_PER_WORD",
+    "LOUD_LOSS_MAX",
     "RoundtripReport",
     "TurnAudio",
     "TurnCheck",
@@ -71,6 +76,9 @@ __all__ = [
 DEFAULT_WER_MAX: Final = 0.10
 #: Duration gate (PRD roundtrip check).
 DURATION_TOLERANCE: Final = 0.02
+#: Largest share of a turn's loud audio that may be missing. Good calls with the
+#: real models lost up to 3.6 %.
+LOUD_LOSS_MAX: Final = 0.05
 #: FakeTTS cadence: 60 ms of audio per word.
 FAKE_TTS_MS_PER_WORD: Final = 60.0
 #: Silence threshold for segmenting the agent's audio into turns.
@@ -372,7 +380,8 @@ async def evaluate(
 
     The report passes only when the length was measured, every measured turn is
     within ``tolerance`` and so is the total: a long turn can't make up for a
-    short one. Interrupted turns are left out, because their text and length
+    short one. No turn may miss more than :data:`LOUD_LOSS_MAX` of its loud
+    audio either. Interrupted turns are left out, because their text and length
     don't say what the caller should have heard.
     """
     if hypotheses is not None and len(hypotheses) != len(turns):
@@ -388,6 +397,7 @@ async def evaluate(
     references: list[str] = []
     measured: list[str] = []
     lengths_ok = True
+    gaps_ok = True
     received_total = 0.0
     expected_total = 0.0
     all_notes = list(notes or [])
@@ -417,6 +427,11 @@ async def evaluate(
             reasons.append(f"WER {wer * 100:.1f}%")
         if error is not None and not length_ok:
             reasons.append(f"duration off by {error * 100:+.1f}%")
+        if turn.sent_loud_ms and turn.loud_ms is not None:
+            lost = (turn.sent_loud_ms - turn.loud_ms) / turn.sent_loud_ms
+            if lost > LOUD_LOSS_MAX:
+                gaps_ok = False
+                reasons.append(f"{lost * 100:.1f}% of the loud audio is missing")
         checks.append(
             TurnCheck(
                 turn_id=turn.turn_id,
@@ -449,6 +464,7 @@ async def evaluate(
     passed = (
         overall_wer <= wer_max
         and lengths_ok
+        and gaps_ok
         and aggregate_error is not None
         and abs(aggregate_error) <= tolerance
     )
@@ -673,15 +689,17 @@ async def run_roundtrip(
             )
             sent_loud = stats.loud_ms_by_turn if stats is not None else {}
             for turn in call_turns:
-                loud_ms = sent_loud.get(turn.turn_id) if turn.turn_id is not None else None
-                turns.append(replace(turn, sent_loud_ms=loud_ms))
                 opening = caller_speech_ns is not None and turn.start_ns < caller_speech_ns
+                known = turn.turn_id is not None and not opening
+                loud_ms = sent_loud.get(turn.turn_id or 0) if known else None
+                turns.append(replace(turn, sent_loud_ms=loud_ms))
                 if opening:
                     # The disclosure starts as soon as the server session
                     # exists; the caller may miss its first milliseconds while
-                    # joining. Its WER is still checked, its duration is not.
+                    # joining. Its WER is still checked, its duration and its
+                    # loud audio are not.
                     notes.append(
-                        "opening turn skipped for duration: it can start before the "
+                        "opening turn skipped for duration and gaps: it can start before the "
                         "caller's subscription completes"
                     )
                     expected.append(None)
