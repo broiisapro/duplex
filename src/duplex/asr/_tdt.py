@@ -8,6 +8,9 @@ round trip per token instead of three per step. The tokens are the same.
 The model knows 25 European languages and writes some short sounds, "mm-hm" for
 one, in Cyrillic. :func:`latin_tokens` finds the tokens that can be used without
 leaving the Latin alphabet.
+
+It also hears the hums people make while they listen as "Ma'am" or "M M.". The
+first word of a turn therefore leans a little towards them (:func:`hum_tokens`).
 """
 
 from __future__ import annotations
@@ -17,10 +20,21 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-__all__ = ["DEFAULT_LOOKAHEAD", "GreedyWalk", "greedy_text", "latin_tokens"]
+__all__ = [
+    "DEFAULT_LOOKAHEAD",
+    "HUM_BONUS",
+    "GreedyWalk",
+    "greedy_text",
+    "hum_tokens",
+    "latin_tokens",
+]
 
 #: Encoder frames (80 ms each) scored per round trip.
 DEFAULT_LOOKAHEAD: Final = 8
+#: Added to the score of a token that starts or continues a hum. With 2, "Um, no."
+#: began to turn into "Mm-hmm."; with 1, one of 141 other short clips changed.
+HUM_BONUS: Final = 1.0
+_HUMS: Final = (" Mm-hmm", " Mm-hm", " Mmhm", " Uh-huh", " Aha", " Mm")
 
 
 @dataclass(slots=True)
@@ -76,6 +90,18 @@ def latin_tokens(vocabulary: Sequence[str]) -> list[bool]:
     ] + [True]
 
 
+def hum_tokens(vocabulary: Sequence[str], said: str) -> list[int]:
+    """The tokens that continue ``said``, the turn's tokens so far, to a hum."""
+    said = said.replace("▁", " ")
+    if not any(hum.startswith(said) for hum in _HUMS):
+        return []
+    return [
+        index
+        for index, token in enumerate(vocabulary)
+        if token and any(hum.startswith(said + token.replace("▁", " ")) for hum in _HUMS)
+    ]
+
+
 def greedy_text(
     model: Any,
     features: Any,
@@ -83,18 +109,22 @@ def greedy_text(
     *,
     lookahead: int = DEFAULT_LOOKAHEAD,
     allowed: Any = None,
+    hum_bonus: Callable[[str], Any] | None = None,
     stop: Callable[[], bool] | None = None,
 ) -> str:
     """Decode one utterance's encoder output (batch of one) to text.
 
     ``allowed`` is a boolean array over the tokens and the blank; the others are
-    never chosen. ``stop`` is asked before every round trip; the text so far is returned.
+    never chosen. ``hum_bonus`` gives an array to add to the token scores for the
+    tokens so far, or None; it decides between words, never between a word and
+    silence. ``stop`` is asked before every round trip; the text so far is returned.
     """
     import mlx.core as mx
     from parakeet_mlx import tokenizer
 
     walk = GreedyWalk(length, len(model.vocabulary), model.durations, model.max_symbols)
     found: list[int] = []
+    said = ""
     encoded = model.joint.enc(features)
     output, state = model.decoder(None, None)
     while not walk.done and not (stop is not None and stop()):
@@ -107,9 +137,14 @@ def greedy_text(
         token_scores = scores[:, : walk.blank + 1]
         if allowed is not None:
             token_scores = mx.where(allowed, token_scores, -mx.inf)
+        choice = mx.argmax(token_scores, axis=-1)
+        bonus = hum_bonus(said) if hum_bonus is not None else None
+        if bonus is not None:
+            word = mx.argmax(token_scores[:, : walk.blank] + bonus, axis=-1)
+            choice = mx.where(choice == walk.blank, choice, word)
         best: Any = mx.stack(
             [
-                mx.argmax(token_scores, axis=-1),
+                choice,
                 mx.argmax(scores[:, walk.blank + 1 :], axis=-1),
             ]
         )
@@ -117,6 +152,7 @@ def greedy_text(
         token = walk.advance(tokens, decisions)
         if token is not None:
             found.append(token)
+            said += model.vocabulary[token]
             hidden = tuple(part.astype(features.dtype) for part in state)
             output, state = model.decoder(mx.array([[token]]), hidden)
     return str(tokenizer.decode(found, model.vocabulary)).strip()
