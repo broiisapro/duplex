@@ -6,10 +6,12 @@ import re
 
 import pytest
 
+from duplex.agent.claims import is_completion_claim
 from duplex.agent.prompts import (
     DISCLOSURE_TEXT,
     EMERGENCY_TEXT,
     FILLER_TEXT,
+    NO_REPLY_TEXT,
     RECORDING_NOTICE,
     system_prompt,
 )
@@ -41,6 +43,13 @@ def test_disclosure_text_is_exact() -> None:
 def test_filler_and_recording_notice_are_exact() -> None:
     assert FILLER_TEXT == "One moment, let me check."
     assert RECORDING_NOTICE == "This call is now being recorded."
+
+
+def test_no_reply_text_asks_again_and_claims_nothing() -> None:
+    assert NO_REPLY_TEXT.endswith("?")
+    assert len(NO_REPLY_TEXT.split()) <= 12
+    assert not re.search(r"\b(book|confirm|cancel|appointment)", NO_REPLY_TEXT.lower())
+    assert not is_completion_claim(NO_REPLY_TEXT)
 
 
 def test_emergency_text_sends_the_caller_to_emergency_services() -> None:
