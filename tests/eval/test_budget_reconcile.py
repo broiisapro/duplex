@@ -28,6 +28,7 @@ from duplex_eval.budget import (
     BudgetError,
     BudgetReconcileError,
     budget_table,
+    readme_budget,
     render_markdown,
     stages_from_marks,
 )
@@ -405,3 +406,147 @@ def test_budget_reads_a_record_saved_by_the_records_module(tmp_path: Path) -> No
     assert row.residual_ms == 45.0
     assert row.within_tolerance is True
     assert table.reconciles is True
+
+
+# --- time per stage for the README -------------------------------------------
+
+#: Sums to 1000 ms (``eot_decision`` is inside ``endpoint``).
+README_STAGES = {
+    "endpoint": 250.0,
+    "eot_decision": 35.0,
+    "asr_final": 50.0,
+    "llm_ttft": 600.0,
+    "tts_first_audio": 95.0,
+    "first_frame_out": 5.0,
+}
+
+
+def _events_run(
+    tmp_path: Path,
+    turns: list[tuple[str, float]],
+    *,
+    metrics_per_turn: int = 1,
+) -> Path:
+    """A run whose turns are ``(utterance kind, caller voice-to-voice ms)``.
+
+    The server side is :data:`README_STAGES` for every turn, sent as the
+    ``turn.metrics`` events a real run records.
+    """
+    (tmp_path / "summary.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "eval-summary.v1",
+                "run_id": "readme-budget",
+                "git_sha": "0" * 40,
+                "engines": {"asr": "parakeet", "llm": "mlx", "tts": "kokoro"},
+                "suite": "budget-sample",
+                "n_scenarios": 1,
+            }
+        )
+    )
+    utterances: list[dict[str, Any]] = []
+    frames: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = []
+    for index, (kind, v2v_ms) in enumerate(turns):
+        end = (index + 1) * 10_000 * MS
+        utterances.append(
+            {
+                "index": index,
+                "text": "hello",
+                "kind": kind,
+                "first_sample_ns": end - 500 * MS,
+                "last_sample_ns": end,
+            }
+        )
+        frames.append(
+            {
+                "t_ns": end + int(v2v_ms * MS),
+                "rms_dbfs": -20.0,
+                "n_samples": 480,
+                "sample_rate": 24_000,
+            }
+        )
+        event = {
+            "type": "turn.metrics",
+            "turn_id": index + 1,
+            "interrupted": False,
+            "stages_ms": README_STAGES,
+        }
+        events.extend({"t_ns": end + 2_000 * MS, "event": event} for _ in range(metrics_per_turn))
+    record = {
+        "session_id": "s-1",
+        "utterances": utterances,
+        "frames": frames,
+        "events": events,
+    }
+    (tmp_path / "calls").mkdir()
+    (tmp_path / "calls" / "call.json").write_text(json.dumps(record))
+    return tmp_path
+
+
+def test_stages_within_15_percent_of_the_measured_total_pass(tmp_path: Path) -> None:
+    # 1000 ms of stages in 1170 ms measured: 14.5 % apart.
+    table = budget_table(_events_run(tmp_path, [("turn", 1170.0)] * 3))
+
+    section, problem = readme_budget(table)
+
+    assert problem is None
+    for label in ("endpoint", "asr_final", "llm_ttft", "tts_first_audio", "first_frame_out"):
+        assert f"| {label} | " in section
+    assert "| residual(transport+jitter) | 170.0 | 170.0 |" in section
+    assert "| all stages | 1000.0 | 1000.0 |" in section
+    assert "| measured total | 1170.0 | 1170.0 |" in section
+    assert "14.5% apart (limit 15%)" in section
+
+
+@pytest.mark.parametrize("measured", [1200.0, 850.0], ids=["too little", "too much"])
+def test_stages_further_than_15_percent_from_the_total_fail(
+    tmp_path: Path, measured: float
+) -> None:
+    table = budget_table(_events_run(tmp_path, [("turn", measured)] * 3))
+
+    section, problem = readme_budget(table)
+
+    assert problem is not None
+    assert "do not add up" in problem
+    assert f"| measured total | {measured:.1f} |" in section
+
+
+def test_one_slow_turn_is_counted_and_does_not_fail_the_table(tmp_path: Path) -> None:
+    table = budget_table(_events_run(tmp_path, [("turn", 1040.0)] * 4 + [("turn", 3000.0)]))
+
+    section, problem = readme_budget(table)
+
+    assert problem is None
+    assert "4 of 5 turns" in section
+
+
+def test_answers_to_interruptions_are_left_out_of_the_table(tmp_path: Path) -> None:
+    # The old reply may still be playing, so 20 ms is not a voice-to-voice time.
+    turns = [("turn", 1040.0), ("interruption", 20.0), ("interruption", 20.0)]
+    table = budget_table(_events_run(tmp_path, turns))
+
+    section, problem = readme_budget(table)
+
+    assert problem is None
+    assert "Over 1 turns" in section
+    assert "| measured total | 1040.0 |" in section
+
+
+def test_a_turn_reported_twice_is_counted_once(tmp_path: Path) -> None:
+    turns = [("turn", 1040.0), ("turn", 1040.0)]
+
+    table = budget_table(_events_run(tmp_path, turns, metrics_per_turn=2))
+
+    assert [row.turn_id for row in table.turns] == [1, 2]
+    assert not table.issues
+
+
+def test_a_run_without_per_turn_timings_cannot_pass(tmp_path: Path) -> None:
+    table = budget_table(_events_run(tmp_path, []))
+
+    section, problem = readme_budget(table)
+
+    assert problem is not None
+    assert "no turn has both" in problem
+    assert section == ""

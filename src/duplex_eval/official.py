@@ -208,8 +208,8 @@ def plan_steps(out: Path) -> tuple[Step, ...]:
         ),
         Step(
             "readme-table",
-            "README table",
-            ("report", str(full), "--readme"),
+            "README tables",
+            ("report", str(full), "--readme", "--budget"),
             measures=True,
             needs=full / "summary.json",
             extra=("--asr-bench", asr_bench),
@@ -324,9 +324,10 @@ def _page(
             lines.append(f"- {result.step.title}:")
             lines.extend(f"  - {line}" for line in result.lines)
 
-    table = next((r for r in results if r.step.key == "readme-table" and r.ok), None)
-    if table is not None:
-        lines.extend(["", "## README table", "", table.output.strip()])
+    # Shown even when the step failed: the figures say by how much.
+    tables = next((r for r in results if r.step.key == "readme-table" and r.output.strip()), None)
+    if tables is not None:
+        lines.extend(["", "## README tables", "", tables.output.strip()])
 
     lines.extend(
         [
