@@ -18,6 +18,7 @@ from duplex.audio.levels import windowed_dbfs
 from duplex.core.cancel import CancelToken
 from duplex.models.host import ModelHost
 from duplex.models.registry import registry_from_env
+from duplex.testing.fakes import FakeTTS
 from duplex.tts import voice_for
 from duplex.tts.kokoro_mlx import DEFAULT_ALLOWLIST_PATH, KokoroTTS, load_allowlist
 
@@ -55,6 +56,10 @@ def test_allowlist_equals_the_lock_voice_files() -> None:
     assert set(allowlist) == lock_voice_ids()
     assert allowlist[0] == "af_heart"
     assert len(allowlist) == len(set(allowlist))
+
+
+def test_the_fake_engine_has_the_same_voices() -> None:
+    assert set(FakeTTS().voices()) == set(load_allowlist())
 
 
 @pytest.mark.parametrize(

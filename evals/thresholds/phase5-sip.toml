@@ -1,0 +1,8 @@
+# Pass thresholds for `duplex-eval check` on the phone suite (`sip-core`): all
+# eight calls run, every call completes, and at least 75% succeed.
+#
+# These are the maintainer's gates. They change only with the maintainer's
+# approval, and never to make a particular run pass.
+scenarios_min = 8
+session_leaks_max = 0
+task_success_min = 0.75

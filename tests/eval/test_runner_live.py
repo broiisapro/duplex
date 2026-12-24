@@ -13,6 +13,8 @@ import contextlib
 import json
 import os
 import socket
+import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +31,7 @@ from duplex.models.gpu_lock import GpuLock
 from duplex.schemas.scenario import Scenario
 from duplex.testing.fakes import ScriptedProvider
 from duplex_eval.cli import app as duplex_eval_app
-from duplex_eval.loopback_caller import LineASR, LoopbackEngines, fake_engines_for
+from duplex_eval.loopback_caller import LineASR, LoopbackEngines, SlowClock, fake_engines_for
 from duplex_eval.runner import (
     DEFAULT_EXPORT_DIR,
     RunError,
@@ -40,6 +42,7 @@ from duplex_eval.runner import (
     parse_only,
     run_suite,
     select_scenarios,
+    validate_options,
 )
 from duplex_eval.synth import CallerSynth, FakeCallerSynth
 
@@ -480,3 +483,65 @@ async def test_faq_hours_with_the_live_local_model(tmp_path: Path) -> None:
     )
     # More than the fixed opening: the model answered the question.
     assert "open" in said.lower()
+
+
+# --- on a slow computer ------------------------------------------------------
+
+
+async def test_a_slow_clock_stretches_every_wait() -> None:
+    clock = SlowClock(5)
+    started, on_clock = time.monotonic(), clock.now_ns()
+    await clock.sleep(0.02)
+    await clock.sleep_until(clock.now_ns() + 20_000_000)
+    real = time.monotonic() - started
+    assert real >= 0.2
+    assert (clock.now_ns() - on_clock) / 1e9 == pytest.approx(real / 5, rel=0.1)
+
+
+class _SlowModel(ScriptedProvider):
+    """A model that needs 12 seconds for an answer; after 10 a turn is given up."""
+
+    async def stream(self, *args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(12)
+        async for event in super().stream(*args, **kwargs):
+            yield event
+
+
+@pytest.mark.slow
+async def test_a_slow_model_is_in_time_on_a_slow_clock(tmp_path: Path) -> None:
+    options = RunOptions(
+        suite="ci",
+        only=("guardrail_off_domain_weather",),
+        engines="fake",
+        llm="mlx",
+        transport="loopback",
+        slowdown=1.5,
+        out=tmp_path / "slow",
+        clinic_url=_free_url(),
+    )
+
+    def model() -> ScriptedProvider:
+        text = "I can only help with the clinic, sorry."
+        return _SlowModel([[TextDelta(text=text), Done(usage={}, finish_reason="stop")]])
+
+    result = await run_suite(
+        options,
+        synth=CallerSynth(None, tmp_path / "synth", export_dir=DEFAULT_EXPORT_DIR),
+        live_llm_factory=model,
+    )
+    assert result.lines()[0] == "SUITE ci: 1/1 PASS"
+    # Nobody can take its times for the agent's.
+    assert result.summary.run_id == "ci-s1234-l1-1.5x-slower"
+    assert any("slower than real time" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"slowdown": 0.5}, "at least 1"),
+        ({"slowdown": 2, "transport": "livekit"}, "--transport loopback"),
+    ],
+)
+def test_impossible_slowdowns_are_refused(changes: dict[str, Any], message: str) -> None:
+    with pytest.raises(RunError, match=message):
+        validate_options(replace(RunOptions(suite="ci", transport="loopback"), **changes))
