@@ -42,6 +42,8 @@ STATS_KEYS = {
     "host_queue_wait_p95_ms",
     "loop_lag_p99_ms",
     "rss_mb",
+    "open_files",
+    "tasks",
     "turns",
 }
 
@@ -109,6 +111,8 @@ async def test_a_live_session_reports_the_exact_interface_shape(
     assert body["host_queue_wait_p95_ms"] == {"asr": 0.0, "llm": 0.0, "tts": 0.0}
     assert body["loop_lag_p99_ms"] == 0.0
     assert body["rss_mb"] > 0.0
+    assert body["open_files"] > 0
+    assert body["tasks"] > 0
     assert body["turns"] == []
 
 
@@ -186,9 +190,17 @@ async def test_health_reports_the_runtime_block(
     await client.post("/api/session", json={})
     body = (await client.get("/api/health")).json()
     assert set(body) >= {"ok", "models", "sessions", "runtime"}
-    assert set(body["runtime"]) == {"rss_mb", "loop_lag_p99_ms", "sessions_active"}
+    assert set(body["runtime"]) == {
+        "rss_mb",
+        "open_files",
+        "tasks",
+        "loop_lag_p99_ms",
+        "sessions_active",
+    }
     assert body["runtime"]["sessions_active"] == 1
     assert body["runtime"]["rss_mb"] > 0.0
+    assert body["runtime"]["open_files"] > 0
+    assert body["runtime"]["tasks"] > 0
     assert body["runtime"]["loop_lag_p99_ms"] == 0.0
 
 

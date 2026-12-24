@@ -109,9 +109,15 @@ class SessionResponseBody(BaseModel):
 
 
 class RuntimeHealthBody(BaseModel):
-    """The process's runtime numbers inside ``GET /api/health``."""
+    """The process's runtime numbers inside ``GET /api/health``.
+
+    When no call runs, ``open_files`` and ``tasks`` return to where they started,
+    unless something leaks.
+    """
 
     rss_mb: float
+    open_files: int = 0
+    tasks: int = 0
     loop_lag_p99_ms: float
     sessions_active: int
 
@@ -154,6 +160,8 @@ class SessionStatsBody(BaseModel):
     host_queue_wait_p95_ms: dict[str, float]
     loop_lag_p99_ms: float
     rss_mb: float
+    open_files: int = 0
+    tasks: int = 0
     turns: list[TurnStatsBody]
 
 

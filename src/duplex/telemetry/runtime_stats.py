@@ -13,6 +13,8 @@ its rolling window.
 
 from __future__ import annotations
 
+import asyncio
+import os
 import resource
 import sys
 from collections.abc import Callable, Mapping
@@ -21,7 +23,14 @@ from typing import Protocol, TypedDict
 from duplex.models.host import HostStats
 from duplex.telemetry.loop_lag import LoopLagMonitor, LoopLagStats
 
-__all__ = ["ModelHostSnapshot", "RuntimeSnapshot", "process_rss_mb", "snapshot"]
+__all__ = [
+    "ModelHostSnapshot",
+    "RuntimeSnapshot",
+    "open_file_count",
+    "process_rss_mb",
+    "snapshot",
+    "task_count",
+]
 
 
 class LoopLagSnapshot(TypedDict):
@@ -41,10 +50,12 @@ class ModelHostSnapshot(TypedDict):
 
 
 class RuntimeSnapshot(TypedDict):
-    """The whole snapshot: loop lag, memory, sessions and model hosts."""
+    """The whole snapshot: loop lag, memory, open files, tasks, sessions and model hosts."""
 
     loop_lag_ms: LoopLagSnapshot
     rss_mb: float
+    open_files: int
+    tasks: int
     open_sessions: int
     modelhost: dict[str, ModelHostSnapshot]
 
@@ -63,6 +74,19 @@ def process_rss_mb() -> float:
     else:
         rss /= 1024
     return round(rss, 1)
+
+
+def open_file_count() -> int:
+    """How many files, sockets and pipes the process has open now."""
+    return len(os.listdir("/dev/fd")) - 1  # listing the folder opens it
+
+
+def task_count() -> int:
+    """How many asyncio tasks of the running loop haven't finished (0 without one)."""
+    try:
+        return len(asyncio.all_tasks())
+    except RuntimeError:
+        return 0
 
 
 def snapshot(
@@ -91,6 +115,8 @@ def snapshot(
     return {
         "loop_lag_ms": {"p50": stats.p50_ms, "p99": stats.p99_ms, "max": stats.max_ms},
         "rss_mb": process_rss_mb(),
+        "open_files": open_file_count(),
+        "tasks": task_count(),
         "open_sessions": int(sessions),
         "modelhost": hosts,
     }
