@@ -5,8 +5,10 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
 from duplex.config_ports import (
     MAX_PORT_BASE,
@@ -17,10 +19,13 @@ from duplex.config_ports import (
 
 ROOT = Path(__file__).resolve().parents[1]
 PORTS_SH = ROOT / "infra" / "ports.sh"
-CI_PORT_BASE_SH = ROOT / "infra" / "ci-port-base.sh"
+CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 
 # The highest derived port is base + 882 (LiveKit ICE/UDP): 65535.
 HIGHEST_OFFSET = 882
+
+# The start of Linux's default range for outgoing connections.
+LINUX_FIRST_EPHEMERAL_PORT = 32768
 
 # base -> expected ports (LIVEKIT_SIGNAL, LIVEKIT_TCP, LIVEKIT_UDP, AGENT,
 # CLINIC, WEB, OTLP_GRPC, JAEGER_UI)
@@ -128,67 +133,32 @@ def test_shell_rejects_invalid_base(bad: str) -> None:
     assert "DUPLEX_PORT_BASE" in result.stderr
 
 
-def _run_ci_port_base(**overrides: str) -> subprocess.CompletedProcess[str]:
-    env = {key: value for key, value in os.environ.items() if key not in overrides}
-    env.pop("RUNNER_NAME", None)
-    env.pop("GITHUB_RUN_ID", None)
-    env.update(overrides)
-    return subprocess.run(
-        ["/bin/sh", str(CI_PORT_BASE_SH)],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=False,
-    )
+def _ci_jobs() -> dict[str, dict[str, Any]]:
+    jobs: dict[str, dict[str, Any]] = yaml.safe_load(CI_WORKFLOW.read_text())["jobs"]
+    return jobs
 
 
-@pytest.mark.parametrize("number", [1, 2, 3, 4])
-def test_ci_port_base_per_runner(number: int) -> None:
-    """duplex-mac-<N> runs one job at a time: base = 20000 + N * 1000."""
-    result = _run_ci_port_base(RUNNER_NAME=f"duplex-mac-{number}", GITHUB_RUN_ID="987654")
-    assert result.returncode == 0
-    assert result.stdout.strip() == str(20000 + number * 1000)
+def test_ci_jobs_that_start_the_stack_use_ports_no_connection_can_hold() -> None:
+    """Linux hands out ports from 32768 up to outgoing connections."""
+    stack_jobs = {
+        name: job
+        for name, job in _ci_jobs().items()
+        if any("make infra-up" in step.get("run", "") for step in job["steps"])
+    }
+    assert set(stack_jobs) == {"e2e-fake", "web"}
+    for job in stack_jobs.values():
+        base = port_base_from_env(job["env"])
+        assert base is not None
+        ports = resolve_ports(base).port_env().values()
+        assert min(ports) >= 1024
+        assert max(ports) < LINUX_FIRST_EPHEMERAL_PORT
 
 
-@pytest.mark.parametrize(
-    ("runner_name", "run_id"),
-    [
-        ("some-other-runner", "987654"),
-        ("macos-arm64", "1"),
-        ("", "42"),
-    ],
-    ids=["other-runner", "hosted-fallback", "unset-runner"],
-)
-def test_ci_port_base_falls_back_for_other_runners(runner_name: str, run_id: str) -> None:
-    """Any non-matching runner name falls back to the run-id formula."""
-    result = _run_ci_port_base(RUNNER_NAME=runner_name, GITHUB_RUN_ID=run_id)
-    assert result.returncode == 0
-    assert result.stdout.strip() == str(30000 + (int(run_id) % 30) * 1000)
-
-
-@pytest.mark.parametrize("runner_name", ["duplex-mac-", "duplex-mac-x", "duplex-mac-1x"])
-def test_ci_port_base_malformed_suffix_falls_back(runner_name: str) -> None:
-    result = _run_ci_port_base(RUNNER_NAME=runner_name, GITHUB_RUN_ID="42")
-    assert result.returncode == 0
-    assert result.stdout.strip() == str(30000 + (42 % 30) * 1000)
-
-
-def test_ci_port_base_never_exceeds_max_base() -> None:
-    """Every base the script can print keeps the highest port below 65536."""
-    candidates = [
-        _run_ci_port_base(RUNNER_NAME=f"duplex-mac-{number}", GITHUB_RUN_ID="1")
-        for number in range(1, 45)
-    ]
-    candidates += [
-        _run_ci_port_base(RUNNER_NAME="other", GITHUB_RUN_ID=str(run_id)) for run_id in range(30)
-    ]
-    for result in candidates:
-        assert result.returncode == 0, result.stderr
-        base = int(result.stdout.strip())
-        assert base + HIGHEST_OFFSET <= 65535
-
-
-def test_ci_port_base_rejects_bases_above_max() -> None:
-    result = _run_ci_port_base(RUNNER_NAME="duplex-mac-45", GITHUB_RUN_ID="1")
-    assert result.returncode == 1
-    assert "exceeds 64653" in result.stderr
+def test_ci_required_job_waits_for_every_other_job() -> None:
+    """A job left out of ``required`` could fail without stopping a merge."""
+    jobs = _ci_jobs()
+    others = set(jobs) - {"required"}
+    assert others == {"lint", "test-unit", "e2e-fake", "web"}
+    assert set(jobs["required"]["needs"]) == others
+    assert "always()" in jobs["required"]["if"]
+    assert f"length == {len(others)}" in jobs["required"]["steps"][0]["run"]

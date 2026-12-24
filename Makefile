@@ -18,18 +18,20 @@ setup:
 	$(UV) sync --all-packages
 	@command -v corepack >/dev/null 2>&1 || { echo "setup: corepack not found on PATH - install Node 22 via fnm (see .node-version)"; exit 1; }
 	corepack enable
-	$(PNPM) -C web install --frozen-lockfile
+	cd web && $(PNPM) install --frozen-lockfile
 	@echo "setup: Python workspace and web app ready"
 
 # Lint and type-check the Python workspace and the web app, and fail when the
 # committed JSON schemas or generated web types have drifted from the models.
+# mypy checks for macOS everywhere, because that is where the agent runs: on
+# Linux it would call the Apple-only branches unreachable.
 lint:
 	$(UV) run ruff check .
 	$(UV) run ruff format --check .
-	$(UV) run mypy
+	$(UV) run mypy --platform darwin
 	@if [ ! -d web/node_modules ]; then echo "lint: web dependencies are missing - run 'make setup' first"; exit 1; fi
-	$(PNPM) -C web typecheck
-	$(PNPM) -C web lint
+	cd web && $(PNPM) typecheck
+	cd web && $(PNPM) lint
 	$(MAKE) --no-print-directory schemas-check
 
 # Unit tests. Fake/mocked engines only: no MLX models needed, safe on CI.
@@ -42,10 +44,10 @@ test-mlx:
 
 # Type-check, lint, test and build the web app.
 web:
-	$(PNPM) -C web typecheck
-	$(PNPM) -C web lint
-	$(PNPM) -C web test
-	$(PNPM) -C web build
+	cd web && $(PNPM) typecheck
+	cd web && $(PNPM) lint
+	cd web && $(PNPM) test
+	cd web && $(PNPM) build
 
 # Start the LiveKit + Jaeger stack for DUPLEX_PORT_BASE (default ports when unset)
 # and wait for both healthchecks (90 s). Prints exactly:
@@ -97,9 +99,9 @@ e2e-fake:
 schemas:
 	@mkdir -p web/src/gen
 	$(UV) run python -m duplex.schemas.export
-	$(PNPM) -C web exec json2ts -i ../schemas/events.v1.json -o src/gen/events.ts --bannerComment "$(SCHEMA_BANNER)"
-	$(PNPM) -C web exec json2ts -i ../schemas/trace.v1.json -o src/gen/trace.ts --bannerComment "$(SCHEMA_BANNER)"
-	$(PNPM) -C web exec json2ts -i ../schemas/eval-summary.v1.json -o src/gen/eval-summary.ts --bannerComment "$(SCHEMA_BANNER)"
+	cd web && $(PNPM) exec json2ts -i ../schemas/events.v1.json -o src/gen/events.ts --bannerComment "$(SCHEMA_BANNER)"
+	cd web && $(PNPM) exec json2ts -i ../schemas/trace.v1.json -o src/gen/trace.ts --bannerComment "$(SCHEMA_BANNER)"
+	cd web && $(PNPM) exec json2ts -i ../schemas/eval-summary.v1.json -o src/gen/eval-summary.ts --bannerComment "$(SCHEMA_BANNER)"
 
 # Fail when schemas/*.json or web/src/gen/ differ from a fresh `make schemas`.
 # Part of `make lint`, so CI's lint job fails on drift.
