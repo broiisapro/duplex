@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from duplex.tools.answers import spoken_time
 from duplex.tools.policy import PolicyDecision, ToolPolicy, TurnContext
 
 SEARCHED_READ_BACK = (
@@ -318,3 +319,36 @@ def test_may_i_is_not_the_month_of_may() -> None:
     assert ask_to_confirm(policy, 1, read, "Yes, please.") is None
     other = read.replace("Tuesday at", "Tuesday, May 4 at")
     assert ask_to_confirm(policy, 1, other, "Yes, please.") == "no_readback"
+
+
+@pytest.mark.parametrize(
+    ("said", "clock"),
+    [
+        ("half past ten", "10:30"),
+        ("a quarter to two", "13:45"),
+        ("quarter past eight", "08:15"),
+        ("two o'clock", "14:00"),
+        ("at ten", "10:00"),
+        ("ten", "10:00"),
+        ("ten thirty", "10:30"),
+        ("one forty-five", "13:45"),
+        ("nine oh five", "09:05"),
+        ("3:30 p.m.", "15:30"),
+        ("eight in the morning", "08:00"),
+        ("four in the afternoon", "16:00"),
+        ("eight in the evening", "20:00"),
+        ("quarter to one", "12:45"),
+        ("twelve", "12:00"),
+        ("twelve fifteen", "12:15"),
+        ("noon", "12:00"),
+        ("midday", "12:00"),
+        ("twelve am", "00:00"),
+    ],
+)
+def test_a_spoken_time_is_read_as_a_clock_time(said: str, clock: str) -> None:
+    assert spoken_time(said) == clock
+
+
+@pytest.mark.parametrize("said", ["", "soon", "the afternoon", "ten or eleven o'clock", "Friday"])
+def test_what_is_not_one_time_is_none(said: str) -> None:
+    assert spoken_time(said) is None

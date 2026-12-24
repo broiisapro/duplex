@@ -145,9 +145,9 @@ def test_system_prompt_has_few_shot_examples_of_the_tool_flow() -> None:
 
 
 def test_system_prompt_proposes_the_time_the_caller_named() -> None:
-    assert '"time"' in PROMPT
+    assert "caller's own words" in PROMPT
     assert "requested_time_free" in PROMPT
-    assert "at most two" in PROMPT
+    assert "read_out" in PROMPT
 
 
 def test_system_prompt_teaches_moving_a_booking() -> None:
@@ -182,5 +182,11 @@ def test_system_prompt_says_a_search_can_return_a_proposal() -> None:
 
 
 def test_system_prompt_puts_the_confirm_before_the_good_news() -> None:
-    assert "your whole answer is the confirm call" in " ".join(PROMPT.split())
+    assert "call the confirm tool first, before you say a word" in " ".join(PROMPT.split())
     assert "Never speak for the caller" in PROMPT
+
+
+def test_system_prompt_holds_no_facts_the_model_could_repeat() -> None:
+    """The model quoted an example price and example free times as if they were real."""
+    assert "dollars" not in PROMPT
+    assert re.search(r"I have (?:\d|a quarter|half|noon|one|two|ten)", PROMPT) is None

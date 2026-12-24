@@ -65,8 +65,8 @@ TOOL_SPECS: Final[tuple[ToolSpec, ...]] = (
                 "time": {
                     "type": "string",
                     "description": (
-                        "The exact start time the caller asked for, HH:MM (24-hour). "
-                        "Three o'clock is 15:00."
+                        "The start time the caller asked for, in the caller's own words, "
+                        "such as 'half past three'. Do not convert it."
                     ),
                 },
                 "after": {
