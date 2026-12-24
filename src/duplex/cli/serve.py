@@ -56,12 +56,13 @@ async def session_manager(
     *,
     clinic_url: str | None = None,
     config_path: Path | None = None,
+    keep_words: bool = True,
     **options: Any,
 ) -> AsyncIterator[SessionManager]:
     """Load the config and engines, take the GPU lock if needed and yield a manager.
 
-    ``command`` starts every printed line. ``options`` go to the manager. Exits
-    with code 1 when the config or the engines can't be loaded.
+    ``command`` starts every printed line. ``keep_words=False`` leaves what is
+    said out of the calls' traces. ``options`` go to the manager. Exits with code 1 when the config or the engines can't be loaded.
     """
     from duplex.agent.ports import Tracer
     from duplex.agent.settings_file import ConfigFileError, load_agent_config
@@ -117,6 +118,7 @@ async def session_manager(
                 clock,
                 tracer_provider=tracing,
                 engines=engines.names,
+                keep_words=keep_words,
             )
 
         loop_lag.start()
