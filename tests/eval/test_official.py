@@ -192,6 +192,22 @@ def test_the_table_takes_the_librispeech_result(tmp_path: Path) -> None:
     assert report[report.index("--asr-bench") + 1].endswith("asr-bench.json")
 
 
+def test_the_readme_step_asks_for_the_time_per_stage(tmp_path: Path) -> None:
+    machine = FakeMachine()
+
+    _official(tmp_path, machine)
+
+    assert "--budget" in machine.commands[-1]
+
+
+def test_tables_that_do_not_add_up_are_shown_and_fail_the_run(tmp_path: Path) -> None:
+    code, page = _official(tmp_path, FakeMachine(codes={"readme-table": 1}))
+
+    assert code == EXIT_FAIL
+    assert "| README tables | FAIL |" in page
+    assert TABLE in page
+
+
 # --- failures -----------------------------------------------------------------
 
 
@@ -238,7 +254,7 @@ def test_a_step_that_leaves_no_results_is_not_judged(tmp_path: Path) -> None:
     assert "| Full suite, one call at a time | FAIL |" in page
     assert "exit 1: something went wrong" in page
     assert "| Limits: full suite | NOT RUN |" in page
-    assert "| README table | NOT RUN |" in page
+    assert "| README tables | NOT RUN |" in page
 
 
 @pytest.mark.parametrize("key", ["asr-bench", "roundtrip"])

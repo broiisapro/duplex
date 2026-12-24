@@ -524,6 +524,35 @@ def test_report_budget_happy_path_includes_the_table(tmp_path: Path) -> None:
     assert "residual(transport+jitter)" in report
 
 
+def test_readme_with_budget_adds_the_time_per_stage(tmp_path: Path) -> None:
+    run_dir = tmp_path / "budget_sample"
+    shutil.copytree(BUDGET_SAMPLE, run_dir)
+
+    result = runner.invoke(duplex_eval_app, ["report", str(run_dir), "--readme", "--budget"])
+
+    assert result.exit_code == 0, result.output
+    assert "| Metric | Value | Gate |" in result.stdout
+    assert "### Time per stage" in result.stdout
+    assert "| llm_ttft | " in result.stdout
+    assert "| residual(transport+jitter) | " in result.stdout
+
+
+def test_readme_budget_fails_when_the_stages_do_not_add_up(tmp_path: Path) -> None:
+    run_dir = tmp_path / "budget_sample"
+    shutil.copytree(BUDGET_SAMPLE, run_dir)
+    for path in sorted(run_dir.glob("sessions/*/call.json")):
+        call = json.loads(path.read_text(encoding="utf-8"))
+        # The caller hears every reply 900 ms later than the server's stages say.
+        call["frames"]["t_ns"] = [t + 900_000_000 for t in call["frames"]["t_ns"]]
+        path.write_text(json.dumps(call), encoding="utf-8")
+
+    result = runner.invoke(duplex_eval_app, ["report", str(run_dir), "--readme", "--budget"])
+
+    assert result.exit_code == 1
+    assert "| measured total | " in result.stdout
+    assert "do not add up" in result.stderr
+
+
 def test_report_budget_error_exits_one_without_a_traceback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

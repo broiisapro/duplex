@@ -52,6 +52,7 @@ __all__ = [
     "PercentileSummary",
     "TurnBudget",
     "budget_table",
+    "readme_budget",
     "render_markdown",
     "stages_from_marks",
 ]
@@ -126,6 +127,8 @@ class TurnBudget:
     caller_v2v_ms: float | None
     residual_ms: float | None
     within_tolerance: bool | None
+    #: ``turn`` or ``interruption``: which kind of caller utterance it answers.
+    kind: str = "turn"
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +160,7 @@ class _CallerTurn:
     index: int
     last_sample_ns: int
     v2v_ms: float | None
+    kind: str
 
 
 def budget_table(
@@ -272,6 +276,66 @@ def render_markdown(table: BudgetTable) -> str:
     return "\n".join(lines) + "\n"
 
 
+def readme_budget(table: BudgetTable) -> tuple[str, str | None]:
+    """The README's time-per-stage table and why it cannot be published, if so.
+
+    Every row is taken over the same turns: those answering an ordinary
+    utterance that have both all server stages and a caller measurement.
+    Answers to interruptions are left out, as in the headline voice-to-voice
+    figure, because the reply being interrupted may still be playing.  The
+    stages must add up to within ``table.tolerance`` of the measured total at
+    the median; the number of turns that do so on their own is printed too.
+    """
+    rows = [
+        row
+        for row in table.turns
+        if row.kind == "turn" and row.stage_sum_ms is not None and row.caller_v2v_ms is not None
+    ]
+    total = _percentiles([row.caller_v2v_ms for row in rows if row.caller_v2v_ms is not None])
+    stage_sum = _percentiles([row.stage_sum_ms for row in rows if row.stage_sum_ms is not None])
+    if not total.p50_ms or stage_sum.p50_ms is None:
+        return "", "no turn has both server stage times and a caller measurement"
+
+    lines = [
+        "### Time per stage",
+        "",
+        "| Stage | p50 (ms) | p95 (ms) |",
+        "|---|---:|---:|",
+    ]
+
+    def row_for(label: str, values: PercentileSummary) -> None:
+        lines.append(f"| {label} | {_ms_cell(values.p50_ms)} | {_ms_cell(values.p95_ms)} |")
+
+    for name in STAGE_NAMES:
+        label = f"{name} (inside endpoint)" if name == "eot_decision" else name
+        row_for(label, _percentiles([r.stages_ms[name] for r in rows if name in r.stages_ms]))
+    row_for("all stages", stage_sum)
+    row_for(
+        "residual(transport+jitter)",
+        _percentiles([r.residual_ms for r in rows if r.residual_ms is not None]),
+    )
+    row_for("measured total", total)
+
+    gap = abs(total.p50_ms - stage_sum.p50_ms) / total.p50_ms
+    close = sum(1 for row in rows if row.within_tolerance)
+    lines.extend(
+        [
+            "",
+            f"_Over {len(rows)} turns of run `{table.run_id}`. At the median the stages add up "
+            f"to {stage_sum.p50_ms:.0f} ms of the {total.p50_ms:.0f} ms measured, "
+            f"{gap:.1%} apart (limit {table.tolerance:.0%}); {close} of {len(rows)} turns are "
+            "that close on their own. Answers to interruptions are left out._",
+        ]
+    )
+    problem = None
+    if gap > table.tolerance:
+        problem = (
+            f"the stages do not add up to the measured total: {gap:.1%} apart at the median "
+            f"(limit {table.tolerance:.0%})"
+        )
+    return "\n".join(lines), problem
+
+
 # -- loading -----------------------------------------------------------------
 
 
@@ -374,7 +438,7 @@ def _server_turns(
 
 
 def _server_turns_from_events(record: Mapping[str, Any]) -> list[_ServerTurn]:
-    turns: list[_ServerTurn] = []
+    by_id: dict[int, _ServerTurn] = {}
     for item in record.get("events") or []:
         event = item.get("event") if isinstance(item, Mapping) else None
         if not isinstance(event, Mapping) or event.get("type") != "turn.metrics":
@@ -387,15 +451,14 @@ def _server_turns_from_events(record: Mapping[str, Any]) -> list[_ServerTurn]:
             for name, value in raw_stages.items()
             if isinstance(value, (int, float)) and not isinstance(value, bool)
         }
-        turns.append(
-            _ServerTurn(
-                turn_id=_int_or(event.get("turn_id"), len(turns)),
-                interrupted=bool(event.get("interrupted", False)),
-                stages_ms=stages,
-                stage_sum_ms=_stage_sum(stages),
-            )
+        turn_id = _int_or(event.get("turn_id"), len(by_id))
+        by_id[turn_id] = _ServerTurn(
+            turn_id=turn_id,
+            interrupted=bool(event.get("interrupted", False)),
+            stages_ms=stages,
+            stage_sum_ms=_stage_sum(stages),
         )
-    return sorted(turns, key=lambda turn: turn.turn_id)
+    return [by_id[turn_id] for turn_id in sorted(by_id)]
 
 
 def stages_from_marks(
@@ -461,7 +524,14 @@ def _caller_turns(
                 f"{session_id}: no agent frame above {RMS_THRESHOLD_DBFS:g} dBFS "
                 f"after utterance {index}"
             )
-        turns.append(_CallerTurn(index=index, last_sample_ns=last_sample_ns, v2v_ms=v2v_ms))
+        turns.append(
+            _CallerTurn(
+                index=index,
+                last_sample_ns=last_sample_ns,
+                v2v_ms=v2v_ms,
+                kind=str(utterance["kind"]),
+            )
+        )
     return turns
 
 
@@ -541,6 +611,7 @@ def _join(
                 caller_v2v_ms=caller.v2v_ms,
                 residual_ms=residual,
                 within_tolerance=within,
+                kind=caller.kind,
             )
         )
     return rows
