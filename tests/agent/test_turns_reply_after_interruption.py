@@ -83,3 +83,26 @@ async def test_a_reply_is_heard_after_interrupting_the_disclosure(
     await harness.run_until(lambda: harness.session.turns_committed == 1)
     await harness.run_until(lambda: bool(frames_for_turn(harness, 1)), max_steps=100)
     await harness.close()
+
+
+async def test_a_rejected_backchannel_leaves_nothing_in_the_next_turn(
+    make_harness: Callable[..., Any],
+) -> None:
+    """A "mm hm" over the agent is not part of what the caller says next."""
+    harness = make_harness(
+        transcripts=["hello", "mm hm", "yes please confirm"],
+        scripts=[reply(LONG_REPLY), reply("All set.")],
+        tts_frame_delay_ms=5.0,
+    )
+    await harness.start()
+    await say_turn(harness, 1)
+    await agent_is_talking(harness, 1)
+
+    await talk(harness, 33)
+    await harness.run_until(lambda: harness.session.false_pauses == 1, max_steps=40)
+    assert harness.session.bargeins_confirmed == 0
+
+    await say_turn(harness, 2)
+    await harness.run_until(lambda: bool(frames_for_turn(harness, 2)), max_steps=100)
+    assert user_turns(harness) == ["hello", "yes please confirm"]
+    await harness.close()

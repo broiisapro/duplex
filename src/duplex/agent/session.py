@@ -710,6 +710,7 @@ class AgentSession:
 
     async def _on_end_of_turn(self, eot: EndOfTurnPort) -> None:
         if self._is_suppressed(eot):
+            await self._discard_transcript()
             return
         if self._turn_task is not None and not self._turn_task.done():
             await self._interrupt_active_turn("superseded")
@@ -721,6 +722,16 @@ class AgentSession:
         if matched:
             self._suppressed_bargeins.remove((eot.speech_start_ns, eot.speech_end_ns))
         return matched
+
+    async def _discard_transcript(self) -> None:
+        """Empty the recogniser of speech that is not a turn.
+
+        ``finalize()`` is the only way to reset the stream. Without it a "yeah"
+        said over the agent opens the caller's next transcript, where it could
+        pass for the yes that confirms a booking.
+        """
+        if self._asr_stream is not None:
+            await self._asr_stream.finalize()
 
     def _mark_end_of_turn(self, turn_id: int, eot: EndOfTurnPort) -> None:
         """Record the endpointing marks of a committed turn (interfaces §1).
