@@ -5,13 +5,16 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from datetime import date
+from typing import Any
 
 import httpx
 import pytest
 
 from clinic.app import create_app
+from duplex.agent.claims import is_completion_claim
 from duplex.core.types import ToolError
-from duplex.tools.clinic_client import ClinicClient, _mask_phone
+from duplex.tools.clinic_client import ClinicClient, _about, _done, _mask_phone, _two_of
+from duplex.tts.chunker import SentenceChunker
 
 TODAY = date(2026, 10, 18)  # a Sunday; Tuesday is the 20th
 BASE = "http://clinic.test"
@@ -86,6 +89,107 @@ async def test_find_slots_rejects_a_bad_time(clinic: ClinicClient) -> None:
             "find_slots", {"service": "follow_up", "day": "tuesday", "after": "25:99"}
         )
     assert excinfo.value.code == "invalid_arguments"
+
+
+async def hours(clinic: ClinicClient, **args: str) -> list[str]:
+    """Start times on Wednesday, which has 08:30, 10:30, 13:00 and 14:00 free."""
+    found = await clinic.call(
+        "find_slots", {"service": "initial_assessment", "day": "2026-11-04", **args}
+    )
+    return [slot["start"][11:16] for slot in found["slots"]]
+
+
+@pytest.fixture
+async def november() -> AsyncIterator[ClinicClient]:
+    app = create_app(seed=1234, today=date(2026, 11, 2))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
+        yield ClinicClient(BASE, client=client)
+
+
+@pytest.mark.parametrize("time", ["13:00", "1:00 PM", "1 pm", "01:00"])
+async def test_a_free_time_comes_back_alone(november: ClinicClient, time: str) -> None:
+    assert await hours(november, time=time) == ["13:00"]
+
+
+async def test_a_free_time_is_marked_as_free(november: ClinicClient) -> None:
+    found = await november.call(
+        "find_slots", {"service": "initial_assessment", "day": "wednesday", "time": "13:00"}
+    )
+    assert found["requested_time_free"] is True
+
+
+@pytest.mark.parametrize(
+    ("time", "nearby"),
+    [("12:00", ["10:30", "13:00"]), ("08:00", ["08:30", "10:30"]), ("17:00", ["13:00", "14:00"])],
+)
+async def test_a_taken_time_comes_back_with_the_two_nearest(
+    november: ClinicClient, time: str, nearby: list[str]
+) -> None:
+    found = await november.call(
+        "find_slots", {"service": "initial_assessment", "day": "wednesday", "time": time}
+    )
+    assert found["requested_time_free"] is False
+    assert [slot["start"][11:16] for slot in found["slots"]] == nearby
+
+
+async def test_a_named_time_respects_the_practitioner(november: ClinicClient) -> None:
+    assert await hours(november, time="13:00", practitioner="priya_chandrasekhar") == [
+        "10:30",
+        "14:00",
+    ]
+
+
+async def test_early_hours_mean_the_afternoon(november: ClinicClient) -> None:
+    """The clinic opens at eight, so "after one" is never one in the morning."""
+    assert await hours(november, after="01:00") == ["13:00", "14:00"]
+    assert await hours(november, after="09:00") == ["10:30", "13:00"]
+
+
+@pytest.mark.parametrize("args", [{"time": "13:00"}, {"after": "12:00"}])
+async def test_a_clear_choice_comes_back_proposed(
+    november: ClinicClient, args: dict[str, str]
+) -> None:
+    """A read-back without a proposal can't be confirmed, so the search makes it."""
+    found = await november.call(
+        "find_slots", {"service": "initial_assessment", "day": "wednesday", **args}
+    )
+    assert (
+        found["summary"]
+        == "an Initial Assessment with Dana Whitfield on Wednesday, November 4 at 1:00 PM"
+    )
+    assert found["read_out"] == f"That's {found['summary']}. Shall I book it?"
+    confirmed = await november.call("confirm_booking", {"proposal_id": found["proposal_id"]})
+    booking = await november.call("get_booking", {"booking_id": confirmed["booking_id"]})
+    assert booking["slot"]["start"].startswith("2026-11-04T13:00")
+
+
+async def test_searching_books_and_holds_nothing(november: ClinicClient) -> None:
+    query = {"service": "initial_assessment", "day": "wednesday", "time": "13:00"}
+    first, second = [await november.call("find_slots", query) for _ in range(2)]
+    assert first["requested_time_free"] is second["requested_time_free"] is True
+    assert first["proposal_id"] != second["proposal_id"]
+
+
+@pytest.mark.parametrize("args", [{}, {"time": "12:00"}])
+async def test_an_open_choice_offers_two_times(
+    november: ClinicClient, args: dict[str, str]
+) -> None:
+    found = await november.call(
+        "find_slots", {"service": "initial_assessment", "day": "wednesday", **args}
+    )
+    sorry = "That time isn't free. " if args else ""
+    two = {"read_out": f"{sorry}I have 10:30 AM or 1:00 PM. Which suits you?"}
+    earliest = {"read_out": "I have 8:30 AM or 1:00 PM. Which suits you?"}
+    assert found["read_out"] == (two if args else earliest)["read_out"]
+    assert "find_slots" in found["next_step"]
+    assert "proposal_id" not in found
+
+
+async def test_no_free_time_says_to_offer_another_day(november: ClinicClient) -> None:
+    found = await november.call("find_slots", {"service": "initial_assessment", "day": "sunday"})
+    assert found["slots"] == []
+    assert "another day" in found["read_out"]
 
 
 async def test_propose_then_confirm_creates_a_booking(clinic: ClinicClient) -> None:
@@ -201,3 +305,303 @@ async def test_clinic_error_messages_are_phone_masked(
     assert "***-***-0134" in str(excinfo.value)
     assert "555 010 0134" not in caplog.text
     await client.aclose()
+
+
+async def book_acupuncture(clinic: ClinicClient) -> str:
+    """Book acupuncture on the first free slot on Tuesday; returns its booking id."""
+    found = await clinic.call(
+        "find_slots", {"service": "acupuncture", "day": "tuesday", "after": "08:00"}
+    )
+    booked = await clinic.call("confirm_booking", {"proposal_id": found["proposal_id"]})
+    return str(booked["booking_id"])
+
+
+async def test_a_search_for_a_move_proposes_both_halves(clinic: ClinicClient) -> None:
+    booking_id = await book_acupuncture(clinic)
+    move = {"service": "acupuncture", "day": "friday", "moving_booking_id": booking_id}
+    found = await clinic.call("find_slots", {**move, "after": "08:00"})
+    old = found["cancellation"]
+    assert old["booking_id"] == booking_id
+    assert found["summary"].startswith("an Acupuncture with")
+    assert old["summary"].startswith("cancel the Acupuncture with")
+    assert found["read_out"] == (
+        f"I'd book {found['summary']}, and {old['summary']}. Shall I go ahead?"
+    )
+    for id_ in (found["proposal_id"], old["proposal_id"], booking_id):
+        assert id_ in found["next_step"]
+    # Nothing has changed yet, and both proposals can be confirmed.
+    assert (await clinic.call("get_booking", {"booking_id": booking_id}))["status"] != "cancelled"
+    await clinic.call("confirm_booking", {"proposal_id": found["proposal_id"]})
+    await clinic.call(
+        "confirm_cancellation", {"booking_id": booking_id, "proposal_id": old["proposal_id"]}
+    )
+    assert (await clinic.call("get_booking", {"booking_id": booking_id}))["status"] == "cancelled"
+
+
+async def test_a_move_without_a_clear_time_proposes_nothing_yet(clinic: ClinicClient) -> None:
+    booking_id = await book_acupuncture(clinic)
+    found = await clinic.call(
+        "find_slots",
+        {"service": "acupuncture", "day": "friday", "moving_booking_id": booking_id},
+    )
+    assert "cancellation" not in found
+    assert "proposal_id" not in found
+    assert booking_id in found["next_step"]
+    assert "find_slots" in found["next_step"]
+
+
+async def test_moving_an_unknown_booking_is_an_error(clinic: ClinicClient) -> None:
+    with pytest.raises(ToolError, match="booking"):
+        await clinic.call(
+            "find_slots",
+            {
+                "service": "acupuncture",
+                "day": "friday",
+                "after": "08:00",
+                "moving_booking_id": "bk_nope",
+            },
+        )
+
+
+async def test_a_day_alone_brings_one_morning_and_one_afternoon_time(
+    clinic: ClinicClient, http_client: httpx.AsyncClient
+) -> None:
+    day = {"service": "initial_assessment", "from": "2026-10-20", "to": "2026-10-20"}
+    free = [slot["start"][11:16] for slot in (await http_client.get("/slots", params=day)).json()]
+    assert len(free) > 2
+    found = await clinic.call("find_slots", {"service": "initial_assessment", "day": "tuesday"})
+    offered = [slot["start"][11:16] for slot in found["slots"]]
+    assert offered == [free[0], next(time for time in free if time >= "12:00")]
+    assert found["more_times_free"] is True
+    assert "find_slots" in found["next_step"]
+
+
+async def test_two_free_times_or_fewer_come_back_as_they_are(clinic: ClinicClient) -> None:
+    clinic_slots = (
+        {"id": "s", "start": "2026-10-20T09:00:00"},
+        {"id": "t", "start": "2026-10-20T10:00:00"},
+    )
+    assert _two_of(list(clinic_slots)) == list(clinic_slots)
+    assert _two_of([]) == []
+    morning = [{"start": f"2026-10-20T{hour:02d}:00:00"} for hour in (8, 9, 10)]
+    assert _two_of(morning) == morning[:2]
+
+
+@pytest.mark.parametrize("said", ["half past ten", "10:30", "10:30 AM", "ten thirty"])
+async def test_the_time_may_be_passed_on_as_the_caller_said_it(
+    november: ClinicClient, said: str
+) -> None:
+    found = await november.call(
+        "find_slots", {"service": "initial_assessment", "day": "wednesday", "time": said}
+    )
+    assert found["requested_time_free"] is True
+    assert found["summary"].endswith("at 10:30 AM")
+
+
+async def test_a_time_nobody_can_read_is_an_error(november: ClinicClient) -> None:
+    with pytest.raises(ToolError, match="half past ten"):
+        await november.call(
+            "find_slots", {"service": "initial_assessment", "day": "wednesday", "time": "soon"}
+        )
+
+
+@pytest.mark.parametrize(
+    ("part", "first"),
+    [
+        ("morning", "08:30"),
+        ("afternoon", "13:00"),
+        ("the afternoon", "13:00"),
+        ("two in the afternoon", "14:00"),
+    ],
+)
+async def test_after_takes_a_part_of_the_day(november: ClinicClient, part: str, first: str) -> None:
+    assert (await hours(november, after=part))[0] == first
+
+
+async def test_nothing_is_free_in_the_evening(november: ClinicClient) -> None:
+    assert await hours(november, after="evening") == []
+
+
+async def test_a_new_booking_says_how_to_move_or_cancel_it(clinic: ClinicClient) -> None:
+    """The local model otherwise books the new time and forgets the old booking."""
+    found = await clinic.call(
+        "find_slots", {"service": "acupuncture", "day": "tuesday", "after": "morning"}
+    )
+    booked = await clinic.call("confirm_booking", {"proposal_id": found["proposal_id"]})
+    assert f"moving_booking_id {booked['booking_id']}" in booked["next_step"]
+    assert f"propose_cancellation with booking_id {booked['booking_id']}" in booked["next_step"]
+
+
+@pytest.mark.parametrize("args", [{}, {"time": "one"}, {"time": "noon"}, {"day": "sunday"}])
+async def test_a_search_brings_the_real_price(clinic: ClinicClient, args: dict[str, str]) -> None:
+    """Asked for the price after a search, the local model made one up."""
+    found = await clinic.call("find_slots", {"service": "acupuncture", "day": "tuesday", **args})
+    assert found["about_service"] == "Acupuncture takes 45 minutes and costs 95 dollars."
+
+
+async def test_the_price_list_is_read_once(
+    november: ClinicClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        for _ in range(2):
+            await november.call("find_slots", {"service": "acupuncture", "day": "tuesday"})
+    asked = [record.getMessage() for record in caplog.records]
+    assert sum("/services" in message for message in asked) == 1
+
+
+def test_a_price_with_cents_is_spoken_in_full() -> None:
+    assert _about({"name": "Massage", "duration_min": 30, "price_cents": 7250}) == (
+        "Massage takes 30 minutes and costs 72 dollars and 50 cents."
+    )
+
+
+async def test_a_search_works_without_the_price_list(
+    clinic: ClinicClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = clinic._request
+
+    async def no_services(method: str, path: str, **kwargs: Any) -> Any:
+        if path == "/services":
+            raise ToolError("clinic_unreachable", "down")
+        return await request(method, path, **kwargs)
+
+    monkeypatch.setattr(clinic, "_request", no_services)
+    found = await clinic.call("find_slots", {"service": "acupuncture", "day": "tuesday"})
+    assert found["slots"]
+    assert "about_service" not in found
+
+
+async def test_a_cancellation_that_fails_says_what_still_stands(clinic: ClinicClient) -> None:
+    """The new half of a move may be booked by then, so the old one must not sound cancelled."""
+    booking_id = await book_acupuncture(clinic)
+    with pytest.raises(ToolError) as failed:
+        await clinic.call(
+            "confirm_cancellation", {"booking_id": booking_id, "proposal_id": "prop_gone"}
+        )
+    assert "still stands" in failed.value.message
+    assert "not moved" in failed.value.message
+    assert (await clinic.call("get_booking", {"booking_id": booking_id}))["status"] != "cancelled"
+
+
+async def test_a_cancellation_that_may_have_worked_says_so(
+    clinic: ClinicClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def lost(*_args: Any, **_kwargs: Any) -> Any:
+        raise ToolError("clinic_unreachable", "the clinic system is not reachable right now")
+
+    monkeypatch.setattr(clinic, "_request", lost)
+    with pytest.raises(ToolError) as failed:
+        await clinic.call("confirm_cancellation", {"booking_id": "bk_1", "proposal_id": "prop_1"})
+    assert failed.value.code == "clinic_unreachable"
+    assert "not known" in failed.value.message
+    assert "still stands" not in failed.value.message
+
+
+ANYTHING_ELSE = "Is there anything else I can help with?"
+
+
+def pieces(text: str) -> list[str]:
+    """``text`` as it is cut up for the voice."""
+    chunker = SentenceChunker()
+    return [
+        *(piece for word in text.split() for piece in chunker.push(f"{word} ")),
+        *chunker.flush(),
+    ]
+
+
+async def test_a_new_booking_brings_the_sentence_to_say(november: ClinicClient) -> None:
+    search = {"service": "initial_assessment", "day": "wednesday", "time": "one"}
+    found = await november.call("find_slots", search)
+    booked = await november.call("confirm_booking", {"proposal_id": found["proposal_id"]})
+    done = "You're booked with Dana Whitfield on Wednesday at 1:00 PM."
+    assert booked["read_out"] == f"{done} {ANYTHING_ELSE}"
+    assert "again" in booked["next_step"]
+    proposal = await november.call("propose_cancellation", {"booking_id": booked["booking_id"]})
+    gone = await november.call(
+        "confirm_cancellation",
+        {"booking_id": booked["booking_id"], "proposal_id": proposal["proposal_id"]},
+    )
+    over = "The appointment with Dana Whitfield on Wednesday at 1:00 PM is cancelled."
+    assert gone["read_out"] == f"{over} {ANYTHING_ELSE}"
+
+
+async def test_the_sentences_are_spoken_in_one_piece(clinic: ClinicClient) -> None:
+    """The claim guard judges each piece alone, so the details must not be cut off."""
+    names = [p["name"] for p in (await clinic.call("get_services", {}))["practitioners"]]
+    for name in names:
+        when = f"an Initial Assessment with {name} on Wednesday, November 4 at 10:30 AM"
+        booked, cancelled = _done(when, cancelled=False), _done(when, cancelled=True)
+        assert pieces(f"{booked} {ANYTHING_ELSE}") == [booked, ANYTHING_ELSE]
+        assert pieces(f"{cancelled} {ANYTHING_ELSE}") == [cancelled, ANYTHING_ELSE]
+
+
+async def start_move(clinic: ClinicClient) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """Book, search for the move, and confirm the new half."""
+    booking_id = await book_acupuncture(clinic)
+    found = await clinic.call(
+        "find_slots",
+        {
+            "service": "acupuncture",
+            "day": "friday",
+            "after": "morning",
+            "moving_booking_id": booking_id,
+        },
+    )
+    return (
+        booking_id,
+        found,
+        await clinic.call("confirm_booking", {"proposal_id": found["proposal_id"]}),
+    )
+
+
+async def test_the_first_half_of_a_move_says_to_go_on(clinic: ClinicClient) -> None:
+    booking_id, found, first = await start_move(clinic)
+    assert "read_out" not in first
+    assert "before you say anything" in first["next_step"]
+    old = found["cancellation"]
+    assert old["proposal_id"] in first["next_step"]
+    done = await clinic.call(
+        "confirm_cancellation", {"booking_id": booking_id, "proposal_id": old["proposal_id"]}
+    )
+    new, before = _done(found["summary"], cancelled=False), _done(old["summary"], cancelled=True)
+    assert done["read_out"] == f"{new} {before} {ANYTHING_ELSE}"
+
+
+async def test_half_a_move_names_both_appointments(clinic: ClinicClient) -> None:
+    booking_id, found, _ = await start_move(clinic)
+    with pytest.raises(ToolError) as failed:
+        await clinic.call(
+            "confirm_cancellation",
+            {"booking_id": booking_id, "proposal_id": "prop_gone"},
+        )
+    old = found["cancellation"]["summary"].removeprefix("cancel ")
+    both = f"You now have both: {found['summary']}, and {old}. I couldn't cancel the old one."
+    assert both in failed.value.message
+    assert not is_completion_claim(both)
+
+
+async def test_a_lost_connection_halfway_names_the_new_appointment(
+    clinic: ClinicClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    booking_id, found, _ = await start_move(clinic)
+
+    async def lost(*_args: Any, **_kwargs: Any) -> Any:
+        raise ToolError("clinic_unreachable", "the clinic system is not reachable right now")
+
+    monkeypatch.setattr(clinic, "_request", lost)
+    with pytest.raises(ToolError) as failed:
+        await clinic.call(
+            "confirm_cancellation", {"booking_id": booking_id, "proposal_id": "prop_1"}
+        )
+    assert "not known" in failed.value.message
+    assert _done(found["summary"], cancelled=False) in failed.value.message
+    assert "both" not in failed.value.message
+
+
+async def test_a_failed_cancellation_alone_mentions_no_other(clinic: ClinicClient) -> None:
+    booking_id = await book_acupuncture(clinic)
+    with pytest.raises(ToolError) as failed:
+        await clinic.call(
+            "confirm_cancellation", {"booking_id": booking_id, "proposal_id": "prop_gone"}
+        )
+    assert "both" not in failed.value.message

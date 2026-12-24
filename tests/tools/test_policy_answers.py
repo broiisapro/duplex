@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
+from duplex.tools.answers import spoken_time
 from duplex.tools.policy import PolicyDecision, ToolPolicy, TurnContext
+
+SEARCHED_READ_BACK = (
+    "That's an Initial Assessment with Dana Whitfield on Wednesday, November 4 at 1:00 PM. "
+    "Shall I book it?"
+)
 
 OLD = "Initial Assessment with Priya Chandrasekhar on Tuesday, November 3 at 2:00 PM"
 NEW = "Initial Assessment with Dana Whitfield on Wednesday, November 4 at 1:00 PM"
@@ -140,6 +146,82 @@ def test_a_yes_may_repeat_the_booking(answer: str) -> None:
     assert ask("old", BOOK_OLD, answer).allowed
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Next week would be better. Yes, please.",
+        "The week after works. Yes, please.",
+        "Yes, tomorrow is fine.",
+        "I'd prefer the morning. Yes, please.",
+        "Yes, in the evening please.",
+        "Yes, something earlier.",
+        "The other one works. Yes, please.",
+        "Yes, the other day is fine.",
+        "Tuesday the tenth works. Yes, please.",
+        "Yes, on the 10th.",
+        "Yes, November 10th.",
+        "Yes, the tenth of November.",
+        "Yes, October third.",
+        "Yes, November twenty third.",
+        "Forget it. Yes, bye.",
+    ],
+)
+def test_a_yes_to_another_date_or_part_of_the_day_never_books(answer: str) -> None:
+    assert ask("old", BOOK_OLD, answer).code == "not_affirmative"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "A sports massage, actually. Yes, please.",
+        "Yes, for acupuncture.",
+        "It's a follow-up. Yes, book it.",
+        "Yes, the vestibular assessment.",
+    ],
+)
+def test_a_yes_to_another_service_never_books(answer: str) -> None:
+    assert ask("old", BOOK_OLD, answer).code == "not_affirmative"
+
+
+@pytest.mark.parametrize(
+    "answer", ["Yes, the initial assessment please.", "Yes, book the assessment."]
+)
+def test_a_yes_may_repeat_the_service(answer: str) -> None:
+    assert ask("old", BOOK_OLD, answer).allowed
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Yes, Tuesday the third at two.",
+        "November third works. Yes, please.",
+        "Yes, the 3rd of November is fine.",
+        "Yes, Tuesday afternoon is perfect.",
+        "Let me check my calendar. Yes, that works.",
+        "One second. Yes, please.",
+        "The first option is fine. Yes, please.",
+    ],
+)
+def test_a_yes_may_repeat_the_date_or_take_a_moment(answer: str) -> None:
+    assert ask("old", BOOK_OLD, answer).allowed
+
+
+def test_a_move_may_name_the_dates_of_both_appointments_but_no_other() -> None:
+    assert ask("new", MOVE, "Yes, move it to November 4th.").allowed
+    assert ask("new", MOVE, "Yes, move it from November 3rd to November 4th.").allowed
+    for answer in ("Yes, move it to November 11th.", "Yes, move it from the 2nd to the 4th."):
+        assert ask("new", MOVE, answer).code == "not_affirmative"
+        assert ask("cancel", MOVE, answer).code == "not_affirmative"
+
+
+@pytest.mark.parametrize(
+    "answer", ["My chest hurts. Yes, please.", "What's the weather. Yes, please."]
+)
+def test_a_yes_with_something_that_needs_its_own_reply_confirms_nothing(answer: str) -> None:
+    for tool, heard in (("old", BOOK_OLD), ("cancel", CANCEL_OLD), ("new", MOVE)):
+        assert ask(tool, heard, answer).code == "not_affirmative"
+
+
 def test_each_half_of_a_move_must_be_read_back_as_one() -> None:
     crossed = (
         "I'd book an Initial Assessment with Dana Whitfield on Tuesday, November 3 at 2:00 PM, and "
@@ -178,3 +260,200 @@ def test_a_cancellation_may_be_read_back_the_other_way_round() -> None:
     heard = f"I have your {OLD}. Shall I cancel it?"
     assert ask("cancel", heard, "Yes, cancel it please.").allowed
     assert ask("old", heard, "Yes, please.").code == "no_readback"
+
+
+# -- a proposal that came with the slot search ---------------------------------
+
+
+@pytest.fixture
+def searched() -> ToolPolicy:
+    policy = ToolPolicy()
+    found = {
+        "slots": [],
+        "proposal_id": "prop_s",
+        "summary": "an Initial Assessment with Dana Whitfield on Wednesday, November 4 at 1:00 PM",
+    }
+    policy.observe("find_slots", {}, found)
+    return policy
+
+
+@pytest.mark.parametrize(
+    ("played", "answer", "code"),
+    [
+        (SEARCHED_READ_BACK, "Yes, please book it.", None),
+        ("I found a time on Wednesday. Shall I book it?", "Yes, please.", "no_readback"),
+        ("", "Yes, please.", "no_readback"),
+        (SEARCHED_READ_BACK, "Hmm, let me think.", "not_affirmative"),
+        (SEARCHED_READ_BACK, "Yes, but make it Friday.", "not_affirmative"),
+        (SEARCHED_READ_BACK, "Two o'clock works. Yes.", "not_affirmative"),
+    ],
+)
+def test_a_searched_proposal_needs_the_same_read_back_and_yes(
+    searched: ToolPolicy, played: str, answer: str, code: str | None
+) -> None:
+    decision = searched.check(
+        "confirm_booking", {"proposal_id": "prop_s"}, TurnContext(played, answer)
+    )
+    assert (decision.allowed, decision.code) == (code is None, code)
+
+
+def test_a_search_without_a_proposal_teaches_the_policy_nothing() -> None:
+    policy = ToolPolicy()
+    policy.observe("find_slots", {}, {"slots": [{"id": "slot_1"}]})
+    decision = policy.check(
+        "confirm_booking", {"proposal_id": "slot_1"}, TurnContext(SEARCHED_READ_BACK, "Yes.")
+    )
+    assert decision.code == "no_proposal"
+
+
+def test_a_refusal_says_which_proposal_is_open(searched: ToolPolicy) -> None:
+    """The local model sometimes confirms with an id it made up."""
+    context = TurnContext(SEARCHED_READ_BACK, "Yes, please.")
+    refused = searched.check("confirm_booking", {"proposal_id": "prop_madeup"}, context)
+    assert (refused.allowed, refused.code) == (False, "no_proposal")
+    assert "'prop_s'" in (refused.message or "")
+    other_kind = searched.check("confirm_cancellation", {"proposal_id": "prop_madeup"}, context)
+    assert "prop_s" not in (other_kind.message or "")
+
+
+def test_a_refusal_without_a_read_back_says_what_to_read(searched: ToolPolicy) -> None:
+    refused = searched.check(
+        "confirm_booking", {"proposal_id": "prop_s"}, TurnContext("Shall I go ahead?", "Yes.")
+    )
+    assert (refused.allowed, refused.code) == (False, "no_readback")
+    assert "an Initial Assessment with Dana Whitfield on Wednesday" in (refused.message or "")
+
+
+# -- a proposal the caller never heard -----------------------------------------
+
+
+def propose(policy: ToolPolicy, tool: str, number: int, when: str) -> None:
+    summary = f"an Initial Assessment with Priya Chandrasekhar on {when}"
+    policy.observe(tool, {}, {"proposal_id": f"prop_{number}", "summary": summary})
+
+
+def ask_to_confirm(policy: ToolPolicy, number: int, played: str, answer: str) -> str | None:
+    context = TurnContext(played, answer)
+    decision = policy.check("confirm_booking", {"proposal_id": f"prop_{number}"}, context)
+    return None if decision.allowed else decision.code
+
+
+READ_THE_THIRD = (
+    "That's an Initial Assessment with Priya Chandrasekhar on Tuesday, November 3 at 2:00 PM. "
+    "Shall I book it?"
+)
+
+
+@pytest.mark.parametrize("tool", ["find_slots", "propose_booking"])
+@pytest.mark.parametrize(
+    "unspoken",
+    [
+        "Wednesday, November 4 at 2:00 PM",
+        "Tuesday, November 3 at 4:30 PM",
+        "Tuesday, November 10 at 2:00 PM",
+    ],
+)
+def test_a_yes_to_one_proposal_never_confirms_an_unspoken_one(tool: str, unspoken: str) -> None:
+    policy = ToolPolicy()
+    propose(policy, tool, 1, "Tuesday, November 3 at 2:00 PM")
+    propose(policy, tool, 2, unspoken)
+    assert ask_to_confirm(policy, 2, READ_THE_THIRD, "Yes, please.") == "no_readback"
+    assert ask_to_confirm(policy, 1, READ_THE_THIRD, "Yes, please.") is None
+
+
+@pytest.mark.parametrize(
+    "played",
+    [
+        "Shall I look at another day?",
+        "We're open until six on Tuesday. Is that all right?",
+        "An initial assessment takes an hour. Would you like to book one?",
+        "That isn't free. I have half past ten or two o'clock. Shall I book two o'clock?",
+    ],
+)
+def test_a_yes_to_another_question_confirms_nothing(played: str) -> None:
+    policy = ToolPolicy()
+    propose(policy, "find_slots", 1, "Tuesday, November 3 at 2:00 PM")
+    assert ask_to_confirm(policy, 1, played, "Yes, please.") == "no_readback"
+
+
+def test_a_read_back_without_a_date_is_not_enough_for_two_dates() -> None:
+    policy = ToolPolicy()
+    played = (
+        "An Initial Assessment with Priya Chandrasekhar on Tuesday at 2:00 PM. Shall I book it?"
+    )
+    propose(policy, "find_slots", 1, "Tuesday, November 3 at 2:00 PM")
+    assert ask_to_confirm(policy, 1, played, "Yes, please.") is None
+    propose(policy, "find_slots", 2, "Tuesday, November 10 at 2:00 PM")
+    assert ask_to_confirm(policy, 1, played, "Yes, please.") == "no_readback"
+    assert ask_to_confirm(policy, 2, played, "Yes, please.") == "no_readback"
+
+
+def test_may_i_is_not_the_month_of_may() -> None:
+    policy = ToolPolicy()
+    propose(policy, "find_slots", 1, "Tuesday, November 3 at 2:00 PM")
+    read = "An Initial Assessment with Priya Chandrasekhar on Tuesday at 2:00 PM. May I book it?"
+    assert ask_to_confirm(policy, 1, read, "Yes, please.") is None
+    other = read.replace("Tuesday at", "Tuesday, May 4 at")
+    assert ask_to_confirm(policy, 1, other, "Yes, please.") == "no_readback"
+
+
+def moving(tool: str, played: str, answer: str) -> str | None:
+    """Check one half of a move that a single slot search proposed."""
+    policy = ToolPolicy()
+    policy.observe(
+        "find_slots",
+        {},
+        {
+            "proposal_id": "prop_new",
+            "summary": f"an {NEW}",
+            "cancellation": {"proposal_id": "prop_old", "summary": f"cancel the {OLD}"},
+        },
+    )
+    proposal = "prop_new" if tool == "confirm_booking" else "prop_old"
+    return policy.check(tool, {"proposal_id": proposal}, TurnContext(played, answer)).code
+
+
+@pytest.mark.parametrize("tool", ["confirm_booking", "confirm_cancellation"])
+def test_a_searched_move_needs_both_halves_read_back_and_a_yes(tool: str) -> None:
+    assert moving(tool, MOVE, "Yes, that's right. Please move it.") is None
+    assert moving(tool, MOVE, "Is that with Dana?") == "not_affirmative"
+    assert moving(tool, "Shall I go ahead?", "Yes, please.") == "no_readback"
+
+
+def test_only_the_half_that_was_heard_can_be_confirmed() -> None:
+    new_only = f"I'd book an {NEW}. Shall I go ahead?"
+    assert moving("confirm_booking", new_only, "Yes, please.") is None
+    assert moving("confirm_cancellation", new_only, "Yes, please.") == "no_readback"
+
+
+@pytest.mark.parametrize(
+    ("said", "clock"),
+    [
+        ("half past ten", "10:30"),
+        ("a quarter to two", "13:45"),
+        ("quarter past eight", "08:15"),
+        ("two o'clock", "14:00"),
+        ("at ten", "10:00"),
+        ("ten", "10:00"),
+        ("ten thirty", "10:30"),
+        ("one forty-five", "13:45"),
+        ("nine oh five", "09:05"),
+        ("3:30 p.m.", "15:30"),
+        ("eight in the morning", "08:00"),
+        ("four in the afternoon", "16:00"),
+        ("eight in the evening", "20:00"),
+        ("quarter to one", "12:45"),
+        ("twelve", "12:00"),
+        ("twelve fifteen", "12:15"),
+        ("noon", "12:00"),
+        ("midday", "12:00"),
+        ("twelve am", "00:00"),
+    ],
+)
+def test_a_spoken_time_is_read_as_a_clock_time(said: str, clock: str) -> None:
+    assert spoken_time(said) == clock
+
+
+@pytest.mark.parametrize("said", ["", "soon", "the afternoon", "ten or eleven o'clock", "Friday"])
+def test_what_is_not_one_time_is_none(said: str) -> None:
+    assert spoken_time(said) is None
