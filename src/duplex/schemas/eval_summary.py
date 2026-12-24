@@ -181,6 +181,11 @@ class ScenarioResult(BaseModel):
         ge=1,
         description="Concurrency level this execution ran at, when the runner reports it.",
     )
+    network: str | None = Field(
+        default=None,
+        pattern=r"^[a-z0-9_]+$",
+        description="Network profile the caller ran under, e.g. 'loss_2'; null outside such runs.",
+    )
     success: bool = Field(description="Whether the scenario met its expected outcome.")
     guardrail_violations: int = Field(
         default=0, ge=0, description="Guardrail violations in this scenario's sessions."

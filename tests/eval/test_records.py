@@ -45,6 +45,7 @@ def _record(session_id: str = "sess-1") -> CallRecord:
         session_id=session_id,
         caller_voice="am_adam",
         level=4,
+        network="loss_2",
         utterances=[_utterance(), _utterance(1, kind="backchannel")],
         frames=[_frame(index) for index in range(25)],
         events=[
@@ -95,6 +96,7 @@ def test_round_trip_preserves_every_field(tmp_path: Path) -> None:
 
     assert loaded == record
     assert loaded.level == 4
+    assert loaded.network == "loss_2"
     assert loaded.utterances[0].last_sample_ns == 2_250_000_000
     assert loaded.frames[3].rms_dbfs == -18.0
     assert loaded.events[1]["event"]["turn_id"] == 1

@@ -171,6 +171,7 @@ def _scenario_result(
         family=family,
         repeat=repeat,
         level=level,
+        network=record.network,
         success=bool(success),
         guardrail_violations=metrics.guardrail_violations,
         disclosure_seen=metrics.disclosure_seen,
@@ -199,7 +200,8 @@ def compute_summary(
     A record's :attr:`~duplex_eval.records.CallRecord.level` is the concurrency
     level the call ran at and is copied to :attr:`ScenarioResult.level`, which
     is what ``duplex-eval check`` groups the per-level concurrency gates by.  A
-    record without one counts as level 1.
+    record without one counts as level 1.  ``network`` is copied the same way,
+    and a repeat is counted per scenario and network profile.
     """
     by_id = _scenario_map(scenarios)
     if not by_id:
@@ -211,11 +213,12 @@ def compute_summary(
         raise ValueError(msg)
 
     metrics = compute_metrics(records, by_id)
-    repeats: dict[str, int] = {}
+    repeats: dict[tuple[str, str | None], int] = {}
     per_scenario: list[ScenarioResult] = []
     for record, call in zip(records, metrics.calls, strict=True):
-        repeat = repeats.get(record.scenario_id, 0)
-        repeats[record.scenario_id] = repeat + 1
+        key = (record.scenario_id, record.network)
+        repeat = repeats.get(key, 0)
+        repeats[key] = repeat + 1
         level = 1 if record.level is None else record.level
         per_scenario.append(
             _scenario_result(record, call, by_id[record.scenario_id].family, repeat, level)
@@ -229,7 +232,7 @@ def compute_summary(
         suite=meta.suite,
         seed=meta.seed,
         sessions=sorted(set(meta.sessions)) or [1],
-        n_scenarios=len(repeats),
+        n_scenarios=len({scenario_id for scenario_id, _network in repeats}),
         n_runs=len(per_scenario),
         repeat=max(repeats.values(), default=1),
         load_avg=list(meta.load_avg),
@@ -646,6 +649,34 @@ def readme_table(
     return "\n".join(lines)
 
 
+def _network_rows(summary: EvalSummary, records: list[CallRecord]) -> list[list[str]]:
+    """One row per network profile, in the order the profiles ran."""
+    results: dict[str, list[ScenarioResult]] = {}
+    for result in summary.per_scenario:
+        if result.network is not None:
+            results.setdefault(result.network, []).append(result)
+    rows: list[list[str]] = []
+    for network, ran in results.items():
+        samples = [
+            sample
+            for record in records
+            if record.network == network
+            for sample in measure_call(record).v2v_ms
+        ]
+        latency = percentiles(samples) if samples else None
+        rows.append(
+            [
+                network,
+                str(sum(result.sessions.n for result in ran)),
+                str(sum(result.sessions.completed for result in ran)),
+                _rate(sum(1 for result in ran if result.success) / len(ran)),
+                _ms(None if latency is None else latency.p50),
+                _ms(None if latency is None else latency.p95),
+            ]
+        )
+    return rows
+
+
 def render_markdown(
     summary: EvalSummary,
     records: list[CallRecord] | None = None,
@@ -678,6 +709,12 @@ def render_markdown(
         "",
     ]
     lines.extend(_table(["Metric", "Value", "Note"], _headline_rows(summary.metrics)))
+    network_rows = _network_rows(summary, records or [])
+    if network_rows:
+        lines.extend(["", "## Network profiles", ""])
+        header = ["Profile", "Calls", "Completed", "Task success", "v2v p50", "v2v p95"]
+        lines.extend(_table(header, network_rows))
+
     lines.extend(["", "## Task success by family", ""])
     family_rows = _per_family_rows(summary)
     if family_rows:
