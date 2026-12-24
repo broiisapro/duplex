@@ -45,7 +45,7 @@ def test_an_overlay_changes_only_the_keys_it_names(tmp_path: Path) -> None:
     assert tuned.path == DEFAULT_CONFIG_PATH
     assert tuned.overlay == overlay
     assert tuned.session.bargein_decide_ms == 275
-    assert tuned.session.pause_budget_ms == base.session.pause_budget_ms
+    assert tuned.session.cancel_budget_ms == base.session.cancel_budget_ms
     assert tuned.endpointer == base.endpointer
     assert tuned.vad == base.vad
     assert tuned.tts == base.tts

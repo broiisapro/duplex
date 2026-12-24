@@ -41,16 +41,12 @@ class SessionConfig:
     bargein_words_after_ms: int = 400
     #: Longest classified backchannel that never cancels the agent turn.
     backchannel_max_s: float = 1.2
-    #: A tool may exceed this latency, so the session speaks ``FILLER_TEXT``.
-    filler_threshold_ms: int = 300
     #: The first spoken chunk needs at least this many words (PRD FR-1.8).
     clause_min_words: int = 4
     #: The first chunk is cut after this many words at most (PRD FR-1.8).
     first_chunk_max_words: int = 12
     #: Budget for the LLM stream and TTS producers to stop after ``cancel.set()``.
     cancel_budget_ms: int = 100
-    #: Target for pause (VAD start -> clear_playback); recorded, not enforced.
-    pause_budget_ms: int = 50
     #: Budget for the whole session teardown on the session clock.
     teardown_budget_ms: int = 2000
     #: Playback lookahead (PRD §5).

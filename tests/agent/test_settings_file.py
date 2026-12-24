@@ -33,9 +33,7 @@ mode = "silence"
 [session]
 bargein_decide_ms = 350
 backchannel_max_s = 1.0
-filler_threshold_ms = 250
 cancel_budget_ms = 80
-pause_budget_ms = 40
 teardown_budget_ms = 1500
 today_iso = "2026-10-20"
 
@@ -83,11 +81,9 @@ def test_the_committed_file_carries_the_prd_defaults() -> None:
     assert session.bargein_decide_ms == 600
     assert session.bargein_words_after_ms == 400
     assert session.backchannel_max_s == pytest.approx(1.2)
-    assert session.filler_threshold_ms == 300
     assert session.clause_min_words == 4
     assert session.first_chunk_max_words == 12
     assert session.cancel_budget_ms == 100
-    assert session.pause_budget_ms == 50
     assert session.teardown_budget_ms == 2000
     assert session.playback_lookahead_ms == 200
     assert session.chunk_queue_max == 4

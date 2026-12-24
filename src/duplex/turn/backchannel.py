@@ -31,18 +31,20 @@ class BackchannelClassifier:
     """Decide whether a caller utterance is a backchannel, not a turn.
 
     ``is_backchannel(text, duration_s)`` is true when ``duration_s`` is at most
-    :attr:`max_duration_s` and the normalized text consists solely of lexicon
+    ``max_duration_s`` and the normalized text consists solely of lexicon
     items (repeats and mixes allowed: "yeah yeah", "mm hm okay").  An empty
     transcript shorter than :attr:`empty_max_duration_s` is also treated as a
     non-turn (a cough or a noise, documented in FR-1.12): it must neither
     cancel the agent nor open a user turn.
     """
 
-    max_duration_s: Final = 1.2
     empty_max_duration_s: Final = 0.4
 
+    def __init__(self, max_duration_s: float = 1.2) -> None:
+        self._max_duration_s = max_duration_s
+
     def is_backchannel(self, text: str, duration_s: float) -> bool:
-        if duration_s > self.max_duration_s:
+        if duration_s > self._max_duration_s:
             return False
         normalized = normalize_en(text)
         if not normalized:
