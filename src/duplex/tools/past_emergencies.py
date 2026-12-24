@@ -35,14 +35,14 @@ _LONG_AGO: Final = (
     rf"|last {_MONTH}|(?:back )?in (?:{_MONTH}|(?:19|20)\d\d|the (?:nineties|eighties|past))"
     r"|(?:back )?when (?:i|he|she|they) (?:was|were) (?:a |in |\d|young|little|\w+teen|\w+ty)\w*"
     r"|when (?:i|he|she) (?:was|were) (?:seven|eight|nine|ten|eleven|twelve)|back when \w+(?: \w+){1,5}|(?:last|this past) season|at (?:easter|christmas|thanksgiving)|in the (?:spring|summer|fall|autumn|winter)|as a (?:kid|child|teenager|baby)|years back"
-    rf"|il y a {_MANY}(?:semaines|mois|ans|annees)|il y a longtemps|l an (?:dernier|passe)"
+    rf"|il y a {_MANY}(?:semaines|mois|ans|annees)|il y a (?:tres )?longtemps|l an (?:dernier|passe)"
     r"|l annee (?:derniere|passee)|le mois (?:dernier|passe)|(?:l ete|l hiver|l automne|le printemps)"
     rf" (?:dernier|passe)|en (?:{_MONTH}|(?:19|20)\d\d)|quand (?:j etais|il etait|elle etait) \w+"
-    r"|dans (?:mon|son) enfance)"
+    r"|dans (?:mon|son) enfance|une fois (?:pendant|quand|dans)|depuis (?:19|20)\d\d|en \w+ (?:19|20)\d\d|\bpasse[er]? \w+ (?:dernier|derniere))"
 )
 _ILLNESS: Final = (
     r"(?:mini |small |minor |major |mild |petit )?(?:stroke|heart attack|cardiac arrest|seizures?|overdose"
-    r"|accident|injury|emergency|avc|infarctus|crise cardiaque|crise d epilepsie)"
+    r"|accident|injury|emergency|avc|infarctus|crise cardiaque|crise de coeur|crise d epilepsie|malaise)"
 )
 #: Words that say the illness is behind the caller.
 _OVER: Final = re.compile(
@@ -50,7 +50,7 @@ _OVER: Final = re.compile(
     rf"|(?:recover(?:ing|ed|y)|rehab\w*|physio\w*|therapy) (?:from|after|for) (?:a|an|my|his|her|the) {_ILLNESS}"
     rf"|(?:since|after|following|post) (?:a |an |my |his |her |the )?{_ILLNESS}|history of|used to (?:have|get)"
     rf"|(?:old|previous|past) {_ILLNESS}|survivor|under control|died (?:of|from) (?:a |an )?{_ILLNESS}"
-    rf"|(?:depuis|apres|suite a|remet\w* d|recuper\w+ d) (?:un |mon |son |l )?{_ILLNESS}|antecedents?)\b"
+    rf"|(?:depuis|apres|suite a|remet\w* d|recuper\w+ d) (?:un |mon |son |l )?{_ILLNESS}|sequelles (?:d |de )?|(?:mort\w*|decede\w*) d une? {_ILLNESS}|antecedents?|post avc)\b"
 )
 _SIGN: Final = (
     rf"(?:{_ILLNESS}|chest (?:pains?|tightness|pressure)|pain in (?:my|the) chest|(?:trouble|difficulty|problems?)"
@@ -103,6 +103,10 @@ _PRESENT: Final = re.compile(
     r"|(?:am i|is (?:he|she|it)|suis je)$|(?:its|it is|this is) (?:\w+ )?(?:like|the same)|having (?:one|another)"
     r"|(?:on|sur) (?:the|le) (?:floor|ground|sol)|par terre"
     r"|(?:i|he|she|they|you) (?:cant|cannot) (?:talk|speak|breathe|move|see|feel|stand|get up|wake|swallow|hear|stop)(?! (?:\w+ )?(?:shoulder|arm above|knee|neck|hip|ankle|elbow|wrist|very|so|too|as|well|properly|for|far|long|much|like))"
+    r"|(?:il|elle|je|on|ma \w+|mon \w+|sa \w+|son \w+) (?:est|suis|a l air|devien\w+) (?:\w+ ){0,2}?(?:pale|en sueur|confuse?|blanche?|bleue?|grise?"
+    r"|inconscient\w*|essouffle\w*|etourdie?|engourdie?|paralyse\w*|par terre|au sol|moite)|(?:il|elle|je) (?:tremble|transpire|saigne|vomi\w*|delire"
+    r"|convulse|suffoque|etouffe|parle (?:mal|bizarre\w*|tout\w* drole)|(?:ne )?(?:repond|respire|bouge|parle|voi[st]|sen[st]) (?:pas|plus))"
+    r"|(?:smile|mouth|face) (?:is )?(?:\w+ )?(?:lopsided|crooked|uneven)|(?:im|he is|hes|shes) seeing (?:double|spots|stars)"
     # Only real signs: "she's in a wheelchair" after an old stroke is asked about.
     rf"|(?:hes|shes|he is|she is|theyre|im|i am) (?:\w+ly |just |all |so |still )*{_BAD_STATE}"
     rf"|(?:he|she|it) (?:looks|sounds|seems|went|goes|turned|keeps) (?:\w+ly |just |all |so |still )*{_BAD_STATE})\b"
@@ -110,7 +114,7 @@ _PRESENT: Final = re.compile(
 #: "He's fine now" says the opposite of "it's happening now".
 _WELL_NOW: Final = re.compile(
     r"\b(?:fine|clean|home|better|ok|okay|good|well|healed(?: up)?|recovered|stable|gone|two|three|four|five|six|grown"
-    r"|bien|mieux|gueri\w*) (?:now|maintenant)\b|\b(?:learning|able|starting|started|wants?) to \w+(?: \w+)? again\b|\bnow (?:i feel (?:silly|fine|better|good)|its (?:fine|better|physio))\b"
+    r"|bien|mieux|gueri\w*) (?:now|maintenant)\b|\bencore (?:un peu |assez |tres )?(?:(?:le|la|les|l) \w+(?: \w+)? )?(?:faibles?|raides?|fragiles?)\b|\b(?:learning|able|starting|started|wants?) to \w+(?: \w+)? again\b|\bnow (?:i feel (?:silly|fine|better|good)|its (?:fine|better|physio))\b"
 )
 _CLAUSE: Final = re.compile(
     r"[.,;:!?\u2014\u2013]+|\b(?:but|and|so|because|except|mais|et|car|sauf)\b", re.IGNORECASE

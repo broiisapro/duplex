@@ -38,7 +38,8 @@ unclear answers passed as a no, and 12 of 16 plain ones did.
 
 That change went too far the other way: "My mother had a stroke last year, she's in a wheelchair" ended the call again. So only a
 sign of something wrong ("he's shaking", "she can't talk") ends it now, and anything else beside an old illness gets the
-question. All sentences of both rounds then came out right; no new ones have been tried since.
+question. A third round of new sentences: 14 of 14 of these came out right, and 16 of 20 with a sign of danger got the text
+at once. The four others were added afterwards, and an old illness in French now gets the question as well.
 
 More than half of the unseen emergencies are still missed. These were harder than the first set, and more patterns help only with
 what somebody thought of. Afterwards the plainest cases were added, among them numbness between the legs and not being able to pee,
