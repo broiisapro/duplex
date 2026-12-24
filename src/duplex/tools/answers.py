@@ -1,7 +1,7 @@
 """Whether a caller's answer is a yes to exactly the change that was read back.
 
 :func:`duplex.turn.affirm.classify_affirmation` reads an answer on its own. It
-can't know what was asked, which goes wrong in two ways:
+can't know what was asked, which goes wrong in three ways:
 
 * "Yes, cancel it please." agrees to a cancellation, but "cancel" usually marks
   a change of mind, so it isn't a yes. When a cancellation (or a move) was read
@@ -10,6 +10,7 @@ can't know what was asked, which goes wrong in two ways:
 * "Four thirty works. Yes." sounds like a yes, but not to two o'clock. An answer
   that names another service, date, day, time or practitioner never counts, and
   neither does one that asks for "next week" or "the other one".
+* "Leave it, that's fine." sounds like a yes, but not to cancelling or moving.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from typing import Final
 from duplex.asr.normalize import normalize_en
 from duplex.turn.affirm import Affirmation, classify_affirmation
 
-__all__ = ["Change", "agrees", "spoken_time"]
+__all__ = ["Change", "agrees", "says_it_works", "spoken_time"]
 
 type _Time = tuple[str, str, str]  # hour, minute and "am", "pm" or "" when not said
 
@@ -90,6 +91,11 @@ _SOMETHING_ELSE: Final = re.compile(
     r"\b(?:(?:next|following) week|week after|tomorrow|earlier|sooner"
     r"|other (?:one|day|time|slot|week)|forget (?:it|that|about))\b"
 )
+#: Said about an appointment that was going to be cancelled or moved.
+_KEEP_IT: Final = re.compile(
+    r"\b(?:keep|keeping|leave|leaving|as (?:it|they) (?:is|are)|let it (?:stand|be)|stays?"
+    r"|(?:i'll|i will|i'm|i am)(?: still)? (?:come|coming|be there))\b"
+)
 #: "with me" is about the caller, not about a practitioner.
 _NOT_A_NAME: Final = frozenset(
     {"me", "that", "this", "it", "you", "us", "the", "my", "a", "an", "pleasure"}
@@ -103,6 +109,8 @@ _MOVE_ECHO: Final = re.compile(
     rf"{_LEAD}(?:move|change|switch|reschedule) {_OBJECT}"
     rf"(?: from (?P<origin>.+?)(?= to ))?(?: to (?P<target>.+?))?{_TAIL}"
 )
+#: What may stand around the day and time in "Wednesday afternoon at one works".
+_AROUND_A_TIME: Final = frozenset({"on", "at", "in", "the", "morning", "afternoon", "evening"})
 #: What may be left of "to Wednesday at one" once its day and time are gone.
 _TARGET_WORDS: Final = frozenset({"on", "at", "next", "this"})
 
@@ -168,11 +176,32 @@ def agrees(answer: str, change: Change, *, cancels: bool, moves_from: Change | N
             continue
         if change.differs(clause) or _SOMETHING_ELSE.search(clause):
             return False
+        if (cancels or moves_from is not None) and _KEEP_IT.search(clause):
+            return False
         kept.append(clause)
     if repeated:
         # Judge what's left without the repeated change, and never accept a question.
         return "?" not in answer and _is_yes(", ".join(kept))
     return _is_yes(answer)
+
+
+def says_it_works(answer: str, change: Change) -> bool:
+    """Whether ``answer`` only names the day or time of ``change`` and says it works.
+
+    "Wednesday at one works." is a yes when that slot was just read back with a
+    question; the caller of this function has to make sure of that. One word more
+    ("... works better", "maybe ...", "next Wednesday ...") and it isn't.
+    """
+    clauses = _clauses(answer)
+    if len(clauses) != 1 or "?" in answer or change.differs(clauses[0]):
+        return False
+    rest, named = clauses[0], 0
+    for pattern in (*_DATES, *_TIMES, re.compile(rf"\b{_WEEKDAY}\b")):
+        # "works" is part of some times: it tells "two works" from "two of us".
+        rest, found = pattern.subn(lambda m: " works" if m[0].endswith("works") else " ", rest)
+        named += found
+    words = rest.split()
+    return named > 0 and words[-1:] == ["works"] and set(words[:-1]) <= _AROUND_A_TIME
 
 
 def spoken_time(text: str) -> str | None:

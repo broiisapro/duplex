@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from duplex.asr.normalize import normalize_en
-from duplex.tools.answers import Change, agrees
+from duplex.tools.answers import Change, agrees, says_it_works
 from duplex.tools.registry import TOOL_NAMES
 
 __all__ = [
@@ -167,9 +167,10 @@ class ToolPolicy:
             kind, parts = others[0]
             other = _change(parts, self._heard_date(kind, parts, played))
             new, old = (own, other) if expected_kind == "booking" else (other, own)
+        asked_to_book = expected_kind == "booking" and old is None and played.rstrip().endswith("?")
         if not agrees(
             ctx.last_user_text, new, cancels=expected_kind == "cancellation", moves_from=old
-        ):
+        ) and not (asked_to_book and says_it_works(ctx.last_user_text, new)):
             return PolicyDecision(
                 False,
                 "not_affirmative",
