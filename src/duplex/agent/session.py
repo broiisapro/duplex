@@ -60,6 +60,7 @@ from duplex.agent.playback import Playback
 from duplex.agent.ports import (
     EndOfTurnPort,
     EndpointerPort,
+    Multilingual,
     NullTracer,
     ToolPolicyPort,
     Tracer,
@@ -1114,6 +1115,10 @@ class AgentSession:
         self._language = language
         self._voice = self._config.voice if language == DEFAULT_LANGUAGE else voice_for(language)
         self._texts = fixed_texts(language)
+        if isinstance(self._tools, Multilingual):
+            self._tools = self._tools.speaking(language)
+        if isinstance(self._policy, Multilingual):
+            self._policy = self._policy.speaking(language)
         self._history.set_system_prompt(system_prompt(self._today_iso, language=language))
         logger.info("session %s: going on in %r", self.session_id, language)
 

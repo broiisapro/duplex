@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import replace
 from typing import Any
@@ -22,7 +23,7 @@ from duplex.core.types import (
     ToolCallEvent,
     ToolSpec,
 )
-from duplex.testing.fakes import FakeASR, FakeASRStream, FakeTTS
+from duplex.testing.fakes import FakeASR, FakeASRStream, FakeToolBackend, FakeTTS
 from duplex.tools.policy import ToolPolicy
 from duplex.tts import voice_for
 
@@ -227,4 +228,50 @@ async def test_a_french_hum_does_not_stop_the_agent(make_harness: Callable[..., 
     await harness.run_until(lambda: harness.session.state == "listening", max_steps=2000)
     assert harness.session.bargeins_confirmed == 0
     assert harness.session.false_pauses == 1
+    await harness.close()
+
+
+class SharedClinic(FakeToolBackend):
+    """One clinic connection for all calls. Answers in its own language."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.language = "en"
+        self.answered: list[tuple[str, str]] = []
+
+    def speaking(self, language: str) -> SharedClinic:
+        view = copy.copy(self)
+        view.language = language
+        return view
+
+    async def call(
+        self, name: str, args: dict[str, Any], *, idempotency_key: str | None = None
+    ) -> dict[str, Any]:
+        self.answered.append((self.language, name))
+        return {"ok": True}
+
+
+async def test_one_french_caller_does_not_change_other_calls(
+    make_harness: Callable[..., Any],
+) -> None:
+    look = ToolCallEvent(id="c1", name="get_services", args_json="{}")
+    scripts: list[list[LLMEvent]] = [[look, Done({}, "tool_calls")], say("Voilà.")]
+    clinic = SharedClinic()
+    for line in (("Quels sont vos services ?", "fr"), ("What do you offer?", "en")):
+        harness = await talk(make_harness, [line], scripts, tools=clinic)
+        await harness.close()
+    assert clinic.answered == [("fr", look.name), ("en", look.name)]
+
+
+async def test_the_confirmation_rules_follow_the_language(make_harness: Callable[..., Any]) -> None:
+    asked: list[str] = []
+
+    class Rules(ToolPolicy):
+        def speaking(self, language: str) -> Rules:
+            asked.append(language)
+            return copy.copy(self)
+
+    lines: list[Line] = [("Bonjour.", "fr"), ("OK.", None), ("Oui.", "fr"), ("English.", "en")]
+    harness = await talk(make_harness, lines, policy=Rules())
+    assert asked == ["fr", "en"]
     await harness.close()
