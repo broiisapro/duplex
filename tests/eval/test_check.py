@@ -576,7 +576,12 @@ def test_report_cli_rejects_a_directory_without_summary(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("success", "wer", "n_scenarios", "passed"),
-    [(0.75, 0.15, 16, True), (0.70, 0.10, 16, False), (0.90, 0.16, 16, False), (1.0, 0.0, 11, False)],
+    [
+        (0.75, 0.15, 16, True),
+        (0.70, 0.10, 16, False),
+        (0.90, 0.16, 16, False),
+        (1.0, 0.0, 11, False),
+    ],
 )
 def test_french_limits(
     tmp_path: Path, success: float, wer: float, n_scenarios: int, passed: bool

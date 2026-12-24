@@ -475,10 +475,9 @@ def _in_longer_number(before: list[str], fact: list[str], after: list[str]) -> b
 
 #: French number words that carry a number on: "cent vingt cinq" is not "cent vingt".
 _FR_NUMBER_WORDS: Final = frozenset(
-    "un deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze "
-    "quinze seize vingt trente quarante cinquante soixante cent mille".split()
+    ["un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze", "douze", "treize", "quatorze", "quinze", "seize", "vingt", "trente", "quarante", "cinquante", "soixante", "cent", "mille"]
 )
-_FR_CARRIES_ON: Final = frozenset("vingt trente quarante cinquante soixante cent".split())
+_FR_CARRIES_ON: Final = frozenset(["vingt", "trente", "quarante", "cinquante", "soixante", "cent"])
 
 
 def _in_longer_french_number(before: list[str], fact: list[str], after: list[str]) -> bool:
