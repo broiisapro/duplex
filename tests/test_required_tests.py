@@ -3,10 +3,8 @@
 CI uses this file to guarantee that the tests which pin the project's classic
 bug classes stay present as the code grows:
 
-* until Epic 04 the registry **reports** missing node ids and still passes
-  (they do not exist yet);
-* with ``DUPLEX_REQUIRE_ALL_TESTS=1`` (set in later epics and at ship) a
-  missing id **fails** the run;
+* with ``DUPLEX_REQUIRE_ALL_TESTS=1``, which CI sets, a missing id **fails**
+  the run; without it a missing id is only reported;
 * an id that is present but marked ``skip``, ``skipif`` or ``xfail`` always
   fails: a required test that never runs provides no guarantee.
 
@@ -46,7 +44,7 @@ DISALLOWED_MARKERS: frozenset[str] = frozenset({"skip", "skipif", "xfail"})
 #: A test that exists in every wave; proves collection returned real data.
 SENTINEL_TEST = "tests/test_smoke.py::test_duplex_exposes_a_version"
 
-#: Set to "1" once every required test exists (Epic 04 onward): missing fails.
+#: "1" makes a missing required test fail; CI sets it.
 REQUIRE_ALL_ENV = "DUPLEX_REQUIRE_ALL_TESTS"
 
 

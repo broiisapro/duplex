@@ -72,12 +72,13 @@ dev:
 dev-fake:
 	$(UV) run duplex dev --engines fake
 
-# Fake-engine end-to-end suite (mirrors the e2e-fake CI job): start the stack,
-# run the LiveKit integration tests, smoke the fake-engine agent API, then always
-# stop the server and the stack. The eval suite line is the placeholder agent k
-# replaces when the eval runner lands.
+# Fake-engine end-to-end suite (mirrors the e2e-fake CI job): clear the results
+# an earlier run left in evals/results/ci (never in git), start the stack, run
+# the LiveKit integration tests, smoke the fake-engine agent API, then always
+# stop the server and the stack. The `ci` eval suite isn't part of it yet.
 e2e-fake:
 	@sh -c 'set -eu; \
+	  rm -rf evals/results/ci; \
 	  trap "sh infra/stack.sh down >/dev/null 2>&1 || true" EXIT; \
 	  sh infra/stack.sh up; \
 	  DUPLEX_REQUIRE_LIVEKIT=1 $(UV) run pytest -q -m livekit; \
