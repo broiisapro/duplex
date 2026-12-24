@@ -18,6 +18,7 @@ import contextlib
 import logging
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Final
 
@@ -82,19 +83,27 @@ _READ_IT_BACK: Final = (
     "clear yes, call confirm_booking with this proposal_id."
 )
 _BOOKED: Final = (
-    "Say that it is booked. If the caller wants another day or time after this, they are moving "
-    "this booking: call find_slots with the new time and moving_booking_id {booking_id}. If they "
-    "want to cancel it, call propose_cancellation with booking_id {booking_id}."
+    "Say read_out word for word, and again if the caller says yes once more or asks about it. "
+    "If the caller wants another day or time after this, they are moving this booking: call "
+    "find_slots with the new time and moving_booking_id {booking_id}. If they want to cancel "
+    "it, call propose_cancellation with booking_id {booking_id}."
 )
+_FINISH_THE_MOVE: Final = (
+    "Only the new appointment is booked so far. Call confirm_cancellation with booking_id "
+    "{booking_id} and proposal_id {old} now, before you say anything."
+)
+_SAY_IT: Final = "Say read_out word for word."
+_ANYTHING_ELSE: Final = "Is there anything else I can help with?"
 #: The new half of a move may already be booked when the old half fails.
 _NOT_CANCELLED: Final = (
-    "The old appointment still stands: it was not cancelled and not moved. If a new one was "
-    "booked just now, say read_out_if_cancelling_fails from the search word for word. Otherwise "
-    "tell the caller that the appointment still stands."
+    "The old appointment still stands: it was not cancelled and not moved. Tell the caller "
+    "exactly that."
 )
 _MAYBE_CANCELLED: Final = (
-    "It is not known whether the old appointment was cancelled. Tell the caller exactly that. "
-    "If a new one was booked just now, say that it stands."
+    "It is not known whether the old appointment was cancelled. Tell the caller exactly that."
+)
+_BOTH_STAND: Final = (
+    'Say this word for word: "You now have both: {new}, and {old}. I couldn\'t cancel the old one."'
 )
 _MOVE_LATER: Final = "Pass moving_booking_id {booking_id} again."
 _READ_THE_MOVE: Final = (
@@ -103,6 +112,21 @@ _READ_THE_MOVE: Final = (
     "booking_id {booking_id} and proposal_id {old}."
 )
 _MAX_FAQ_MATCHES_RETURNED: Final[int] = 3
+#: How many proposals the client remembers, over all calls it serves.
+_MAX_REMEMBERED: Final[int] = 256
+_SUMMARY_RE: Final[re.Pattern[str]] = re.compile(
+    r" with (?P<who>.+?) on (?P<day>\w+day), \w+ \d+ at (?P<time>.+)$"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Move:
+    """The two halves of a move, as they were read back."""
+
+    booking_id: str
+    old_proposal: str
+    new_summary: str
+    old_summary: str
 
 
 class ClinicClient:
@@ -123,6 +147,10 @@ class ClinicClient:
         self._today = today
         #: One sentence per service id with its price; the same for every caller.
         self._about_services: dict[str, str] | None = None
+        # Keyed by random proposal and booking ids, so callers never see each other's.
+        self._summaries: dict[str, str] = {}
+        self._moves: dict[str, _Move] = {}
+        self._half_moved: dict[str, _Move] = {}
         self._handlers = {
             "get_services": self._get_services,
             "find_slots": self._find_slots,
@@ -265,14 +293,14 @@ class ClinicClient:
     async def _propose_move(self, proposal: dict[str, Any], booking_id: str) -> dict[str, Any]:
         """Both halves of a move, so that one read-back and one yes cover them."""
         old = await self._propose_cancellation({"booking_id": booking_id})
+        move = _Move(
+            booking_id, str(old["proposal_id"]), str(proposal["summary"]), str(old["summary"])
+        )
+        self._moves[str(proposal["proposal_id"])] = move
         return {
             **proposal,
             "cancellation": {**old, "booking_id": booking_id},
             "read_out": f"I'd book {proposal['summary']}, and {old['summary']}. Shall I go ahead?",
-            "read_out_if_cancelling_fails": (
-                f"You now have both: {proposal['summary']}, and "
-                f"{str(old['summary']).removeprefix('cancel ')}. I couldn't cancel the old one."
-            ),
             "next_step": _READ_THE_MOVE.format(
                 new=proposal["proposal_id"], booking_id=booking_id, old=old["proposal_id"]
             ),
@@ -301,12 +329,29 @@ class ClinicClient:
             body["caller_name"] = caller_name
         if phone:
             body["phone"] = phone
-        return _as_object(await self._request("POST", "/bookings/propose", json_body=body))
+        proposal = _as_object(await self._request("POST", "/bookings/propose", json_body=body))
+        self._remember(proposal)
+        return proposal
+
+    def _remember(self, proposal: Mapping[str, Any]) -> None:
+        """Keep what a proposal is about, by its id, for the sentence after the confirm."""
+        self._summaries[str(proposal["proposal_id"])] = str(proposal["summary"])
+        for kept in (self._summaries, self._moves, self._half_moved):
+            while len(kept) > _MAX_REMEMBERED:
+                del kept[next(iter(kept))]
 
     async def _confirm_booking(self, args: dict[str, Any]) -> dict[str, Any]:
-        body = {"proposal_id": _required_string(args, "confirm_booking", "proposal_id")}
+        proposal_id = _required_string(args, "confirm_booking", "proposal_id")
+        body = {"proposal_id": proposal_id}
         booked = _as_object(await self._request("POST", "/bookings/confirm", json_body=body))
-        return {**booked, "next_step": _BOOKED.format(booking_id=booked["booking_id"])}
+        move = self._moves.pop(proposal_id, None)
+        if move is not None:
+            self._half_moved[move.booking_id] = move
+            finish = _FINISH_THE_MOVE.format(booking_id=move.booking_id, old=move.old_proposal)
+            return {**booked, "next_step": finish}
+        done = _done(self._summaries.get(proposal_id, ""), cancelled=False)
+        said = {"read_out": f"{done} {_ANYTHING_ELSE}"} if done else {}
+        return {**booked, **said, "next_step": _BOOKED.format(booking_id=booked["booking_id"])}
 
     async def _get_booking(self, args: dict[str, Any]) -> dict[str, Any]:
         booking_id = _required_string(args, "get_booking", "booking_id")
@@ -314,22 +359,34 @@ class ClinicClient:
 
     async def _propose_cancellation(self, args: dict[str, Any]) -> dict[str, Any]:
         booking_id = _required_string(args, "propose_cancellation", "booking_id")
-        return _as_object(await self._request("POST", f"/bookings/{booking_id}/cancel/propose"))
+        path = f"/bookings/{booking_id}/cancel/propose"
+        proposal = _as_object(await self._request("POST", path))
+        self._remember(proposal)
+        return proposal
 
     async def _confirm_cancellation(self, args: dict[str, Any]) -> dict[str, Any]:
         booking_id = _required_string(args, "confirm_cancellation", "booking_id")
         proposal_id = _required_string(args, "confirm_cancellation", "proposal_id")
+        path = f"/bookings/{booking_id}/cancel/confirm"
+        move = self._half_moved.get(booking_id)
         try:
-            return _as_object(
-                await self._request(
-                    "POST",
-                    f"/bookings/{booking_id}/cancel/confirm",
-                    json_body={"proposal_id": proposal_id},
-                )
-            )
+            body = {"proposal_id": proposal_id}
+            cancelled = _as_object(await self._request("POST", path, json_body=body))
         except ToolError as error:
             stands = _MAYBE_CANCELLED if error.code == "clinic_unreachable" else _NOT_CANCELLED
+            if move is not None and error.code == "clinic_unreachable":
+                stands += f" The new one is certain: {_done(move.new_summary, cancelled=False)}"
+            elif move is not None:
+                old = move.old_summary.removeprefix("cancel ")
+                stands += " " + _BOTH_STAND.format(new=move.new_summary, old=old)
             raise ToolError(error.code, f"{error.message}. {stands}") from error
+        self._half_moved.pop(booking_id, None)
+        parts = [_done(self._summaries.get(proposal_id, ""), cancelled=True)]
+        if move is not None:
+            parts.insert(0, _done(move.new_summary, cancelled=False))
+        if not all(parts):
+            return cancelled
+        return {**cancelled, "read_out": " ".join([*parts, _ANYTHING_ELSE]), "next_step": _SAY_IT}
 
     async def _clinic_faq(self, args: dict[str, Any]) -> dict[str, Any]:
         query = _required_string(args, "clinic_faq", "q")
@@ -402,6 +459,21 @@ def _validated_time(value: str, key: str) -> str:
         msg = f"{key} must be one time, such as 'half past ten' or '15:30', got {value!r}"
         raise ToolError("invalid_arguments", msg)
     return time
+
+
+def _done(summary: str, *, cancelled: bool) -> str:
+    """The sentence that says a proposal went through, or "" for an unknown summary.
+
+    It names the day, time and practitioner in at most twelve words: the voice cuts
+    longer ones, and the claim guard judges each piece alone.
+    """
+    match = _SUMMARY_RE.search(summary)
+    if match is None:
+        return ""
+    appointment = f"with {match['who']} on {match['day']} at {match['time']}"
+    if cancelled:
+        return f"The appointment {appointment} is cancelled."
+    return f"You're booked {appointment}."
 
 
 def _about(service: Mapping[str, Any]) -> str:

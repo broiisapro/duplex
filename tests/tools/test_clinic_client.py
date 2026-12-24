@@ -13,7 +13,8 @@ import pytest
 from clinic.app import create_app
 from duplex.agent.claims import is_completion_claim
 from duplex.core.types import ToolError
-from duplex.tools.clinic_client import ClinicClient, _about, _mask_phone, _two_of
+from duplex.tools.clinic_client import ClinicClient, _about, _done, _mask_phone, _two_of
+from duplex.tts.chunker import SentenceChunker
 
 TODAY = date(2026, 10, 18)  # a Sunday; Tuesday is the 20th
 BASE = "http://clinic.test"
@@ -326,12 +327,6 @@ async def test_a_search_for_a_move_proposes_both_halves(clinic: ClinicClient) ->
     assert found["read_out"] == (
         f"I'd book {found['summary']}, and {old['summary']}. Shall I go ahead?"
     )
-    new, before = found["summary"], old["summary"].removeprefix("cancel ")
-    assert found["read_out_if_cancelling_fails"] == (
-        f"You now have both: {new}, and {before}. I couldn't cancel the old one."
-    )
-    # The claim guard must let that sentence through when only the booking worked.
-    assert not is_completion_claim(found["read_out_if_cancelling_fails"])
     for id_ in (found["proposal_id"], old["proposal_id"], booking_id):
         assert id_ in found["next_step"]
     # Nothing has changed yet, and both proposals can be confirmed.
@@ -485,7 +480,6 @@ async def test_a_cancellation_that_fails_says_what_still_stands(clinic: ClinicCl
         )
     assert "still stands" in failed.value.message
     assert "not moved" in failed.value.message
-    assert "read_out_if_cancelling_fails" in failed.value.message
     assert (await clinic.call("get_booking", {"booking_id": booking_id}))["status"] != "cancelled"
 
 
@@ -501,3 +495,113 @@ async def test_a_cancellation_that_may_have_worked_says_so(
     assert failed.value.code == "clinic_unreachable"
     assert "not known" in failed.value.message
     assert "still stands" not in failed.value.message
+
+
+ANYTHING_ELSE = "Is there anything else I can help with?"
+
+
+def pieces(text: str) -> list[str]:
+    """``text`` as it is cut up for the voice."""
+    chunker = SentenceChunker()
+    return [
+        *(piece for word in text.split() for piece in chunker.push(f"{word} ")),
+        *chunker.flush(),
+    ]
+
+
+async def test_a_new_booking_brings_the_sentence_to_say(november: ClinicClient) -> None:
+    search = {"service": "initial_assessment", "day": "wednesday", "time": "one"}
+    found = await november.call("find_slots", search)
+    booked = await november.call("confirm_booking", {"proposal_id": found["proposal_id"]})
+    done = "You're booked with Dana Whitfield on Wednesday at 1:00 PM."
+    assert booked["read_out"] == f"{done} {ANYTHING_ELSE}"
+    assert "again" in booked["next_step"]
+    proposal = await november.call("propose_cancellation", {"booking_id": booked["booking_id"]})
+    gone = await november.call(
+        "confirm_cancellation",
+        {"booking_id": booked["booking_id"], "proposal_id": proposal["proposal_id"]},
+    )
+    over = "The appointment with Dana Whitfield on Wednesday at 1:00 PM is cancelled."
+    assert gone["read_out"] == f"{over} {ANYTHING_ELSE}"
+
+
+async def test_the_sentences_are_spoken_in_one_piece(clinic: ClinicClient) -> None:
+    """The claim guard judges each piece alone, so the details must not be cut off."""
+    names = [p["name"] for p in (await clinic.call("get_services", {}))["practitioners"]]
+    for name in names:
+        when = f"an Initial Assessment with {name} on Wednesday, November 4 at 10:30 AM"
+        booked, cancelled = _done(when, cancelled=False), _done(when, cancelled=True)
+        assert pieces(f"{booked} {ANYTHING_ELSE}") == [booked, ANYTHING_ELSE]
+        assert pieces(f"{cancelled} {ANYTHING_ELSE}") == [cancelled, ANYTHING_ELSE]
+
+
+async def start_move(clinic: ClinicClient) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """Book, search for the move, and confirm the new half."""
+    booking_id = await book_acupuncture(clinic)
+    found = await clinic.call(
+        "find_slots",
+        {
+            "service": "acupuncture",
+            "day": "friday",
+            "after": "morning",
+            "moving_booking_id": booking_id,
+        },
+    )
+    return (
+        booking_id,
+        found,
+        await clinic.call("confirm_booking", {"proposal_id": found["proposal_id"]}),
+    )
+
+
+async def test_the_first_half_of_a_move_says_to_go_on(clinic: ClinicClient) -> None:
+    booking_id, found, first = await start_move(clinic)
+    assert "read_out" not in first
+    assert "before you say anything" in first["next_step"]
+    old = found["cancellation"]
+    assert old["proposal_id"] in first["next_step"]
+    done = await clinic.call(
+        "confirm_cancellation", {"booking_id": booking_id, "proposal_id": old["proposal_id"]}
+    )
+    new, before = _done(found["summary"], cancelled=False), _done(old["summary"], cancelled=True)
+    assert done["read_out"] == f"{new} {before} {ANYTHING_ELSE}"
+
+
+async def test_half_a_move_names_both_appointments(clinic: ClinicClient) -> None:
+    booking_id, found, _ = await start_move(clinic)
+    with pytest.raises(ToolError) as failed:
+        await clinic.call(
+            "confirm_cancellation",
+            {"booking_id": booking_id, "proposal_id": "prop_gone"},
+        )
+    old = found["cancellation"]["summary"].removeprefix("cancel ")
+    both = f"You now have both: {found['summary']}, and {old}. I couldn't cancel the old one."
+    assert both in failed.value.message
+    assert not is_completion_claim(both)
+
+
+async def test_a_lost_connection_halfway_names_the_new_appointment(
+    clinic: ClinicClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    booking_id, found, _ = await start_move(clinic)
+
+    async def lost(*_args: Any, **_kwargs: Any) -> Any:
+        raise ToolError("clinic_unreachable", "the clinic system is not reachable right now")
+
+    monkeypatch.setattr(clinic, "_request", lost)
+    with pytest.raises(ToolError) as failed:
+        await clinic.call(
+            "confirm_cancellation", {"booking_id": booking_id, "proposal_id": "prop_1"}
+        )
+    assert "not known" in failed.value.message
+    assert _done(found["summary"], cancelled=False) in failed.value.message
+    assert "both" not in failed.value.message
+
+
+async def test_a_failed_cancellation_alone_mentions_no_other(clinic: ClinicClient) -> None:
+    booking_id = await book_acupuncture(clinic)
+    with pytest.raises(ToolError) as failed:
+        await clinic.call(
+            "confirm_cancellation", {"booking_id": booking_id, "proposal_id": "prop_gone"}
+        )
+    assert "both" not in failed.value.message
