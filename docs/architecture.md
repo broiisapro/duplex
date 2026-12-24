@@ -17,7 +17,7 @@
  │                         ├► LLMProvider.stream (MLX Qwen3-4B, ModelHost thread) ─► ToolPolicy ─► ClinicClient ─► clinic FastAPI :8100
  │                         ├► SentenceChunker ─► TTSEngine (Kokoro, ModelHost thread) ─► Playback pacer (≤200 ms lookahead) ─► Transport.play
  │                         └► TurnTrace ─► OTel spans (Jaeger v2.22) + runs/<id>/trace.v1.json + turn.metrics event
- │ FastAPI :8080  POST /api/session (token via livekit-api), GET /api/health; SessionManager (cap 8 → 429)
+ │ FastAPI :8080  POST /api/session (token via livekit-api), GET /api/health, GET /api/sessions/{id}/stats; SessionManager (cap 8 → 429)
  └──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -30,7 +30,7 @@
 5. A committed turn finalizes the ASR; the transcript goes into `History`, and `LLMProvider.stream()` starts.
 6. `TextDelta`s flow into `SentenceChunker`; each chunk goes to `TTSEngine.synthesize()`. The 24 kHz frames go through `Playback`, a real-time pacer with ≤ 200 ms lookahead that tags every frame with `turn_id` and counts played samples per chunk, then to `Transport.play()`.
 7. `ToolCallEvent`s go to `ToolPolicy` and then `ClinicClient`; results are appended to history and the LLM continues.
-8. If the caller speaks while the agent speaks, the `TurnStateMachine` goes `SPEAKING` → `PAUSED` (`Playback.pause()`, `Transport.clear_playback()`), then either `INTERRUPTED` (cancel the LLM/TTS tasks, truncate history) or back to `SPEAKING` (resume).
+8. If the caller speaks while the agent speaks, the `TurnStateMachine` goes `SPEAKING` → `PAUSED` (`Playback.pause()`, `Transport.clear_playback()`), then either `INTERRUPTED` (cancel the LLM/TTS tasks, truncate history) or back to `SPEAKING` (resume). Words that are not a backchannel interrupt once they cover 400 ms of caller speech (`bargein_words_after_ms`). Otherwise the decision falls after 600 ms of speech (`bargein_decide_ms`), or when the sound ends if that is sooner. While the words so far could still be a backchannel, it waits for the sound to end, and one that lasted over 1.2 s interrupts too.
 9. `TurnTrace` records stage timestamps, emits OTel spans, sends `turn.metrics` over the data channel (topic `duplex.events`), and writes `runs/<session>/trace.v1.json`.
 
 ## Turn latency stages
@@ -106,7 +106,23 @@ Data-channel events (`schemas/events.v1.json`): every event is `{"v": 1, "type",
 Server → client: `session.ready`, `agent.state`, `transcript.partial`, `transcript.final`, `agent.text`, `tool.call`, `tool.result`, `turn.metrics`, `guardrail`, `session.end`.
 Client → server: `consent.update`, `client.hello`.
 
-HTTP API: `POST /api/session {voice?} → {session_id, room, token, livekit_url}` (429 `{error:"capacity"}` above 8 local sessions); `GET /api/health → {ok, models, sessions}`.
+HTTP API: `POST /api/session {voice?} → {session_id, room, token, livekit_url}` (429 `{error:"capacity"}` above 8 local sessions).
+
+`GET /api/health → {ok, profile, models, sessions, runtime, config}`:
+
+- `ok` is false while a model is missing; `models` gives each one's state.
+- `profile` is the engine profile, `fake` or `real`.
+- `sessions` counts active, created, completed and failed sessions.
+- `runtime` is `{rss_mb, loop_lag_p99_ms, sessions_active}`.
+- `config` is the active agent configuration: its path and overlay, the effective values and their SHA-256. It is `null` for an engine set without one.
+
+`GET /api/sessions/{id}/stats` answers while a session runs and for ten minutes after it ends (404 `{error:"unknown_session"}` otherwise):
+
+- `session_id`, `ended`
+- `outbound_frames`, `late_frames`, `late_frame_rate`, `dropped_frames`, `cleared_frames`
+- `host_queue_wait_p95_ms`, the model queue wait per role (`asr`, `llm`, `tts`)
+- `loop_lag_p99_ms`, `rss_mb`
+- `turns`, one entry per turn with audio: `turn_id`, `frames_out`, `played_ms` (without what an interruption cleared), `heard_ms` (also without the silence before the first and after the last audible frame) and `loud_ms` (also without the silence in between)
 
 ## Cross-agent interfaces
 
@@ -129,7 +145,7 @@ contract suites and mypy conformance tests fail if they drift.
 | AD1 | Pipeline runtime | Own thin asyncio pipeline on the LiveKit transport | LiveKit Agents 1.8.x; Pipecat |
 | AD2 | SFU placement | LiveKit server in Docker by default; native `brew install livekit` as an equally supported fallback | Native only; LiveKit Cloud for development |
 | AD3 | Model execution | `ModelHost`: one OS thread per model with an asyncio-facing priority queue (ASR > LLM > TTS) and cooperative cancel | `asyncio.to_thread` per call; separate model-server process over a Unix socket |
-| AD4 | Barge-in | Pause-then-decide: pause ≤ 50 ms, decide within 400 ms, resume or cancel | Cancel immediately on VAD start; ignore speech while speaking |
+| AD4 | Barge-in | Pause-then-decide: pause ≤ 50 ms, decide after 600 ms of caller speech (later while it could still be a backchannel), resume or cancel | Cancel immediately on VAD start; ignore speech while speaking |
 | AD5 | Endpointing | VAD silence (200 ms), then Smart Turn v3.2 P(complete) ≥ 0.5, hard cap 1,500 ms | Silence-only timeout; transcript-based LLM end-of-turn classifier |
 | AD6 | Outbound audio | Own real-time `Playback` pacer, ≤ 200 ms lookahead, `turn_id`-tagged frames | Push all TTS frames into the SDK queue; per-frame await on `capture_frame` only |
 | AD7 | TTS chunking | Clause-first (first clause ≥ 4 words or 12 words), then sentence boundaries | Sentence-only chunking; word/token-streaming TTS |
@@ -148,7 +164,7 @@ contract suites and mypy conformance tests fail if they drift.
 | LiveKit signal (TCP) | 7880 | B+880 | WebSocket signalling |
 | LiveKit ICE (TCP) | 7881 | B+881 | fallback when UDP is blocked |
 | LiveKit ICE (UDP) | 7882 | B+882 | single-port UDP mux |
-| Agent HTTP API | 8080 | B+80 | `POST /api/session`, `GET /api/health` |
+| Agent HTTP API | 8080 | B+80 | `POST /api/session`, `GET /api/health`, `GET /api/sessions/{id}/stats` |
 | Clinic API | 8100 | B+100 | mock clinic backend |
 | Web dev server | 5173 | B+173 | Vite |
 | Jaeger OTLP (gRPC) | 4317 | B+317 | span export |

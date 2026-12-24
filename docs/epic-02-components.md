@@ -117,8 +117,9 @@ transcript, timeline and trace.
   guard.
 - `src/duplex/agent/bargein.py` implements pause-then-decide: a caller
   `SpeechStart` while speaking pauses playback immediately (target ≤ 50 ms) and
-  arms a 400 ms deadline; a short/backchannel segment resumes, a real
-  interruption cancels the turn within 100 ms.
+  arms a deadline (400 ms when this epic was built, 600 ms since); a
+  short/backchannel segment resumes, a real interruption cancels the turn
+  within 100 ms.
 - `src/duplex/agent/tools_loop.py` parses tool-call arguments, masks phone-like
   values for the `tool.call` event, and builds the short result/error summaries
   and the tool message the model sees next.
