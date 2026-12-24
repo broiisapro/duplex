@@ -2,7 +2,9 @@
 
 Writes ``<run_dir>/report.md``; with ``--budget`` it also appends the per-stage
 latency budget table, and with ``--readme`` it prints the README "Numbers"
-table, which ``--asr-bench`` extends with the LibriSpeech word error rate.  A
+table, which ``--asr-bench`` extends with the LibriSpeech word error rate.  With
+both, the time per stage is printed too, and the exit status is 1 when the
+stages do not add up to the measured total.  A
 ``BudgetError`` is a clean one-line failure with exit 1, never a
 traceback.
 """
@@ -107,9 +109,26 @@ def report_command(
             typer.echo(f"report: {error}", err=True)
             raise typer.Exit(2) from error
         typer.echo(table)
+        problem = _print_readme_budget(run_dir) if budget else None
         typer.echo(f"report: wrote {report_path}", err=True)
+        if problem:
+            typer.echo(f"report: {problem}", err=True)
+            raise typer.Exit(1)
     else:
         typer.echo(f"report: wrote {report_path}")
+
+
+def _print_readme_budget(run_dir: Path) -> str | None:
+    """Print the README's time-per-stage table; returns why it fails, if it does."""
+    from duplex_eval.budget import BudgetError, budget_table, readme_budget
+
+    try:
+        section, problem = readme_budget(budget_table(run_dir))
+    except BudgetError as error:
+        return f"budget failed: {error}"
+    if section:
+        typer.echo(f"\n{section}")
+    return problem
 
 
 def _budget_section(run_dir: Path) -> str:
