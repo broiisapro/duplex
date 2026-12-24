@@ -13,6 +13,7 @@ export default defineConfig({
           LIVEKIT_API_SECRET: "x".repeat(32),
           TURNSTILE_SECRET: "test-turnstile",
           HEARTBEAT_SECRET: "test-heartbeat",
+          TEST_BYPASS_SECRET: "test-bypass",
         },
       },
     }),

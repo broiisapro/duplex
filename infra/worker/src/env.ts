@@ -9,4 +9,6 @@ export interface Env {
   LIVEKIT_API_SECRET: string;
   TURNSTILE_SECRET: string;
   HEARTBEAT_SECRET: string;
+  /** Lets the project's own test callers in. Without it there is no bypass. */
+  TEST_BYPASS_SECRET?: string | undefined;
 }
