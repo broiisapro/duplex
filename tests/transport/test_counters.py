@@ -154,6 +154,33 @@ def test_the_ledger_keeps_turns_apart_and_in_order() -> None:
     assert ledger.snapshot() == TransportFrameCounters(accepted_frames=4, cleared_frames=1)
 
 
+def test_heard_ms_runs_from_the_first_to_the_last_audible_frame() -> None:
+    ledger = OutboundLedger()
+    for audible in (False, False, True, False, True, True, False):
+        ledger.accepted(turn_id=1, audible=audible)
+    for _ in range(3):
+        ledger.accepted(turn_id=2, audible=False)
+    first, second = ledger.turns()
+    assert (first.played_ms, first.heard_ms) == (140.0, 80.0)  # the pause inside counts
+    assert (second.played_ms, second.heard_ms) == (60.0, 0.0)
+
+    for _ in range(3):  # a clear takes the newest frames back, two of them audible
+        ledger.removed(1, intentional=True)
+    first = ledger.turns()[0]
+    assert (first.played_ms, first.heard_ms) == (80.0, 20.0)
+
+
+async def test_the_silence_around_a_voice_is_played_but_not_heard() -> None:
+    clock = FakeClock()
+    transport, _caller = loopback_pair(clock)
+    await transport.start()
+    for amplitude in (0, 0, 8000, 8000, 0, 8000, 100, 0):  # 100 is about -50 dBFS
+        await transport.play(outbound(turn_id=1, amplitude=amplitude))
+    clock.advance(200)
+    (turn,) = transport.turn_frames()
+    assert (turn.frames_out, turn.played_ms, turn.heard_ms) == (8, 160.0, 80.0)
+
+
 async def test_two_turns_one_interrupted_give_exact_counts() -> None:
     clock = FakeClock()
     transport, _caller = loopback_pair(clock)

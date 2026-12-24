@@ -128,11 +128,16 @@ class HealthResponse(BaseModel):
 
 
 class TurnStatsBody(BaseModel):
-    """The agent audio of one turn that the caller got to hear."""
+    """The agent audio of one turn that was played to the caller.
+
+    ``heard_ms`` leaves out the silence before the first and after the last
+    audible frame.
+    """
 
     turn_id: int
     frames_out: int
     played_ms: float
+    heard_ms: float
 
 
 class SessionStatsBody(BaseModel):
