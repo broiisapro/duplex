@@ -96,6 +96,37 @@ async function connectFake(
 }
 
 describe("connect", () => {
+  it("takes the session from getSession instead of an agent server", async () => {
+    const env = setup();
+    const fetchFn = vi.fn();
+    const connection = await connect({
+      getSession: async () => SESSION,
+      audioElement: env.audioElement,
+      onEvent: () => {},
+      fetchFn: fetchFn as unknown as typeof fetch,
+      createRoom: () => env.room as unknown as RoomLike,
+    });
+
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(env.room.connect).toHaveBeenCalledWith(SESSION.livekit_url, SESSION.token);
+    await connection.disconnect();
+  });
+
+  it("leaves the room when the join fails after connecting", async () => {
+    const env = setup();
+    env.room.setMicrophoneEnabled.mockImplementationOnce(async () => {
+      throw new Error("no microphone");
+    });
+    await expect(connectFake(env)).rejects.toThrow("no microphone");
+    expect(env.room.disconnect).toHaveBeenCalledTimes(1);
+
+    env.room.publishData.mockImplementationOnce(async () => {
+      throw new Error("no data channel");
+    });
+    await expect(connectFake(env)).rejects.toThrow("no data channel");
+    expect(env.room.disconnect).toHaveBeenCalledTimes(2);
+  });
+
   it("requests a session, joins, publishes the mic with AEC and sends client.hello", async () => {
     const env = setup();
     const connection = await connectFake(env);

@@ -963,3 +963,10 @@ def test_french_word_errors_are_counted_with_french_rules() -> None:
     record.utterances = [_utterance(0, 1000, text="Y a-t-il un parking à l'arrière ?")]
     record.events = [_final(1200, 1, "y a t il un parking à l arrière")]
     assert measure_call(record).caller_wer == 0.0
+
+
+def test_the_french_fallback_line_counts_as_no_answer() -> None:
+    record = _french_record("Désolée, je n'ai pas réussi. Pouvez-vous répéter ?")
+    scenario = load_scenario_file(SCENARIOS_DIR / "fr_faq_parking.yaml")
+    failures = measure_call(record, scenario).failure_reasons
+    assert failures[0] == "the agent gave no answer in turn 0"

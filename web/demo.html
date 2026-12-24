@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Duplex — a voice agent you can interrupt</title>
+  </head>
+  <body>
+    <main id="app">
+      <header class="app-header">
+        <h1>Duplex</h1>
+        <p class="clinic-note">Harbourview Physio (fictional demo clinic)</p>
+      </header>
+
+      <h2 id="demo-state">Checking whether the demo is online…</h2>
+
+      <section id="live-panel" hidden>
+  <p id="ai-banner" class="ai-banner" role="status">You are talking to an AI</p>
+        <p>
+          Ask about opening hours or prices, or book a made-up appointment, and interrupt whenever
+          you like. A call lasts up to three minutes.
+        </p>
+        <p>The clinic is invented. Don't say real personal details. The sound is not recorded.</p>
+        <div id="human-check"></div>
+        <section class="controls" aria-label="Call controls">
+          <button id="call" type="button" disabled>Start a call</button>
+        </section>
+        <p id="call-status" class="status-line status-info" role="status"></p>
+
+        <section class="panels">
+          <section class="panel">
+            <h2>Caller</h2>
+            <ol id="caller-transcript" class="transcript"></ol>
+          </section>
+          <section class="panel">
+            <h2>Agent</h2>
+            <ol id="agent-transcript" class="transcript"></ol>
+          </section>
+        </section>
+
+        <p id="latency" class="clinic-note" hidden></p>
+      </section>
+
+      <section id="offline-panel" hidden>
+        <p>The computer that answers the calls is switched off or away right now.</p>
+        <video id="demo-video" controls preload="metadata" hidden></video>
+      </section>
+
+      <p>
+        <a href="./trace.html">Explore recorded calls, turn by turn</a> ·
+        <a href="https://github.com/broiisapro/duplex">Source code on GitHub</a>
+      </p>
+
+      <audio id="agent-audio" autoplay></audio>
+    </main>
+    <script type="module" src="/src/demo/main.ts"></script>
+  </body>
+</html>

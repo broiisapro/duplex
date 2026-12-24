@@ -226,3 +226,10 @@ def test_serve_profile_parsing() -> None:
     assert _profile(" FAKE ") == "fake"
     with pytest.raises(typer.BadParameter, match="real"):
         _profile("other")
+
+
+def test_phone_calls_are_answered_on_request(monkeypatch: Any) -> None:
+    supervisor = FakeSupervisor()
+    monkeypatch.setattr("duplex.cli.dev._wait_for_url", lambda *a, **k: True)
+    assert run_stack(SETTINGS, engines="fake", phone=True, supervisor=supervisor) == 0  # type: ignore[arg-type]
+    assert supervisor.started[1][1][-1] == "--phone"

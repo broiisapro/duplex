@@ -20,6 +20,7 @@ import soundfile as sf
 from numpy.typing import NDArray
 
 from duplex.audio.frames import frames_from_pcm
+from duplex.audio.phone import phone_quality
 from duplex.audio.vad import (
     CONTEXT_SAMPLES,
     SAMPLE_RATE,
@@ -215,10 +216,13 @@ def _fixture_labels() -> dict[str, dict[str, Any]]:
 
 @requires_model
 @requires_fixtures
+@pytest.mark.parametrize("phone", [False, True], ids=["wideband", "phone"])
 @pytest.mark.parametrize("name", SPEECH_CLIPS)
-def test_fixture_speech_boundaries(name: str) -> None:
+def test_fixture_speech_boundaries(name: str, phone: bool) -> None:
     entry = _fixture_labels()[name]
     audio = _fixture_audio(name)
+    if phone:
+        audio = phone_quality(audio, SAMPLE_RATE)
     engine = SileroVAD()
     events = _feed(engine, frames_from_pcm(audio, SAMPLE_RATE, 0))
 

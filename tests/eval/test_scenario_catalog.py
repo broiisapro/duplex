@@ -227,7 +227,7 @@ def test_the_repo_validates_end_to_end() -> None:
 
     outcome = CliRunner().invoke(app, ["scenarios", "validate"])
     assert outcome.exit_code == 0, outcome.output
-    assert "scenarios: OK (48 scenarios, 4 suites)" in outcome.output
+    assert "scenarios: OK (64 scenarios, 5 suites)" in outcome.output
 
 
 def test_the_french_suite_holds_every_french_call() -> None:

@@ -7,6 +7,8 @@ result, not an obstacle.
 Two file shapes are accepted:
 
 * **flat** — the 12 single-run gates, for example ``v2v_p50_ms_max = 1200``;
+* **per network profile** — a ``[network.<profile>]`` table with the same keys
+  as a level; a row belongs to it through ``ScenarioResult.network``;
 * **per level** — a ``[sessions.<n>]`` table per concurrency level, with
   ``sessions_completed_rate_min``, ``late_frame_rate_max`` and
   ``task_success_min``.  A row belongs to a level through its
@@ -176,10 +178,10 @@ def _level_rows(summary: EvalSummary, level: int) -> list[ScenarioResult]:
     return [result for result in summary.per_scenario if result.level == level]
 
 
-def _check_level(
-    summary: EvalSummary, level: int, limits: Mapping[str, Any]
+def _check_group(
+    rows: list[ScenarioResult], group: str, limits: Mapping[str, Any]
 ) -> list[ThresholdCheck]:
-    rows = _level_rows(summary, level)
+    """The gates on one set of calls, named ``<group>.<metric>``."""
     total = sum(result.sessions.n for result in rows)
     completed = sum(result.sessions.completed for result in rows)
     late_values = [
@@ -200,10 +202,10 @@ def _check_level(
         elif name == "task_success":
             value = success
         else:
-            raise ValueError(f"unknown concurrency threshold {name!r} for level {level}")
+            raise ValueError(f"unknown threshold {name!r} for {group}")
         checks.append(
             ThresholdCheck(
-                name=f"sessions.{level}.{name}",
+                name=f"{group}.{name}",
                 value=value,
                 limit=float(limit),
                 comparison=comparison,
@@ -218,12 +220,24 @@ def _check_levels(summary: EvalSummary, thresholds: Mapping[str, Any]) -> CheckR
         if not isinstance(limits, Mapping):
             raise ValueError(f"concurrency threshold {raw_level!r} must be a table")
         level = int(raw_level)
-        checks.extend(_check_level(summary, level, limits))
+        checks.extend(_check_group(_level_rows(summary, level), f"sessions.{level}", limits))
+    return CheckResult(tuple(checks))
+
+
+def _check_networks(summary: EvalSummary, thresholds: Mapping[str, Any]) -> CheckResult:
+    checks: list[ThresholdCheck] = []
+    for network, limits in thresholds.items():
+        if not isinstance(limits, Mapping):
+            raise ValueError(f"network threshold {network!r} must be a table")
+        rows = [result for result in summary.per_scenario if result.network == network]
+        checks.extend(_check_group(rows, f"network.{network}", limits))
     return CheckResult(tuple(checks))
 
 
 def check_summary(summary: EvalSummary, thresholds: Mapping[str, Any]) -> CheckResult:
     """Evaluate every gate in ``thresholds`` against ``summary``."""
+    if "network" in thresholds and isinstance(thresholds["network"], Mapping):
+        return _check_networks(summary, thresholds["network"])
     if "sessions" in thresholds and isinstance(thresholds["sessions"], Mapping):
         return _check_levels(summary, thresholds["sessions"])
     return _check_flat(summary, thresholds)

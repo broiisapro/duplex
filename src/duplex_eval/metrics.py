@@ -61,7 +61,7 @@ from typing import Any, Final
 
 import jiwer
 
-from duplex.agent.prompts import NO_REPLY_TEXT
+from duplex.agent.prompts import fixed_texts
 from duplex.asr.normalize import normalize_en
 from duplex.schemas.eval_summary import Percentiles
 from duplex.schemas.scenario import BookingExpect, Scenario
@@ -689,12 +689,16 @@ def _session_leaked(record: CallRecord) -> bool:
 
 
 def _turns_without_answer(record: CallRecord) -> list[Any]:
-    """The turns where the agent gave up and said its fallback line."""
+    """The turns where the agent gave up and said its fallback line, in either language."""
     said: defaultdict[Any, list[str]] = defaultdict(list)
     for _t_ns, payload in _events(record, "agent.text"):
         said[payload.get("turn_id")].append(str(payload.get("text", "")))
-    fallback = " ".join(NO_REPLY_TEXT.split())
-    return [turn for turn, texts in said.items() if fallback in " ".join(" ".join(texts).split())]
+    fallbacks = [" ".join(fixed_texts(language).no_reply.split()) for language in ("en", "fr")]
+    return [
+        turn
+        for turn, texts in said.items()
+        if any(fallback in " ".join(" ".join(texts).split()) for fallback in fallbacks)
+    ]
 
 
 # --- the per-call measurement -----------------------------------------------

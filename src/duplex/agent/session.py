@@ -74,6 +74,7 @@ from duplex.agent.prompts import (
     RECORDING_NOTICE,
     system_prompt,
 )
+from duplex.agent.speculative import EarlyReply, same_words
 from duplex.agent.state import StateChange, TurnStateMachine
 from duplex.agent.tools_loop import (
     mask_args,
@@ -154,6 +155,9 @@ FINAL_TRANSCRIPT_TIMEOUT_MS: Final = 5_000
 #: How long nothing may move in an agent turn (no word from the model, no tool
 #: result, no sound) before the session gives it up and says so.
 STUCK_TURN_MS: Final = 10_000
+#: Early replies started per caller turn at most. Someone who pauses again and
+#: again would otherwise keep the shared model busy with answers nobody hears.
+EARLY_REPLIES_PER_TURN: Final = 3
 #: Agent audio the echo canceller may hold beyond the playback lookahead.
 ECHO_BACKLOG_SLACK_MS: Final = 200
 #: Every stage of the ``StagesMs`` model; only stages the tracer measured are sent.
@@ -310,6 +314,15 @@ class AgentSession:
         #: Watches the current turn, and what it counts besides sent frames.
         self._watch_task: asyncio.Task[None] | None = None
         self._turn_progress = 0
+        #: The reply started before the caller's turn was decided, waiting or in
+        #: use, and what ``turn.metrics`` reports about such replies.
+        self._early: EarlyReply | None = None
+        self._early_started = 0
+        self._early_used = False
+        self._wasted_tokens = 0
+        self._last_partial: ASREvent | None = None
+        #: The caller's last sound, while the silence after it goes on.
+        self._quiet_since_ns: int | None = None
         #: The current turn's fixed text, if any, and whether it's a second try.
         self._fixed_text: str | None = None
         self._second_try = False
@@ -705,6 +718,13 @@ class AgentSession:
     async def _on_vad(self, event: VADEvent) -> None:
         """Pause on caller speech while speaking; decide when the segment ends."""
         if isinstance(event, SpeechStart):
+            self._quiet_since_ns = None
+            if self._turn_task is None or self._turn_task.done():
+                self._drop_early()  # the caller goes on
+        else:
+            self._quiet_since_ns = event.t_mono_ns
+            self._start_early_reply()
+        if isinstance(event, SpeechStart):
             if self._bargein is None:
                 if self._machine.state == "speaking":
                     self._begin_bargein(event)
@@ -846,6 +866,8 @@ class AgentSession:
                     text=event.text,
                 )
             )
+            self._last_partial = event
+            self._start_early_reply()
         bargein = self._bargein
         if bargein is None or event.t_mono_ns < bargein.start_ns:
             return
@@ -857,6 +879,51 @@ class AgentSession:
             return
         if event.text.strip() and not may_still_be_backchannel(event.text):
             await self._confirm_bargein()
+
+    # -- early replies -------------------------------------------------------
+
+    def _start_early_reply(self) -> None:
+        """Let the model start on the latest partial while the caller is quiet.
+
+        Only a partial that covers everything they said counts. The reply
+        stays unheard and unused until ``_stream_llm`` finds that it fits.
+        """
+        partial, quiet_since_ns = self._last_partial, self._quiet_since_ns
+        if not self._config.speculative or partial is None or quiet_since_ns is None:
+            return
+        if partial.t_mono_ns < quiet_since_ns or not partial.text.strip():
+            return
+        if (
+            not self._endpointer.in_turn
+            or self._bargein is not None
+            or self._history.in_assistant_turn
+            or self._sent_changes  # their results will still change the history
+            or self._emergency
+            or self._closing_event.is_set()
+            or classify_user_text(partial.text) == "emergency"
+        ):
+            return
+        if self._early is not None and same_words(self._early.text, partial.text):
+            return
+        self._drop_early()
+        if self._early_started >= EARLY_REPLIES_PER_TURN:
+            return
+        self._early_started += 1
+        self._early = EarlyReply(
+            self._llm, self._history.messages_for_llm(), partial.text, self._tool_specs
+        )
+
+    def _drop_early(self) -> None:
+        """Stop the early reply; one that was never used was for nothing."""
+        early, self._early = self._early, None
+        if early is None:
+            return
+        if not self._early_used:
+            self._wasted_tokens += early.tokens
+        early.drop()
+        if not early.task.done():
+            self._let_go.add(early.task)
+            early.task.add_done_callback(self._let_go.discard)
 
     async def _on_client_event(self, event: ClientEvent) -> None:
         """Join replay, then recording consent (FR-1.27).
@@ -921,7 +988,10 @@ class AgentSession:
     # -- turn commit ---------------------------------------------------------
 
     async def _on_end_of_turn(self, eot: EndOfTurnPort) -> None:
+        self._last_partial = None
+        self._quiet_since_ns = None
         if self._is_suppressed(eot):
+            self._drop_early()
             await self._discard_transcript()
             return
         if self._turn_task is not None and not self._turn_task.done():
@@ -1042,6 +1112,8 @@ class AgentSession:
 
         ``second_try`` answers a turn once more after the first try got stuck.
         """
+        if fixed_text is not None:
+            self._drop_early()
         self._fixed_text = fixed_text
         self._second_try = second_try
         self._end_call_requested = end_call_after
@@ -1179,10 +1251,14 @@ class AgentSession:
         return self._turn_group is not group or self._require_cancel().is_set
 
     def _stream_llm(self) -> AsyncIterator[LLMEvent]:
+        """The model's answer: the early reply if it's the one to this request."""
         self.llm_calls += 1
-        return self._llm.stream(
-            self._history.messages_for_llm(), self._tool_specs, self._require_cancel()
-        )
+        messages = self._history.messages_for_llm()
+        if self._early is not None and not self._early_used and self._early.answers(messages):
+            self._early_used = True
+            return self._early.events()
+        self._drop_early()
+        return self._llm.stream(messages, self._tool_specs, self._require_cancel())
 
     async def _spawn_chunk(self, turn_id: int, text: str, group: asyncio.TaskGroup) -> None:
         """Record the chunk text and start its synthesis task (queue bound four)."""
@@ -1417,6 +1493,8 @@ class AgentSession:
         metrics = self._tracer.end_turn(turn_id, interrupted=interrupted, agent_text_played=played)
         if metrics is not None:
             self._emit_turn_metrics(metrics)
+        self._drop_early()
+        self._early_started, self._early_used, self._wasted_tokens = 0, False, 0
 
     def _commit_heard(self, turn_id: int, *, interrupted: bool) -> str:
         """Close the history turn and return what the caller heard of it."""
@@ -1438,6 +1516,7 @@ class AgentSession:
         stages = {
             name: float(data.stages_ms[name]) for name in _METRICS_STAGES if name in data.stages_ms
         }
+        early = self._config.speculative
         self._emit(
             TurnMetricsEvent(
                 session_id=self.session_id,
@@ -1447,6 +1526,9 @@ class AgentSession:
                 stages_ms=StagesMs(**stages),
                 server_pause_ms=data.server_pause_ms,
                 v2v_server_ms=data.v2v_server_ms,
+                speculative_started=self._early_started > 0 if early else None,
+                speculative_used=self._early_used if early else None,
+                wasted_tokens=self._wasted_tokens if early else None,
             )
         )
 
@@ -1510,6 +1592,7 @@ class AgentSession:
     async def _stop_worker(self, task: asyncio.Task[None], turn_id: int) -> None:
         """Silence the turn and stop its worker, or let it go."""
         self._stop_watching()
+        self._drop_early()
         self._require_cancel().set()
         self._playback.cancel(turn_id)
         await self._await_turn(task, self._config.cancel_budget_ms)
@@ -1550,6 +1633,7 @@ class AgentSession:
         self._cancel_join_wait()
         self._cancel_decide_task()
         self._stop_watching()
+        self._drop_early()
         cancel = self._turn_cancel
         if cancel is not None:
             cancel.set()
