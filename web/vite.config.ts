@@ -18,6 +18,8 @@ const FIXTURE_TRACES_DIR = join(REPO_ROOT, "fixtures", "traces");
 /** Traces recorded later (at ship) are dropped here; the build copies both. */
 const PUBLIC_TRACES_DIR = join(WEB_ROOT, "public", "traces");
 const PAGES_OUT_DIR = join(WEB_ROOT, "dist-pages");
+/** The static site's front page. The app's own index.html is the call page. */
+const START_PAGE = join(WEB_ROOT, "pages", "index.html");
 
 interface TraceIndexEntry {
   file: string;
@@ -86,10 +88,23 @@ function bundleTracesForPages(): Plugin {
   };
 }
 
+/** Put the start page at the root of the static site, linking to the explorer. */
+function addStartPage(): Plugin {
+  return {
+    name: "duplex-start-page",
+    apply: "build",
+    closeBundle() {
+      mkdirSync(PAGES_OUT_DIR, { recursive: true });
+      copyFileSync(START_PAGE, join(PAGES_OUT_DIR, "index.html"));
+    },
+  };
+}
+
 /**
  * `vite build` builds the app (index.html + trace.html) for the preview
- * server; `vite build --mode pages` builds the backend-free trace explorer
- * into `dist-pages/` with relative asset URLs, ready for any static host.
+ * server; `vite build --mode pages` builds the backend-free site (start page and
+ * trace explorer) into `dist-pages/` with relative asset URLs, ready for any
+ * static host.
  */
 export default defineConfig(({ mode }): UserConfig => {
   const pages = mode === "pages";
@@ -108,7 +123,7 @@ export default defineConfig(({ mode }): UserConfig => {
       port: webPort,
       strictPort: true,
     },
-    plugins: pages ? [bundleTracesForPages()] : [],
+    plugins: pages ? [bundleTracesForPages(), addStartPage()] : [],
     base: pages ? "./" : "/",
     build: pages
       ? {
