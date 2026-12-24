@@ -79,11 +79,7 @@ async def run_seed(
     return calls, committed, harness.session.turn_id
 
 
-@pytest.mark.parametrize("speculative", [False, True], ids=["normal", "early replies"])
-async def test_vad_flapping_never_double_responds(
-    make_harness: Callable[..., Any], seeds: int, speculative: bool
-) -> None:
-    """Across seeded random VAD sequences, LLM calls == committed turns."""
+async def check_seeds(make_harness: Callable[..., Any], seeds: int, *, speculative: bool) -> None:
     total_calls = 0
     total_turns = 0
     for seed in range(seeds):
@@ -93,6 +89,19 @@ async def test_vad_flapping_never_double_responds(
         total_calls += calls
         total_turns += committed
     assert total_calls == total_turns
+
+
+async def test_vad_flapping_never_double_responds(
+    make_harness: Callable[..., Any], seeds: int
+) -> None:
+    """Across seeded random VAD sequences, LLM calls == committed turns."""
+    await check_seeds(make_harness, seeds, speculative=False)
+
+
+async def test_vad_flapping_never_double_responds_with_early_replies(
+    make_harness: Callable[..., Any], seeds: int
+) -> None:
+    await check_seeds(make_harness, seeds, speculative=True)
 
 
 async def test_committed_turn_ids_are_sequential(make_harness: Callable[..., Any]) -> None:
