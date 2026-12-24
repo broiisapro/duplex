@@ -198,7 +198,7 @@ def test_cli_import_does_not_pull_heavy_modules() -> None:
 def test_help_stays_cheap_relative_to_a_bare_typer_app() -> None:
     """``duplex --help`` renders like any typer help, not like an engine import.
 
-    Relative on purpose (decision K32): absolute wall-clock bounds flake on the
+    Relative on purpose: absolute wall-clock bounds flake on the
     loaded single-core runner. Both apps run in this process after a warm-up,
     so machine load moves both numbers together; a help path that imported a
     heavy module would be two orders of magnitude slower than the bare app.

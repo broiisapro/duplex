@@ -5,8 +5,8 @@ the metrics (latency percentiles, interruption rates, WER, task success), and
 one entry per scenario.  ``duplex-eval check`` compares it against a
 thresholds TOML.
 
-The shape is frozen after wave 02: changing a field requires an
-orchestrator-approved contract PR.
+The shape is a shared contract: changing a field needs a ``contract:`` pull
+request of its own.
 """
 
 from __future__ import annotations

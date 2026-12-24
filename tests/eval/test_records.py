@@ -127,7 +127,7 @@ def test_level_is_serialized_and_optional(tmp_path: Path) -> None:
 
 
 def test_a_record_without_a_level_field_still_loads(tmp_path: Path) -> None:
-    """Pre-wave-05 records have no level; they load as unknown, not as level 1."""
+    """Records written before calls had a level load as unknown, not as level 1."""
     record = _record()
     path = tmp_path / "call.json"
     save_call(record, path)

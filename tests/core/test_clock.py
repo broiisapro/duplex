@@ -13,7 +13,7 @@ from duplex.core.clock import FakeClock, MonotonicClock
 def test_fake_clock_starts_at_zero_and_advances_without_real_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``advance`` never reads the wall clock or sleeps (decision K32)."""
+    """``advance`` never reads the wall clock or sleeps."""
     clock = FakeClock()
     assert clock.now_ns() == 0
     assert clock.now_ms == 0.0
@@ -159,7 +159,7 @@ async def test_settle_lets_a_new_task_reach_its_first_sleep() -> None:
 
 
 async def test_advancing_an_hour_resolves_the_sleeper_without_waiting() -> None:
-    """``advance`` is synchronous: an hour passes before it returns (K32).
+    """``advance`` is synchronous: an hour passes before it returns.
 
     No wall-clock measurement: the sleeper leaves the clock's own queue inside
     ``advance``, so nothing can be waiting for real time to pass.

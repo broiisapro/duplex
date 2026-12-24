@@ -300,7 +300,7 @@ def _latest_turn_metrics(record: CallRecord) -> dict[int, dict[str, Any]]:
 def _server_pause_samples(record: CallRecord) -> list[float]:
     """Server-reported pause latencies, in ms.
 
-    ``turn.metrics.server_pause_ms`` (wave-05 contract: VAD speech start to
+    ``turn.metrics.server_pause_ms`` (VAD speech start to
     ``clear_playback()`` on the server clock) is authoritative.  A record from
     an older session carries the same measurement only as a ``bargein`` event
     with ``pause_ms``/``latency_ms``; those are used when the turn's

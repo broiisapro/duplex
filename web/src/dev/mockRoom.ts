@@ -285,7 +285,7 @@ export const MOCK_SCRIPT: readonly MockStep[] = [
     ),
   },
   {
-    // The session repeats `session.ready` on every client.hello (K45); the
+    // The session repeats `session.ready` on every client.hello; the
     // page must treat it as a no-op once it is live.
     atMs: 3850,
     event: serverEvent(

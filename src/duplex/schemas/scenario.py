@@ -5,8 +5,8 @@ A scenario scripts one simulated call: the caller voice, the turns to say
 optional persona, and the expected outcome.  YAML files are validated against
 ``schemas/scenario.v1.json``, generated from these models.
 
-The shape is frozen after wave 02: changing a field requires an
-orchestrator-approved contract PR.
+The shape is a shared contract: changing a field needs a ``contract:`` pull
+request of its own.
 """
 
 from __future__ import annotations
