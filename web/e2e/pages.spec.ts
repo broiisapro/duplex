@@ -1,9 +1,8 @@
-import { createServer, type Server } from "node:http";
-import { readFile } from "node:fs/promises";
-import { extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { expect, test } from "@playwright/test";
+
+import { serveSite, type StaticSite } from "./staticSite";
 
 /**
  * The static trace explorer (`pnpm build:pages`): `web/dist-pages/` served by
@@ -16,55 +15,16 @@ import { expect, test } from "@playwright/test";
 
 const PAGES_ROOT = fileURLToPath(new URL("../dist-pages", import.meta.url));
 
-const CONTENT_TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".map": "application/json; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".ico": "image/x-icon",
-};
-
-function safePath(urlPath: string): string | null {
-  const decoded = decodeURIComponent(urlPath.split("?")[0] ?? "/");
-  const relative = normalize(decoded).replace(/^([/\\])+/, "");
-  const path = join(PAGES_ROOT, relative === "" ? "index.html" : relative);
-  if (path !== PAGES_ROOT && !path.startsWith(`${PAGES_ROOT}${sep}`)) return null;
-  return path;
-}
-
-let server: Server;
+let site: StaticSite;
 let baseURL = "";
 
 test.beforeAll(async () => {
-  server = createServer((request, response) => {
-    const path = safePath(request.url ?? "/");
-    if (path === null) {
-      response.writeHead(403).end("forbidden");
-      return;
-    }
-    readFile(path)
-      .then((body) => {
-        response.writeHead(200, {
-          "content-type": CONTENT_TYPES[extname(path)] ?? "application/octet-stream",
-        });
-        response.end(body);
-      })
-      .catch(() => response.writeHead(404).end("missing"));
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address === "string") {
-    throw new Error("the static server did not bind a port");
-  }
-  baseURL = `http://127.0.0.1:${address.port}`;
+  site = await serveSite(PAGES_ROOT);
+  baseURL = site.baseURL;
 });
 
 test.afterAll(async () => {
-  await new Promise<void>((resolve, reject) =>
-    server.close((error) => (error === undefined ? resolve() : reject(error))),
-  );
+  await site.close();
 });
 
 test("the static trace explorer renders the bundled sample session", async ({ page }) => {

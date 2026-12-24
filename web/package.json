@@ -11,6 +11,7 @@
     "dev": "vite",
     "build": "vite build",
     "build:pages": "vite build --mode pages",
+    "build:public": "vite build --mode public",
     "preview": "vite preview",
     "test": "vitest run",
     "lint": "eslint .",
@@ -18,6 +19,7 @@
     "e2e": "playwright test --project=chromium",
     "e2e:mock": "playwright test --project=mock",
     "e2e:pages": "pnpm run build:pages && DUPLEX_PLAYWRIGHT_PAGES_ONLY=1 playwright test --project=pages",
+    "e2e:public": "VITE_DEMO_WORKER_URL=https://worker.invalid VITE_TURNSTILE_SITE_KEY=test-site-key pnpm run build:public && DUPLEX_PLAYWRIGHT_PAGES_ONLY=1 playwright test --project=public",
     "e2e:real": "playwright test --project=real"
   },
   "dependencies": {

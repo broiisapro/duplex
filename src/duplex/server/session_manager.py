@@ -272,13 +272,9 @@ class SessionManager:
         session_id = uuid.uuid4().hex[:12]
         return await self._start(session_id, f"{ROOM_PREFIX}{session_id}", voice, scripts)
 
-    async def join(self, room: str) -> str:
-        """Answer a caller who is already in ``room`` (``<kind>-<session id>``).
-
-        Returns the session id. Raises like :meth:`create`.
-        """
-        session_id = room.partition("-")[2]
-        return (await self._start(session_id, room, None, None)).session_id
+    async def join(self, room: str, session_id: str) -> None:
+        """Answer a caller who is already in ``room``. Raises like :meth:`create`."""
+        await self._start(session_id, room, None, None)
 
     async def wait_ended(self, session_id: str) -> None:
         """Return once the session has ended (at once for an unknown id)."""
