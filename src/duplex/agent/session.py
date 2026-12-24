@@ -43,6 +43,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -122,6 +123,7 @@ from duplex.core.types import (
     ToolSpec,
     VADEvent,
 )
+from duplex.tools.guardrails_fr import classify_french
 from duplex.tools.policy import TurnContext, classify_user_text
 from duplex.tools.registry import LOCAL_TOOLS, SLOW_TOOLS, TOOL_SPECS
 from duplex.tts import SentenceChunker, voice_for
@@ -154,6 +156,11 @@ FINAL_TRANSCRIPT_TIMEOUT_MS: Final = 5_000
 #: What the agent can speak, and what it opens the call in.
 LANGUAGES: Final = frozenset({"en", "fr"})
 DEFAULT_LANGUAGE: Final = "en"
+#: Emergency words in English that the French rules match too.
+_SAME_IN_BOTH: Final = re.compile(
+    r"\b(?:911|ambulances?|convuls(?:ions?|ing|ed)|epipens?|overdoses?|suicide|suicidal)\b",
+    re.IGNORECASE,
+)
 #: How long nothing may move in an agent turn (no word from the model, no tool
 #: result, no sound) before the session gives it up and says so.
 STUCK_TURN_MS: Final = 10_000
@@ -222,6 +229,14 @@ class _StuckTurn:
 @dataclass(frozen=True, slots=True)
 class _BargeInDeadline:
     """Control event: the decision deadline of the current pause passed."""
+
+
+def only_a_french_emergency(text: str) -> bool:
+    """Whether ``text`` is an emergency that can only be French, like "J'étouffe !".
+
+    Such a cry is often too short for the recogniser to name its language.
+    """
+    return classify_french(_SAME_IN_BOTH.sub(" ", text)) == "emergency"
 
 
 class AgentSession:
@@ -1076,6 +1091,8 @@ class AgentSession:
         self.turns_committed += 1
         if final is not None and final.language is not None:
             self._speak(final.language)
+        elif only_a_french_emergency(text):
+            self._speak("fr")
         self._history.append_user_turn(text, turn_id=turn_id)
         self._emit(
             TranscriptFinalEvent(
