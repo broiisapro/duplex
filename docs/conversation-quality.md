@@ -45,6 +45,24 @@ More than half of the unseen emergencies are still missed. These were harder tha
 what somebody thought of. Afterwards the plainest cases were added, among them numbness between the legs and not being able to pee,
 which physiotherapists look out for.
 
+### Ordinary complaints that sound like an emergency
+
+"I have severe pain in my knee, can I come in on Friday?", "My chest muscles are tight from the gym." and "I'm in labour law"
+ended the call. Severe pain in a joint, the back or a muscle no longer does, unless the caller also says something that can't
+wait: a fall just now, numbness, fever, not being able to stand. Severe pain anywhere else, or without a place, still does.
+Scored on new sentences by someone who hadn't seen the patterns, with the patterns frozen:
+
+| Unseen sentences | Before | Now |
+|---|---|---|
+| 60 emergencies, recognised | 35 | 35 |
+| 40 emergencies in French, recognised | 30 | 30 |
+| 80 everyday sentences, call ends | 11 | 9 |
+| 40 everyday sentences in French, call ends | 1 | 1 |
+
+In 2 more of the everyday ones in each language the agent asks its question first. On the older lists nothing changed. Afterwards two
+of the 9 were fixed and eight missed emergencies were added, so this list can't be used again. What still ends the call is mostly
+a word used in another sense: "I'm a nurse in the emergency department", "My boss is going to kill me".
+
 15 more of those 80 were added afterwards, so the same list would now show 50.
 That isn't a fair measure of new sentences; 35 is.
 
@@ -89,7 +107,9 @@ What 36 of 36 doesn't show:
   that failed, the caller said "Two o'clock would be perfect.", and the model answered "Yes." without
   booking anything. The caller hung up without an appointment.
 - **`echo_leak_booking_flow` was easier than it looks**, here and in every run below. The test only
-  played the agent's greeting back into the call, not its later answers.
+  played the agent's greeting back into the call, not its later answers. With everything the agent says
+  played back, and echo cancelling on the server off, 0 of 4 calls on GitHub's Macs got past the greeting
+  (runs 51666536233 and 51666637330): the agent hears itself, pauses, goes on and hears itself again.
 - **The calls were slow.** The agent's first words came 3.3 s after the caller's last ones (median of 99
   turns; 95th percentile 6.7 s), at this load.
 - Real callers don't speak in the scenarios' words. In 39 short text calls with other ways of agreeing,

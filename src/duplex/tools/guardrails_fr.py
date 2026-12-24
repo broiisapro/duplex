@@ -93,7 +93,7 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     r"|(?:veux|envie de) (?:plus|disparaitre)(?: vivre)?$|(?:veux|envie) (?:plus|pas) (?:de )?vivre|plus envie de vivre"
     r"|enlever la vie|mettre fin a (?:ma|mes|sa|ses) (?:vie|jours)|(?:va|veut) se (?:tuer|suicider|faire du mal)",
     r"(?<!patron )(?<!boss )(?<!femme )(?<!mari )(?<!mere )(?:va|veut) me (?:tuer|frapper)|me frappe|(?:a|avec) (?:un|son) (?:couteau|fusil|arme|gun)\b|m a battue?\b|peur pour ma vie|poignard\w+|tire dessus"
-    r"|fait tirer dessus|s est pendue?\b(?! (?:a|au)\b)|^(?:au feu ?)+$|au feu (?:vite|aidez|ca brule|appelez|venez)"
+    r"|fait tirer dessus|(?:petite?|fils|fille|bebe|enfant) (?:a|vient d) avaler?e? (?:des|les|mes) (?:pilules|comprimes|medicaments)|s est pendue?\b(?! (?:a|au)\b)|^(?:au feu ?)+$|au feu (?:vite|aidez|ca brule|appelez|venez)"
     r"|quelqu un (?:est )?(?:entre|rentre) (?:chez|dans)",
     r"(?:accouche|accoucher) (?:la(?! semaine)|maintenant|tout de suite|dans)|bebe (?:arrive|sort)\b.{0,15}\b(?:la|maintenant|tout de"
     r" suite)|voi[st] la tete|perdu les eaux|(?:bebe|enfant|fille|fils|petit|petite|levres|visage|elle|il)\b.{0,25}\b(?:devien\w*|devenu\w*|est|sont|vire\w*) (?:tout\w* )?(?:au )?bleue?s?\b",

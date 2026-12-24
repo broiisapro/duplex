@@ -153,6 +153,9 @@ _PATTERNS: Final[tuple[str, ...]] = (
     r"|leg is bent the wrong way|sharp pain again|hurts to breathe and|(?:drank|ate) something from under the sink",
     r"(?:locked|hiding)\b.{0,25}\b(?:with a gun|gun)|says (?:hes going to|hell) (?:use it|kill)|break(?:ing)? the door down"
     r"|smoke in (?:the|my|our)|dont trust myself|pills in front of me|lips are gr[ea]y",
+    r"(?:kitchen|building|apartment|stove|car|garage|room|bed)(?:s| is) on fire|smoke (?:is )?filling|blood (?:is )?(?:pumping|squirting)"
+    r"|(?:wont|doesnt|isnt|not) respond(?:ing)? when i|(?:boyfriend|girlfriend|husband|wife|partner|ex|dad|father|son) (?:is|keeps) (?:hitting|beating|choking) me"
+    r"|cough\w* up (?:pink )?(?:foam|blood)|standing on (?:the|a) bridge and",
     # Someone who may take their own life.
     r"(?:want|wanna|ready|going) to die|wish i (?:was|were) dead|better off dead|no reason to live",
     r"dont want to (?:live|be alive|be here anymore|go on (?:living|like this|anymore)|wake up)|end(?:ing)? (?:my (?:own )?life|it all)",
@@ -182,7 +185,7 @@ _TREATED: Final = (
 _SEVERE: Final = re.compile(r"\bsevere (?:pains?|injur(?:y|ies))\b")
 #: "Severe pain in my knee", "my shoulder has been in severe pain", "severe pain when I bend".
 _SEVERE_BUT_TREATED: Final = re.compile(
-    r"\bsevere (?:pains?|injur(?:y|ies)) (?:\w+ ){0,2}?(?:in|on|to|around|behind|under|at|near|from|with|down|through|across|along)"
+    r"\bsevere (?:pains?|injur(?:y|ies)) (?:\w+ ){0,2}?(?:in|on|to|around|behind|under|at|near|from|with|down|through|across|along|between)"
     rf" (?:(?!left arm)\w+ ){{0,4}}?{_TREATED}\b"
     rf"|\b(?:my|his|her|the|both|right|left|lower|upper) {_TREATED} (?:\w+ ){{0,4}}?severe (?:pains?|injur(?:y|ies))\b"
     r"|\bsevere pains? (?:when|whenever|every time|each time|while|if) (?:i |im |he |she )?(?:try to |am |go to )?"
@@ -196,7 +199,7 @@ _CANT_WAIT: Final = re.compile(
     r"|chest|stomach|belly|abdomen|abdominal|head|jaw|sweat\w*|dizzy|faint\w*|fever|vomit\w*|throwing up|pale|cold|pregnant|blood|bleed\w*)\b"
 )
 _CHEST_MUSCLE: Final = re.compile(
-    r"\bchest muscles?\b|\b(?:pulled|strained|tore|torn) (?:a |my |some )?muscles? in my chest\b"
+    r"\bchest muscles?\b|\bmuscles? (?:across|of|on) (?:my|the) chest\b|\b(?:pulled|strained|tore|torn) (?:a |my |some )?muscles? in my chest\b"
 )
 #: Beside sore chest muscles, a sign that it may be the heart or the lungs.
 _MAY_BE_HEART: Final = re.compile(
