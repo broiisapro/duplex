@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from duplex.agent.config import SessionConfig
+from duplex.agent.session import EARLY_REPLIES_PER_TURN
 from duplex.turn.endpointer import EndpointerConfig
 
 #: Short endpointing windows keep the fuzz cheap; the semantics are the same.
@@ -37,14 +38,26 @@ def random_activity(rng: random.Random, frames: int) -> list[bool]:
     return (head + activity)[:frames]
 
 
-async def run_seed(seed: int, make_harness: Callable[..., Any]) -> tuple[int, int, int]:
-    """Run one seeded sequence; return (llm calls, committed turns, last turn id)."""
+async def run_seed(
+    seed: int, make_harness: Callable[..., Any], *, speculative: bool = False
+) -> tuple[int, int, int]:
+    """Run one seeded sequence; return (llm calls, committed turns, last turn id).
+
+    With ``speculative`` an LLM call is a reply the session has used: an early
+    one that was thrown away was never said.
+    """
     harness = make_harness(
         endpointer_config=FUZZ_ENDPOINTER,
+        transcripts=["one two three"] * FUZZ_FRAMES if speculative else (),
         config=SessionConfig(
-            today_iso="2026-10-20", session_id=f"fuzz-{seed}", bargein_decide_ms=100
+            today_iso="2026-10-20",
+            session_id=f"fuzz-{seed}",
+            bargein_decide_ms=100,
+            speculative=speculative,
         ),
     )
+    if speculative:
+        harness.asr._cadence_ns = 40_000_000  # short turns need quick partials
     await harness.start()
     rng = random.Random(seed)
     for loud in random_activity(rng, FUZZ_FRAMES):
@@ -56,27 +69,39 @@ async def run_seed(seed: int, make_harness: Callable[..., Any]) -> tuple[int, in
     for _ in range(16):  # trailing silence: every open turn settles
         harness.inject_silence()
         await harness.pump()
-    calls = len(harness.llm.requests)
+    calls = harness.session.llm_calls if speculative else len(harness.llm.requests)
     committed = harness.session.turns_committed
     state = harness.session.state
     await harness.close()
+    if speculative:
+        assert committed <= len(harness.llm.requests) <= (EARLY_REPLIES_PER_TURN + 1) * committed
     assert state == "listening"
     return calls, committed, harness.session.turn_id
+
+
+async def check_seeds(make_harness: Callable[..., Any], seeds: int, *, speculative: bool) -> None:
+    total_calls = 0
+    total_turns = 0
+    for seed in range(seeds):
+        calls, committed, _last_turn = await run_seed(seed, make_harness, speculative=speculative)
+        assert committed >= 1, f"seed {seed}: no turn committed"
+        assert calls == committed, f"seed {seed}: {calls} LLM calls for {committed} turns"
+        total_calls += calls
+        total_turns += committed
+    assert total_calls == total_turns
 
 
 async def test_vad_flapping_never_double_responds(
     make_harness: Callable[..., Any], seeds: int
 ) -> None:
     """Across seeded random VAD sequences, LLM calls == committed turns."""
-    total_calls = 0
-    total_turns = 0
-    for seed in range(seeds):
-        calls, committed, _last_turn = await run_seed(seed, make_harness)
-        assert committed >= 1, f"seed {seed}: no turn committed"
-        assert calls == committed, f"seed {seed}: {calls} LLM calls for {committed} turns"
-        total_calls += calls
-        total_turns += committed
-    assert total_calls == total_turns
+    await check_seeds(make_harness, seeds, speculative=False)
+
+
+async def test_vad_flapping_never_double_responds_with_early_replies(
+    make_harness: Callable[..., Any], seeds: int
+) -> None:
+    await check_seeds(make_harness, seeds, speculative=True)
 
 
 async def test_committed_turn_ids_are_sequential(make_harness: Callable[..., Any]) -> None:

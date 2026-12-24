@@ -1,0 +1,12 @@
+# Moshi's worker has its own project because moshi-mlx 0.3.0 needs mlx below 0.27
+# and numpy below 2.3. It isn't part of the workspace and runs on Apple Silicon only.
+[project]
+name = "duplex-moshi"
+version = "0.1.0"
+description = "Moshi in a process of its own, for comparing it with Duplex."
+requires-python = ">=3.12,<3.13"
+dependencies = ["moshi-mlx==0.3.0"]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
