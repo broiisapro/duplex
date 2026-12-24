@@ -41,6 +41,10 @@ CASES: list[tuple[str, str, str]] = [
     # --- dates and ordinals ---------------------------------------------------
     ("date_abbreviated", "Oct. 21", "October twenty-first"),
     ("date_full", "January 5", "January fifth"),
+    ("date_in_may", "May 3 or March 12", "May third or March twelfth"),
+    ("date_lower_case", "oct 21", "October twenty-first"),
+    ("may_as_a_verb", "You may 3 times try.", "You may three times try."),
+    ("march_as_a_verb", "They march 5 miles.", "They march five miles."),
     ("ordinal", "21st", "twenty-first"),
     ("ordinals_in_list", "1st and 3rd", "first and third"),
     ("ordinal_22nd", "22nd", "twenty-second"),
