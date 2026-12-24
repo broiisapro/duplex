@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -81,6 +82,68 @@ async def test_roundtrip_report_passes_correct_audio_and_fails_chipmunk() -> Non
     assert bad.duration_error == pytest.approx(0.5)
     assert "FAIL" in bad.line()
     assert "50.0%" in bad.line()
+
+
+def _said(ms: float, *, turn_id: int = 1, span_ms: float | None = None) -> TurnAudio:
+    return TurnAudio(
+        pcm=_tone(ms), sample_rate=RATE, text="We are open.", turn_id=turn_id, span_ms=span_ms
+    )
+
+
+async def test_a_length_that_was_never_measured_does_not_pass() -> None:
+    report = await evaluate([_said(1000.0)], hypotheses=["We are open."])
+    assert report.wer == 0.0
+    assert report.duration_error is None
+    assert not report.passed
+    assert "duration_err n/a FAIL" in report.line()
+
+
+async def test_a_long_and_a_short_turn_do_not_cancel_out() -> None:
+    report = await evaluate(
+        [_said(1100.0), _said(900.0, turn_id=2)],
+        hypotheses=["We are open."] * 2,
+        expected_ms=[1000.0, 1000.0],
+    )
+    assert report.duration_error == pytest.approx(0.0)
+    assert not report.passed
+    assert [turn.reason for turn in report.failures] == [
+        "duration off by +10.0%",
+        "duration off by -10.0%",
+    ]
+
+
+async def test_a_pause_inside_a_turn_is_part_of_its_length() -> None:
+    turn = _said(800.0, span_ms=1000.0)  # 200 ms of the second are silence
+    report = await evaluate([turn], hypotheses=["We are open."], expected_ms=[1000.0])
+    assert report.passed, report.failures
+    assert report.turns[0].duration_error == pytest.approx(0.0)
+
+
+async def test_an_interrupted_turn_is_left_out() -> None:
+    """The caller never heard all of its text, so it proves nothing about the audio."""
+    cut = replace(_said(300.0, turn_id=2), interrupted=True)
+    report = await evaluate(
+        [_said(1000.0), cut], hypotheses=["We are open.", "We"], expected_ms=[1000.0, 1000.0]
+    )
+    assert report.passed, report.failures
+    assert report.wer == 0.0
+    assert [turn.turn_id for turn in report.turns] == [1]
+    assert any("turn 2 was interrupted" in note for note in report.notes)
+
+    alone = await evaluate([cut], hypotheses=["We"], expected_ms=[1000.0])
+    assert not alone.passed
+
+
+def test_a_turn_lasts_until_the_end_of_its_last_frame() -> None:
+    (turn,) = agent_turns_from_record(_livekit_record(), _tone(1000.0))  # 50 frames of 20 ms
+    assert turn.duration_ms == pytest.approx(1000.0)
+
+
+def test_a_turn_with_unplayed_text_is_interrupted() -> None:
+    record = _livekit_record()
+    assert not agent_turns_from_record(record, _tone(1000.0))[0].interrupted
+    record.events[0]["event"]["played"] = False
+    assert agent_turns_from_record(record, _tone(1000.0))[0].interrupted
 
 
 async def test_wer_above_ten_percent_fails() -> None:

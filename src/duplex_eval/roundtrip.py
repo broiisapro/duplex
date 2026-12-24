@@ -93,6 +93,8 @@ class TurnAudio:
     #: The server's played duration counts every frame, so duration checks use
     #: this rather than the concatenated voiced PCM.
     span_ms: float | None = None
+    #: Part of the text was never played, because the caller spoke over it.
+    interrupted: bool = False
 
     @property
     def duration_ms(self) -> float:
@@ -214,7 +216,7 @@ def agent_turns_from_record(
                 start_sample = offset
                 start_ns = frame.t_ns
             end_sample = offset + length
-            end_ns = frame.t_ns + round(length * 1_000_000 / frame.sample_rate)
+            end_ns = frame.t_ns + round(length * 1_000_000_000 / frame.sample_rate)
             previous_end_ns = end_ns
         elif start_sample is not None and frame.t_ns - previous_end_ns >= gap_ns:
             runs.append((start_sample, end_sample, start_ns, end_ns))
@@ -243,19 +245,18 @@ def agent_turns_from_record(
         ]
         pcm = np.concatenate(pieces) if pieces else np.empty(0, dtype=np.int16)
         if turn_id is not None:
-            texts = [
-                str(payload.get("text", ""))
-                for _chunk_ns, payload in chunk_times
-                if payload.get("turn_id") == turn_id
+            chunks = [
+                payload for _chunk_ns, payload in chunk_times if payload.get("turn_id") == turn_id
             ]
         else:
-            texts = [
-                str(payload.get("text", ""))
+            chunks = [
+                payload
                 for chunk_ns, payload in chunk_times
                 if group_runs[0][2] - lead_ns
                 <= chunk_ns
                 <= group_runs[-1][3] + int(CHUNK_TRAIL_MS * 1_000_000)
             ]
+        texts = [str(payload.get("text", "")) for payload in chunks]
         turns.append(
             TurnAudio(
                 pcm=pcm,
@@ -264,6 +265,7 @@ def agent_turns_from_record(
                 turn_id=turn_id,
                 start_ns=group_runs[0][2],
                 span_ms=(group_runs[-1][3] - group_runs[0][2]) / 1_000_000.0,
+                interrupted=any(payload.get("played") is False for payload in chunks),
             )
         )
     return turns
@@ -290,6 +292,11 @@ async def evaluate(
     server's outbound frame count). ``received_total_ms`` overrides the summed
     turn durations for the aggregate duration check; a real turn can contain
     silence that the voiced spans exclude, and the server counts every frame.
+
+    The report passes only when the length was measured, every measured turn is
+    within ``tolerance`` and so is the total: a long turn can't make up for a
+    short one. Interrupted turns are left out, because their text and length
+    don't say what the caller should have heard.
     """
     if hypotheses is not None and len(hypotheses) != len(turns):
         msg = f"need one hypothesis per turn ({len(turns)} turns, {len(hypotheses)} hypotheses)"
@@ -303,9 +310,14 @@ async def evaluate(
     checks: list[TurnCheck] = []
     references: list[str] = []
     measured: list[str] = []
+    lengths_ok = True
     received_total = 0.0
     expected_total = 0.0
+    all_notes = list(notes or [])
     for index, turn in enumerate(turns):
+        if turn.interrupted:
+            all_notes.append(f"turn {turn.turn_id} was interrupted; not checked")
+            continue
         if hypotheses is not None:
             hypothesis = hypotheses[index]
         elif hearing is not None:
@@ -314,15 +326,17 @@ async def evaluate(
             hypothesis = turn.text
         expected = expected_ms[index] if expected_ms is not None else None
         error = (
-            duration_error(expected, len(turn.pcm), turn.sample_rate)
-            if expected is not None
+            (turn.duration_ms - expected) / expected
+            if expected is not None and expected > 0
             else None
         )
         wer = word_error_rate(turn.text, hypothesis)
         reasons: list[str] = []
+        length_ok = error is None or abs(error) <= tolerance
+        lengths_ok = lengths_ok and length_ok
         if wer > wer_max:
             reasons.append(f"WER {wer * 100:.1f}%")
-        if error is not None and abs(error) > tolerance:
+        if error is not None and not length_ok:
             reasons.append(f"duration off by {error * 100:+.1f}%")
         checks.append(
             TurnCheck(
@@ -351,10 +365,12 @@ async def evaluate(
         aggregate_error = (received_total - expected_total_ms) / expected_total_ms
     else:
         aggregate_error = None
-    passed = overall_wer <= wer_max and (
-        aggregate_error is None or abs(aggregate_error) <= tolerance
+    passed = (
+        overall_wer <= wer_max
+        and lengths_ok
+        and aggregate_error is not None
+        and abs(aggregate_error) <= tolerance
     )
-    all_notes = list(notes or [])
     if aggregate_error is None:
         all_notes.append("duration not measured: no server-side reference for this profile")
     return RoundtripReport(
