@@ -8,9 +8,6 @@ over ``DUPLEX_LLM_FIXTURES``, ``scripted`` for tests). With
 interaction to ``DUPLEX_LLM_RECORD_PATH`` — or, when only a fixture directory
 is configured, to ``<fixtures>/recorded.jsonl``.
 
-Every provider but ``scripted`` looks clinic facts up first
-(:class:`~duplex.llm.lookup.LookUpFirst`).
-
 The wrapped and replayed sides share one sampling configuration
 (:data:`DEFAULT_SAMPLING`; ``mlx`` is greedy), because the request hash covers
 sampling values: record and replay must be constructed identically.
@@ -25,7 +22,6 @@ from typing import Any, Final
 
 from duplex.core.config import Settings
 from duplex.core.protocols import LLMProvider
-from duplex.llm.lookup import LookUpFirst
 from duplex.llm.mlx_local import MLXLocalProvider
 from duplex.llm.openai_compat import OpenAICompatProvider
 from duplex.llm.recorded import RecordedProvider, RecordingProvider
@@ -54,10 +50,8 @@ def make_provider(
     values = os.environ if env is None else env
     provider = _build(settings, values)
     if _truthy(values.get("DUPLEX_LLM_RECORD")):
-        provider = RecordingProvider(provider, _record_path(values), **DEFAULT_SAMPLING)
-    # Outside the recorder, so a replayed call looks the same facts up. A script
-    # already says what happens in every turn.
-    return provider if settings.llm_provider == "scripted" else LookUpFirst(provider)
+        return RecordingProvider(provider, _record_path(values), **DEFAULT_SAMPLING)
+    return provider
 
 
 def _build(settings: Settings, env: Mapping[str, str]) -> LLMProvider:

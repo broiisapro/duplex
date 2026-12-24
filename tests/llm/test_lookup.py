@@ -1,31 +1,37 @@
-"""``LookUpFirst``: the clinic's facts come from the clinic."""
+"""The clinic's facts come from the clinic, and not from the model."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+from typing import Any
 
 from duplex.core.cancel import CancelToken
-from duplex.core.types import Done, LLMEvent, Message, TextDelta, ToolCall, ToolCallEvent
-from duplex.llm.lookup import LookUpFirst
-from duplex.testing.fakes import ScriptedProvider
+from duplex.core.types import Done, LLMEvent, Message, ToolCall, ToolCallEvent
+from duplex.llm.lookup import clinic_lookup
+from duplex.llm.mlx_local import MLXLocalProvider
+from duplex.models.host import ModelHost
 from duplex.tools.registry import tool_specs
 
 QUESTION = "Where are you located?"
 SYSTEM = Message(role="system", content="You are the clinic.")
+ASKED = [SYSTEM, Message(role="user", content=QUESTION)]
 
 
-async def ask(messages: list[Message], *, tools: bool = True) -> list[LLMEvent]:
-    model = ScriptedProvider(
-        [[TextDelta(text="From the model."), Done(usage={}, finish_reason="stop")]]
-    )
-    provider = LookUpFirst(model)
-    assert provider.name == model.name
-    specs = tool_specs() if tools else []
-    return [event async for event in provider.stream(messages, specs, CancelToken())]
+def no_model() -> Any:
+    raise AssertionError("the model was asked")
 
 
-async def test_a_clinic_question_is_looked_up_without_the_model() -> None:
-    call, done = await ask([SYSTEM, Message(role="user", content=QUESTION)])
+async def ask(messages: list[Message], cancel: CancelToken | None = None) -> list[LLMEvent]:
+    async with ModelHost[Any]("test-lookup", no_model) as host:
+        provider = MLXLocalProvider(host=host)
+        stream = provider.stream(messages, tool_specs(), cancel or CancelToken())
+        async with asyncio.timeout(5):
+            return [event async for event in stream]
+
+
+async def test_the_local_provider_looks_a_clinic_question_up_without_the_model() -> None:
+    call, done = await ask(ASKED)
     assert isinstance(call, ToolCallEvent)
     assert (call.id, call.name) == ("call_1", "clinic_faq")
     assert json.loads(call.args_json) == {"q": QUESTION}
@@ -33,7 +39,7 @@ async def test_a_clinic_question_is_looked_up_without_the_model() -> None:
     assert done.finish_reason == "tool_calls"
 
 
-async def test_the_call_gets_the_next_number_of_the_conversation() -> None:
+async def test_the_lookup_gets_the_next_number_of_the_conversation() -> None:
     earlier = ToolCall(id="call_4", name="find_slots", args_json="{}")
     messages = [
         SYSTEM,
@@ -46,27 +52,24 @@ async def test_the_call_gets_the_next_number_of_the_conversation() -> None:
     assert call.id == "call_5"
 
 
-async def test_the_model_speaks_once_the_answer_is_there() -> None:
-    looked_up = ToolCall(id="call_1", name="clinic_faq", args_json=json.dumps({"q": QUESTION}))
-    messages = [
-        SYSTEM,
-        Message(role="user", content=QUESTION),
-        Message(role="assistant", content="", tool_calls=(looked_up,)),
-        Message(role="tool", content='{"read_out": "At Unit 3."}', tool_call_id="call_1"),
-    ]
-    assert (await ask(messages))[0] == TextDelta(text="From the model.")
-
-
-async def test_everything_else_goes_to_the_model() -> None:
-    book = Message(role="user", content="I'd like a sports massage on Friday.")
-    assert (await ask([SYSTEM, book]))[0] == TextDelta(text="From the model.")
-    question = Message(role="user", content=QUESTION)
-    assert (await ask([SYSTEM, question], tools=False))[0] == TextDelta(text="From the model.")
-
-
 async def test_a_cancelled_turn_looks_nothing_up() -> None:
     cancel = CancelToken()
     cancel.set()
-    messages = [Message(role="user", content=QUESTION)]
-    provider = LookUpFirst(ScriptedProvider([]))
-    assert [event async for event in provider.stream(messages, tool_specs(), cancel)] == []
+    assert await ask(ASKED, cancel) == []
+
+
+def test_the_model_speaks_once_the_answer_is_there() -> None:
+    looked_up = ToolCall(id="call_1", name="clinic_faq", args_json=json.dumps({"q": QUESTION}))
+    messages = [
+        *ASKED,
+        Message(role="assistant", content="", tool_calls=(looked_up,)),
+        Message(role="tool", content='{"read_out": "At Unit 3."}', tool_call_id="call_1"),
+    ]
+    assert clinic_lookup(messages, tool_specs(), call_id="call_2") is None
+
+
+def test_everything_else_goes_to_the_model() -> None:
+    book = Message(role="user", content="I'd like a sports massage on Friday.")
+    assert clinic_lookup([SYSTEM, book], tool_specs(), call_id="call_1") is None
+    assert clinic_lookup(ASKED, [], call_id="call_1") is None
+    assert clinic_lookup([], tool_specs(), call_id="call_1") is None

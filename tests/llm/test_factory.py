@@ -9,9 +9,7 @@ import pytest
 
 from duplex.core.cancel import CancelToken
 from duplex.core.config import Settings
-from duplex.core.protocols import LLMProvider
 from duplex.llm.factory import DEFAULT_SAMPLING, ConfigError, make_provider
-from duplex.llm.lookup import LookUpFirst
 from duplex.llm.mlx_local import MLXLocalProvider
 from duplex.llm.openai_compat import OpenAICompatProvider
 from duplex.llm.recorded import RecordedProvider, RecordingProvider
@@ -23,14 +21,8 @@ def settings(**overrides: str) -> Settings:
     return Settings.from_env(overrides)
 
 
-def behind_the_lookup(provider: LLMProvider) -> LLMProvider:
-    """The provider itself; every one but ``scripted`` looks clinic facts up first."""
-    assert isinstance(provider, LookUpFirst)
-    return provider.provider
-
-
 def test_default_is_the_local_mlx_provider() -> None:
-    provider = behind_the_lookup(make_provider(settings()))
+    provider = make_provider(settings())
     assert isinstance(provider, MLXLocalProvider)
     assert provider.name == "mlx"
 
@@ -44,15 +36,13 @@ def test_openai_compat_needs_all_three_values() -> None:
 
 
 def test_openai_compat_builds_with_all_three_values() -> None:
-    provider = behind_the_lookup(
-        make_provider(
-            settings(
-                DUPLEX_LLM_PROVIDER="openai_compat",
-                LLM_BASE_URL="https://provider.invalid/v1",
-                LLM_API_KEY="sk-test",
-                LLM_MODEL="some-model",
-                LLM_SESSION_HEADER="x-session",
-            )
+    provider = make_provider(
+        settings(
+            DUPLEX_LLM_PROVIDER="openai_compat",
+            LLM_BASE_URL="https://provider.invalid/v1",
+            LLM_API_KEY="sk-test",
+            LLM_MODEL="some-model",
+            LLM_SESSION_HEADER="x-session",
         )
     )
     assert isinstance(provider, OpenAICompatProvider)
@@ -89,11 +79,9 @@ def test_recorded_builds_over_a_file_or_directory(tmp_path: Path) -> None:
         + "\n",
         encoding="utf-8",
     )
-    provider = behind_the_lookup(
-        make_provider(
-            settings(DUPLEX_LLM_PROVIDER="recorded"),
-            env={"DUPLEX_LLM_FIXTURES": str(directory)},
-        )
+    provider = make_provider(
+        settings(DUPLEX_LLM_PROVIDER="recorded"),
+        env={"DUPLEX_LLM_FIXTURES": str(directory)},
     )
     assert isinstance(provider, RecordedProvider)
     assert provider.source == directory
@@ -130,15 +118,6 @@ async def test_record_mode_prefers_the_fixture_directory(tmp_path: Path) -> None
     assert provider.out_path == directory / "recorded.jsonl"
 
 
-def test_the_recorder_sits_behind_the_lookup(tmp_path: Path) -> None:
-    """A lookup is not the model's answer, so it is never recorded."""
-    provider = make_provider(
-        settings(),
-        env={"DUPLEX_LLM_RECORD": "1", "DUPLEX_LLM_RECORD_PATH": str(tmp_path / "r.jsonl")},
-    )
-    assert isinstance(behind_the_lookup(provider), RecordingProvider)
-
-
 def test_record_mode_without_a_path_is_a_clear_error() -> None:
     with pytest.raises(ConfigError) as excinfo:
         make_provider(
@@ -173,7 +152,7 @@ async def test_record_and_replay_of_a_scripted_run_round_trips(tmp_path: Path) -
         settings(DUPLEX_LLM_PROVIDER="recorded"),
         env={"DUPLEX_LLM_FIXTURES": str(out)},
     )
-    assert isinstance(behind_the_lookup(replayed), RecordedProvider)
+    assert isinstance(replayed, RecordedProvider)
     replayed_events: list[object] = []
     await drain(replayed.stream([], [], CancelToken()), replayed_events)
     assert replayed_events == events

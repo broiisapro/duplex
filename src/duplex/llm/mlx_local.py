@@ -19,6 +19,9 @@ re-prefills only what actually changed. The worker thread owns the cache; an
 ``asyncio.Lock`` per provider plus the model host's single worker serialize
 access.
 
+A question about the clinic itself ("Where are you?") isn't put to the model:
+the answer is a ``clinic_faq`` call (see :mod:`duplex.llm.lookup`).
+
 Decoding is deterministic (greedy, ``temperature=0.0``). If a tool-call
 payload is still unparseable after the parser's one repair attempt and
 nothing has been yielded yet, the generation is retried once with
@@ -53,6 +56,7 @@ from duplex.core.types import (
     ToolCallEvent,
     ToolSpec,
 )
+from duplex.llm.lookup import clinic_lookup
 from duplex.llm.toolcall_parse import ToolCallParseError, ToolCallParser
 from duplex.models.host import ModelHost
 from duplex.models.registry import Registry, registry_from_env
@@ -254,6 +258,12 @@ class MLXLocalProvider:
             return
         async with self._stream_lock:
             if _is_cancelled(cancel):
+                return
+            call_id = f"call_{_next_call_number(messages)}"
+            if (lookup := clinic_lookup(messages, tools, call_id=call_id)) is not None:
+                yield lookup
+                if not _is_cancelled(cancel):
+                    yield Done(usage={}, finish_reason="tool_calls")
                 return
             async for event in self._generate_events(messages, tools, cancel):
                 yield event
