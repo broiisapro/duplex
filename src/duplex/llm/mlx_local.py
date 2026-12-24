@@ -19,6 +19,9 @@ re-prefills only what actually changed. The worker thread owns the cache; an
 ``asyncio.Lock`` per provider plus the model host's single worker serialize
 access.
 
+A question about the clinic itself ("Where are you?") isn't put to the model:
+the answer is a ``clinic_faq`` call, and then the clinic's own words (see :mod:`duplex.llm.lookup`).
+
 Decoding is deterministic (greedy, ``temperature=0.0``). If a tool-call
 payload is still unparseable after the parser's one repair attempt and
 nothing has been yielded yet, the generation is retried once with
@@ -53,6 +56,7 @@ from duplex.core.types import (
     ToolCallEvent,
     ToolSpec,
 )
+from duplex.llm.lookup import clinic_answer, clinic_lookup
 from duplex.llm.toolcall_parse import ToolCallParseError, ToolCallParser
 from duplex.models.host import ModelHost
 from duplex.models.registry import Registry, registry_from_env
@@ -255,6 +259,17 @@ class MLXLocalProvider:
         async with self._stream_lock:
             if _is_cancelled(cancel):
                 return
+            call_id = f"call_{_next_call_number(messages)}"
+            if (lookup := clinic_lookup(messages, tools, call_id=call_id)) is not None:
+                yield lookup
+                if not _is_cancelled(cancel):
+                    yield Done(usage={}, finish_reason="tool_calls")
+                return
+            if (answer := clinic_answer(messages)) is not None:
+                yield TextDelta(text=answer)
+                if not _is_cancelled(cancel):
+                    yield Done(usage={}, finish_reason="stop")
+                return
             async for event in self._generate_events(messages, tools, cancel):
                 yield event
 
@@ -281,12 +296,14 @@ class MLXLocalProvider:
             attempt += 1
             parser = ToolCallParser(first_id=first_id, tool_names=[tool.name for tool in tools])
             bridge = _TokenBridge(loop, self._queue_capacity)
+            started = threading.Event()
             runner = functools.partial(
                 self._generate,
                 messages=list(messages),
                 tools=list(tools),
                 cancel=cancel,
                 bridge=bridge,
+                started=started,
                 temperature=self._temperature if attempt == 1 else self._retry_temperature,
                 top_p=self._top_p if attempt == 1 else self._retry_top_p,
                 fresh_cache=attempt > 1,
@@ -338,8 +355,12 @@ class MLXLocalProvider:
                             yield event
             finally:
                 bridge.close()
-                with contextlib.suppress(BaseException):
-                    await driver
+                if not started.is_set():
+                    # Still behind another call's work: leave the queue now.
+                    driver.cancel()
+                # The driver reports its errors through the bridge. Waiting this way
+                # doesn't swallow a second cancellation of the reply.
+                await asyncio.wait({driver})
             if parse_error is None:
                 if finished is not None and not _is_cancelled(cancel):
                     finish_reason = finished.finish_reason
@@ -389,11 +410,13 @@ class MLXLocalProvider:
         tools: list[ToolSpec],
         cancel: CancelToken,
         bridge: _TokenBridge,
+        started: threading.Event,
         temperature: float,
         top_p: float,
         fresh_cache: bool,
     ) -> None:
         """Runs on the model-host thread: prefill, generate, push tokens."""
+        started.set()
         model, tokenizer = pair
         generated: list[int] = []
         try:

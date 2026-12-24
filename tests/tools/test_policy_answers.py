@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from datetime import date
 
 import pytest
@@ -685,3 +686,77 @@ def test_a_spoken_day_is_a_date(said: str, day: str) -> None:
 )
 def test_what_is_not_one_day_is_none(said: str) -> None:
     assert spoken_day(said, today=MONDAY) is None
+
+
+# -- telling the model that the caller agreed ----------------------------------
+
+
+def told(
+    tool_results: Sequence[tuple[str, Mapping[str, object]]], heard: str, answer: str
+) -> str | None:
+    policy = ToolPolicy()
+    for tool, result in tool_results:
+        policy.observe(tool, {"proposal_id": result.get("confirms", "")}, result)
+    return policy.agreed(TurnContext(heard, answer))
+
+
+FOUND_NEW: tuple[str, dict[str, object]] = (
+    "find_slots",
+    {"proposal_id": "prop_new", "summary": f"an {NEW}"},
+)
+FOUND_MOVE: tuple[str, dict[str, object]] = (
+    "find_slots",
+    {
+        "proposal_id": "prop_new",
+        "summary": f"an {NEW}",
+        "cancellation": {"proposal_id": "prop_old", "summary": f"cancel the {OLD}"},
+    },
+)
+
+
+def test_a_clear_yes_names_the_confirm_call() -> None:
+    hint = told([FOUND_NEW], BOOK_NEW, "One o'clock would be perfect.")
+    assert hint is not None
+    assert "confirm_booking with proposal_id prop_new" in hint
+    assert "confirm_cancellation" not in hint
+
+
+def test_a_clear_yes_to_a_move_names_both_calls_in_order() -> None:
+    hint = told([FOUND_MOVE], MOVE, "Yes, please.")
+    assert hint is not None
+    booking = hint.index("confirm_booking with proposal_id prop_new")
+    assert booking < hint.index("confirm_cancellation with proposal_id prop_old")
+
+
+@pytest.mark.parametrize(
+    ("heard", "answer"),
+    [
+        (BOOK_NEW, "Hmm, let me think."),
+        (BOOK_NEW, "No, thanks."),
+        (BOOK_NEW, "Two o'clock would be perfect."),
+        (BOOK_NEW, "Is that with Dana?"),
+        (BOOK_NEW, "Yes, please. My chest hurts."),
+        ("One moment, let me check.", "Yes, please."),
+        ("", "Yes, please."),
+        (f"That's an {OLD}. Shall I book it?", "Yes, please."),
+    ],
+)
+def test_the_model_is_told_nothing_that_the_check_would_refuse(heard: str, answer: str) -> None:
+    assert told([FOUND_NEW], heard, answer) is None
+
+
+def test_the_model_is_told_only_about_the_newest_of_two_equal_proposals() -> None:
+    again = ("find_slots", {"proposal_id": "prop_again", "summary": f"an {NEW}"})
+    hint = told([FOUND_NEW, again], BOOK_NEW, "Yes, please.")
+    assert hint is not None
+    assert "prop_again" in hint
+    assert "prop_new" not in hint
+
+
+def test_what_is_confirmed_is_not_named_again() -> None:
+    booked = ("confirm_booking", {"booking_id": "bk_1", "confirms": "prop_new"})
+    assert told([FOUND_NEW, booked], BOOK_NEW, "Yes, please.") is None
+    hint = told([FOUND_MOVE, booked], MOVE, "Yes, please.")  # the second half is still open
+    assert hint is not None
+    assert "confirm_booking" not in hint
+    assert "confirm_cancellation with proposal_id prop_old" in hint

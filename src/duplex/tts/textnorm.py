@@ -54,6 +54,8 @@ _DATE_RE: Final = re.compile(
 _ORDINAL_RE: Final = re.compile(r"(?<![\w.])(\d+)(st|nd|rd|th)\b", re.IGNORECASE)
 _GROUPED_NUMBER_RE: Final = re.compile(r"(?<![\d,.])(\d{1,3}(?:,\d{3})+)(?!\d|\.\d)")
 _DECIMAL_RE: Final = re.compile(r"(?<![\d.])(\d+)\.(\d+)(?!\.\d)")
+#: Emergency, health and crisis lines, which people say digit by digit.
+_HELPLINE_RE: Final = re.compile(r"(?<![\d,.])(911|811|988)(?!\d|,\d|\.\d)")
 _PLAIN_NUMBER_RE: Final = re.compile(r"(?<![\d,.])(\d+)(?!\d|,\d|\.\d)")
 
 _STREET_AFTER_WORD_RE: Final = re.compile(r"(?<=[A-Za-z0-9])\s+St\.")
@@ -231,6 +233,10 @@ def _ordinal_repl(match: re.Match[str]) -> str:
     return ordinal_to_words(int(match.group(1)))
 
 
+def _helpline_repl(match: re.Match[str]) -> str:
+    return digits_to_words(match.group(1))
+
+
 def _plain_number_repl(match: re.Match[str]) -> str:
     return int_to_words(int(match.group(1)))
 
@@ -266,6 +272,7 @@ def normalize_for_tts(text: str) -> str:
     text = _ORDINAL_RE.sub(_ordinal_repl, text)
     text = _GROUPED_NUMBER_RE.sub(_grouped_number_repl, text)
     text = _DECIMAL_RE.sub(_decimal_repl, text)
+    text = _HELPLINE_RE.sub(_helpline_repl, text)
     text = _PLAIN_NUMBER_RE.sub(_plain_number_repl, text)
     text = _expand_abbreviations(text)
     text = re.sub(r"\s*&\s*", " and ", text)

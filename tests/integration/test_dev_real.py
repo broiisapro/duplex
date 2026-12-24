@@ -111,7 +111,6 @@ class RealAgentServer:
 
     async def start(self) -> None:
         from duplex.agent.factory import load_engines
-        from duplex.cli.serve import _warm_up_asr
         from duplex.server.app import create_app
         from duplex.server.session_manager import SessionManager
         from duplex.server.stats import RuntimeStats
@@ -121,7 +120,6 @@ class RealAgentServer:
         clock = MonotonicClock()
         started = time.monotonic()
         engines = await load_engines(settings, "real", env={})
-        await _warm_up_asr(engines)
         self.load_s = time.monotonic() - started
         lag = LoopLagMonitor(clock)
         lag.start()

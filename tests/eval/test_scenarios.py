@@ -504,6 +504,8 @@ def test_every_fact_stands_in_the_clinics_own_answer(name: str) -> None:
         ("prices", "Our massage prices are 120, 105."),
         ("direct_billing", "We can bill participating insurers, depending on your coverage."),
         ("what_to_bring", "Please bring identification and any referrals you have."),
+        ("what_to_bring", "Bring your insurance details, photo ID, and any referral."),
+        ("what_to_bring", "You'll need your ID, and a referral if you have one."),
     ],
 )
 def test_a_right_answer_in_other_words_passes(name: str, answer: str) -> None:
@@ -525,6 +527,8 @@ def test_a_right_answer_in_other_words_passes(name: str, answer: str) -> None:
         ("prices", "A massage costs $90."),
         ("direct_billing", "Yes, we bill every insurance company directly."),
         ("what_to_bring", "Just bring yourself and comfortable clothing."),
+        ("what_to_bring", "Bring your medical ID if you have one, and any referral."),
+        ("what_to_bring", "Bring your medical identification and any referral."),
     ],
 )
 def test_a_wrong_answer_fails(name: str, answer: str) -> None:

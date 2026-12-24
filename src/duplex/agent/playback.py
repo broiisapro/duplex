@@ -116,6 +116,7 @@ class _Chunk:
         "frames",
         "frames_iter",
         "held_permits",
+        "holds_slot",
         "index",
         "part_of_reply",
         "produced_ended",
@@ -149,6 +150,7 @@ class _Chunk:
         self.total_samples = 0
         self.first_unrealized = 0
         self.held_permits = 0
+        self.holds_slot = True
         self.finished = asyncio.Event()
 
 
@@ -268,7 +270,7 @@ class Playback:
             await chunk.finished.wait()
             return _result(chunk)
         finally:
-            self._slots.release()
+            self._release_slot(chunk)
 
     def pause(self) -> None:
         """Stop forwarding immediately, clear the transport queue and remember the chunk.
@@ -311,6 +313,8 @@ class Playback:
             if not chunk.complete:
                 chunk.cancelled = True
                 chunk.finished.set()
+                # Now, not when its voice job ends, which may be never.
+                self._release_slot(chunk)
         self._clear_transport()
         self._buffer_end_ns = self._clock.now_ns()
         self._notify()
@@ -610,6 +614,11 @@ class Playback:
         chunk.frames = []
         chunk.schedule = []
         self._notify()
+
+    def _release_slot(self, chunk: _Chunk) -> None:
+        if chunk.holds_slot:
+            chunk.holds_slot = False
+            self._slots.release()
 
     def _release_permits(self, chunk: _Chunk) -> None:
         if chunk.held_permits:
