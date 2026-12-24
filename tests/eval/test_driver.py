@@ -21,6 +21,8 @@ from duplex.core.events import (
     AgentState,
     AgentStateEvent,
     AgentTextEvent,
+    ClientEvent,
+    ClientHelloEvent,
     ServerEvent,
     SessionEndEvent,
     SessionReadyEvent,
@@ -87,6 +89,7 @@ class ScriptedChannel:
         self.finals_per_line = finals_per_line
         self._finals = 0
         self.sent: list[SentFrame] = []
+        self.said: list[ClientEvent] = []
         self.reply_starts_ns: list[int] = []
         self._audio: asyncio.Queue[AudioFrame | None] = asyncio.Queue()
         self._events: asyncio.Queue[ServerEvent | None] = asyncio.Queue()
@@ -116,6 +119,9 @@ class ScriptedChannel:
         elif self._in_speech:
             self._in_speech = False
             self._spawn(self._reply(self.reply_delay_ms))
+
+    async def send_event(self, event: ClientEvent) -> None:
+        self.said.append(event)
 
     def received_audio(self) -> AsyncIterator[AudioFrame]:
         return self._audio_iter()
@@ -576,6 +582,18 @@ async def test_a_backchannel_needs_no_answer() -> None:
     # Hung up after the usual pause, not after waiting for an answer.
     ended_ns = channel.sent[-1].scheduled_ns
     assert ended_ns - outcome.frames[-1].t_ns < 2_500_000_000
+
+
+@pytest.mark.parametrize("family", ["echo_leak", "booking"])
+async def test_only_a_caller_with_echo_says_the_device_leaves_it_in(family: str) -> None:
+    clock = FakeClock()
+    channel = ScriptedChannel(clock)
+    await run_call(scenario({"say": "Hello."}, family=family), channel, clock)
+    hellos = [event for event in channel.said if isinstance(event, ClientHelloEvent)]
+    if family == "echo_leak":
+        assert [(hello.aec, hello.headphones) for hello in hellos] == [(False, False)]
+    else:
+        assert channel.said == []
 
 
 async def test_session_end_stops_the_call() -> None:

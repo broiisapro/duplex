@@ -32,10 +32,12 @@ from datetime import date
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 import numpy as np
+from numpy.typing import NDArray
 
 from duplex.agent.config import SessionConfig
 from duplex.agent.ports import NullTracer, ToolPolicyPort, Tracer
 from duplex.agent.session import AgentSession
+from duplex.audio.resample import resample
 from duplex.core.cancel import CancelToken
 from duplex.core.clock import Clock
 from duplex.core.config import Settings
@@ -61,7 +63,7 @@ from duplex.tools.policy import ToolPolicy
 from duplex.transport.loopback import LoopbackCallerEnd, LoopbackTransport, loopback_pair
 from duplex.turn.endpointer import Endpointer, EndpointerConfig
 from duplex_eval.driver import DriverOutcome, Hearer, PlayedLine, ScenarioDriver, TurnSource
-from duplex_eval.synth import CallerClip, CallerSynthesizer
+from duplex_eval.synth import DEFAULT_EXPORT_DIR, CallerClip, CallerSynthesizer
 
 if TYPE_CHECKING:
     from duplex.agent.factory import EngineSet
@@ -76,6 +78,7 @@ __all__ = [
     "LoopbackCaller",
     "LoopbackEngines",
     "ReplayLLM",
+    "SpeechTTS",
     "build_loopback_record",
     "fake_engines_for",
     "load_live_engines",
@@ -101,6 +104,8 @@ PARTIAL_EVERY_NS: Final = 300_000_000
 STRETCH_GAP_NS: Final = 200_000_000
 #: Transcript events waiting to be read.
 ASR_EVENTS_MAX: Final = 256
+#: What the agent's voice says in the echo scenario. Its caller has another voice.
+ECHO_VOICE_CLIP: Final = "017_guardrail_off_domain_weather_00.flac"
 
 
 def _voiced_parts(clip: CallerClip) -> list[tuple[int, int]]:
@@ -328,6 +333,42 @@ def fake_engines_for(
     )
 
 
+class SpeechTTS(FakeTTS):
+    """The fake voice with recorded speech in place of its tone.
+
+    Voice detection ignores a tone, so an echo of the normal fake voice tests
+    nothing. This one repeats a clip of real speech for as long as the text
+    would take to say.
+    """
+
+    #: An ordinary speaking pace, in ms per word.
+    MS_PER_WORD: Final = 300.0
+
+    def __init__(self, speech: NDArray[np.int16], *, clock: Clock | None = None) -> None:
+        """``speech`` is mono at :attr:`sample_rate`."""
+        if not speech.size:
+            msg = "the agent's voice needs a clip that isn't empty"
+            raise ValueError(msg)
+        super().__init__(clock=clock, ms_per_word=self.MS_PER_WORD)
+        self._speech = speech
+
+    async def _synthesize(self, text: str, cancel: CancelToken) -> AsyncIterator[AudioFrame]:
+        position = 0
+        async for frame in super()._synthesize(text, cancel):
+            size = len(frame.pcm)
+            pcm = np.take(self._speech, np.arange(position, position + size), mode="wrap")
+            position += size
+            yield replace(frame, pcm=pcm)
+
+
+def _exported_speech() -> NDArray[np.int16]:
+    """A caller's clip from the repo, in a voice the echo scenario doesn't use."""
+    import soundfile as sf
+
+    pcm, rate = sf.read(DEFAULT_EXPORT_DIR / ECHO_VOICE_CLIP, dtype="int16")
+    return resample(np.asarray(pcm, dtype=np.int16), rate, SpeechTTS.sample_rate)
+
+
 class ReplayLLM:
     """Recorded answers that remember every request they have no answer for.
 
@@ -381,11 +422,11 @@ class LiveEngines:
         """One call's engines: its own transcript, voice detector, model and tools."""
         from duplex.tools.clinic_client import ClinicClient
 
-        del scenario  # the lines arrive as they are played
+        echo = scenario.family == "echo_leak"
         return LoopbackEngines(
             asr=LineASR(),
             llm=self.llm_factory(),
-            tts=self.engines.tts,
+            tts=SpeechTTS(_exported_speech()) if echo else self.engines.tts,
             vad=self.engines.vad_factory(),
             detector=self.engines.detector,
             tools=ClinicClient(self.clinic_url, today=date.fromisoformat(self.clinic_today)),

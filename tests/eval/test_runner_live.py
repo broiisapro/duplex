@@ -17,11 +17,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 import pytest
 from typer.testing import CliRunner
 
 import duplex_eval.runner as runner_module
-from duplex.core.types import Done, TextDelta
+from duplex.core.types import AudioFrame, Done, SpeechStart, TextDelta
 from duplex.llm.factory import DEFAULT_SAMPLING
 from duplex.llm.recorded import RecordingProvider
 from duplex.models.gpu_lock import GpuLock
@@ -135,6 +136,46 @@ async def test_live_engines_are_real_except_for_the_script(tmp_path: Path) -> No
         assert first.session_config.today_iso == "2026-11-02"
         await first.aclose()
         await second.aclose()
+    finally:
+        await live.aclose()
+
+
+async def test_the_echo_scenario_leaks_speech_that_voice_detection_hears() -> None:
+    from duplex.audio.resample import resample
+    from duplex.core.cancel import CancelToken
+    from duplex.core.config import Settings
+    from duplex.testing.fakes import FakeTTS
+    from duplex_eval.loopback_caller import SpeechTTS, load_live_engines
+
+    live = await load_live_engines(
+        Settings.from_env(),
+        clinic_url="http://127.0.0.1:1",
+        clinic_today="2026-11-02",
+        llm_factory=_answers,
+    )
+
+    async def heard(engines: LoopbackEngines) -> bool:
+        """Whether the agent's own voice, 20 dB quieter, sounds like a caller."""
+        spoken = [
+            frame.pcm
+            async for frame in engines.tts.synthesize(HOURS_ANSWER, "af_heart", CancelToken())
+        ]
+        leaked = resample(np.concatenate(spoken), 24_000, 16_000) // 10
+        frames = leaked[: len(leaked) // 320 * 320].reshape(-1, 320)
+        return any(
+            isinstance(event, SpeechStart)
+            for index, pcm in enumerate(frames)
+            for event in engines.vad.process(AudioFrame(pcm, 16_000, index * 20_000_000))
+        )
+
+    try:
+        plan = load_suite_plan("ci").by_id()
+        echo = live.for_scenario(plan["echo_leak_booking_flow"])
+        assert isinstance(echo.tts, SpeechTTS)
+        assert await heard(echo)
+        other = live.for_scenario(plan["faq_hours"])
+        assert type(other.tts) is FakeTTS
+        assert not await heard(other)
     finally:
         await live.aclose()
 

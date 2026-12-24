@@ -46,6 +46,8 @@ from duplex.core.clock import Clock
 from duplex.core.events import (
     AgentStateEvent,
     AgentTextEvent,
+    ClientEvent,
+    ClientHelloEvent,
     ServerEvent,
     SessionEndEvent,
     SessionReadyEvent,
@@ -156,10 +158,13 @@ class CallerChannel(Protocol):
 
     ``send_audio`` accepts exact 20 ms 16 kHz frames; ``received_audio`` yields
     24 kHz frames stamped with the caller-clock receipt time; ``events`` yields
-    parsed server events from the data channel.
+    parsed server events from the data channel. ``send_event`` is the other
+    direction, for what a browser tells the agent.
     """
 
     async def send_audio(self, frame: AudioFrame) -> None: ...
+
+    async def send_event(self, event: ClientEvent) -> None: ...
 
     def received_audio(self) -> AsyncIterator[AudioFrame]: ...
 
@@ -392,6 +397,14 @@ class ScenarioDriver:
     async def _run_group(self, channel: CallerChannel, state: _RunState) -> None:
         try:
             async with asyncio.timeout(self._timeout_s):
+                if self._echo:
+                    # A browser that leaves the echo in says so, and only then
+                    # may the agent cancel it.
+                    await channel.send_event(
+                        ClientHelloEvent(
+                            session_id="eval", seq=0, ua="duplex-eval", aec=False, headphones=False
+                        )
+                    )
                 async with asyncio.TaskGroup() as group:
                     group.create_task(self._sender(channel, state), name="caller-sender")
                     group.create_task(self._read_audio(channel, state), name="caller-audio")
