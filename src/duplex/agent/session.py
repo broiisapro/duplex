@@ -83,6 +83,7 @@ from duplex.agent.tools_loop import (
     tool_error_content,
     tool_result_content,
 )
+from duplex.audio.aec import EchoCanceller
 from duplex.core.cancel import CancelToken
 from duplex.core.clock import Clock
 from duplex.core.events import (
@@ -143,6 +144,8 @@ CONTROL_QUEUE_CAPACITY: Final = 16
 MAX_TOOL_ROUNDS: Final = 8
 #: How long a session waits for the caller's first frame or ``client.hello``.
 CALLER_JOIN_TIMEOUT_MS: Final = 5_000
+#: Agent audio the echo canceller may hold beyond the playback lookahead.
+ECHO_BACKLOG_SLACK_MS: Final = 200
 #: Every stage of the ``StagesMs`` model; only stages the tracer measured are sent.
 _METRICS_STAGES: Final = (
     "endpoint",
@@ -229,7 +232,11 @@ class AgentSession:
             config.playback_lookahead_ms,
             max_chunks=config.chunk_queue_max,
             on_first_frame=self._on_first_frame_out,
+            on_frame=self._on_agent_audio,
+            on_clear=self._on_agent_audio_cleared,
         )
+        #: Set while the server cancels echo for this caller.
+        self._echo_canceller: EchoCanceller | None = None
         self._chunker = SentenceChunker(
             clause_min_words=config.clause_min_words,
             first_chunk_max_words=config.first_chunk_max_words,
@@ -560,6 +567,7 @@ class AgentSession:
 
     async def _on_frame(self, frame: AudioFrame) -> None:
         await self._caller_joined(via_hello=False)
+        frame = self._without_echo(frame)
         self._endpointer.on_frame(frame)
         for event in self._vad.process(frame):
             if isinstance(event, SpeechStart) and not self._endpointer.in_turn:
@@ -585,6 +593,49 @@ class AgentSession:
         self._preroll_held_ms += frame.duration_ms
         while self._preroll_held_ms > self._config.preroll_ms:
             self._preroll_held_ms -= self._preroll.popleft().duration_ms
+
+    # -- echo cancelling -----------------------------------------------------
+
+    def _choose_echo_cancelling(self, hello: ClientHelloEvent) -> None:
+        """Cancel echo only for a caller whose device leaves it in the audio.
+
+        With no echo to remove, the canceller nearly mutes a caller who talks
+        over the agent early in the call. So it stays off for a device that
+        cancels echo itself, for headphones, and for a client that says nothing.
+        """
+        wanted = self._config.server_aec and not hello.aec and not hello.headphones
+        if not wanted:
+            self._echo_canceller = None
+        elif self._echo_canceller is None:  # a reconnect keeps what it has learned
+            try:
+                self._echo_canceller = EchoCanceller()
+            except Exception:
+                logger.exception("session %s: no echo cancelling", self.session_id)
+
+    def _on_agent_audio(self, frame: AudioFrame) -> None:
+        if self._echo_canceller is not None:
+            self._echo_canceller.push_far(frame)
+
+    def _on_agent_audio_cleared(self) -> None:
+        if self._echo_canceller is not None:
+            self._echo_canceller.clear_far()
+
+    def _without_echo(self, frame: AudioFrame) -> AudioFrame:
+        canceller = self._echo_canceller
+        if canceller is None:
+            return frame
+        try:
+            # The canceller counts time in the caller's frames. If those stopped
+            # for a while (a muted microphone), the agent audio it still holds
+            # has long been played and would be compared too late.
+            limit_ms = self._config.playback_lookahead_ms + ECHO_BACKLOG_SLACK_MS
+            if canceller.waiting_ms > limit_ms:
+                canceller.clear_far()
+            return canceller.process(frame)
+        except Exception:
+            logger.exception("session %s: echo cancelling failed, now off", self.session_id)
+            self._echo_canceller = None
+            return frame
 
     async def _on_vad(self, event: VADEvent) -> None:
         """Pause on caller speech while speaking; decide when the segment ends."""
@@ -725,6 +776,7 @@ class AgentSession:
         the first sentence, and the recording notice queues behind it.
         """
         if isinstance(event, ClientHelloEvent):
+            self._choose_echo_cancelling(event)
             await self._caller_joined(via_hello=True)
             return
         changed = event.recording != self._recording

@@ -11,6 +11,7 @@ section          target
 ``[session]``    the turn-taking budgets of
                  :class:`duplex.agent.config.SessionConfig`
 ``[playback]``   the lookahead and chunk bound folded into ``SessionConfig``
+``[audio]``      echo cancelling on the server, folded into ``SessionConfig``
 ``[asr]``        partial cadence and turn cap for the ASR engines
 ``[llm]``        the local model id and sampling for ``MLXLocalProvider``
 ``[tts]``        the preset voice and the first-chunk word rules, folded
@@ -53,6 +54,7 @@ __all__ = [
     "DEFAULT_CONFIG_PATH",
     "ASRSettings",
     "AgentFileConfig",
+    "AudioSettings",
     "ConfigFileError",
     "LLMSettings",
     "PlaybackSettings",
@@ -160,6 +162,13 @@ class PlaybackSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class AudioSettings:
+    """What the server does to the caller's audio before anything hears it."""
+
+    server_aec: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class AgentFileConfig:
     """Every section of ``config/agent.toml`` as typed objects."""
 
@@ -170,6 +179,7 @@ class AgentFileConfig:
     llm: LLMSettings = field(default_factory=LLMSettings)
     tts: TTSSettings = field(default_factory=TTSSettings)
     playback: PlaybackSettings = field(default_factory=PlaybackSettings)
+    audio: AudioSettings = field(default_factory=AudioSettings)
     path: Path = DEFAULT_CONFIG_PATH
     overlay: Path | None = None
 
@@ -198,6 +208,7 @@ class AgentFileConfig:
                 "today_iso": session.today_iso,
             },
             "playback": asdict(self.playback),
+            "audio": asdict(self.audio),
             "asr": asdict(self.asr),
             "llm": asdict(self.llm),
             "tts": asdict(self.tts),
@@ -250,6 +261,7 @@ _SECTION_KEYS: Final[Mapping[str, frozenset[str]]] = {
         }
     ),
     "playback": frozenset({"lookahead_ms", "max_chunks"}),
+    "audio": frozenset({"server_aec"}),
     "asr": frozenset({"partial_cadence_ms", "max_turn_seconds", "preroll_ms", "tail_pad_ms"}),
     "llm": frozenset({"model", "max_tokens", "temperature", "top_p"}),
     "tts": frozenset({"voice", "clause_min_words", "first_chunk_max_words"}),
@@ -303,6 +315,7 @@ def load_agent_config(
     endpointer_values = _section(document, "endpointer", resolved)
     session_values = _section(document, "session", resolved)
     playback_values = _section(document, "playback", resolved)
+    audio_values = _section(document, "audio", resolved)
     asr_values = _section(document, "asr", resolved)
     llm_values = _section(document, "llm", resolved)
     tts_values = _section(document, "tts", resolved)
@@ -360,10 +373,11 @@ def load_agent_config(
         resolved,
     )
     playback = _build_playback(playback_values, resolved)
+    audio = AudioSettings(**_typed_section("audio", audio_values, {"server_aec": bool}, resolved))
     asr = _build_asr(asr_values, resolved)
     llm = _build_llm(llm_values, resolved)
     tts = _build_tts(tts_values, resolved)
-    session = _build_session(session_typed, playback, asr, tts, resolved)
+    session = _build_session(session_typed, playback, asr, tts, audio, resolved)
 
     return AgentFileConfig(
         vad=vad,
@@ -373,6 +387,7 @@ def load_agent_config(
         llm=llm,
         tts=tts,
         playback=playback,
+        audio=audio,
         path=resolved,
         overlay=overlay_path,
     )
@@ -455,6 +470,11 @@ def _typed_section(
 
 
 def _coerce(section: str, key: str, value: Any, expected: type, path: Path) -> Any:
+    if expected is bool:
+        if not isinstance(value, bool):
+            msg = f"{path}: [{section}] {key} must be true or false (got {value!r})"
+            raise ConfigFileError(msg)
+        return value
     if expected is int:
         if isinstance(value, bool) or not isinstance(value, int):
             msg = f"{path}: [{section}] {key} must be an integer (got {value!r})"
@@ -534,6 +554,7 @@ def _build_session(
     playback: PlaybackSettings,
     asr: ASRSettings,
     tts: TTSSettings,
+    audio: AudioSettings,
     path: Path,
 ) -> SessionConfig:
     today_iso = values.get("today_iso")
@@ -555,6 +576,7 @@ def _build_session(
         playback_lookahead_ms=playback.lookahead_ms,
         chunk_queue_max=playback.max_chunks,
         preroll_ms=asr.preroll_ms,
+        server_aec=audio.server_aec,
         voice=tts.voice,
         today_iso=today_iso or None,
     )
