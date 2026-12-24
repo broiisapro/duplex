@@ -298,6 +298,13 @@ async def test_committed_ci_export_loads_offline(tmp_path: Path) -> None:
     assert clip.speech_end_sample == first["speech_end_sample"]
 
 
+async def test_every_scripted_caller_can_speak_without_the_voice_model(tmp_path: Path) -> None:
+    synth = CallerSynth(None, tmp_path / "cache")
+    for _scenario, _turn, text, voice in suite_utterances(load_suite_scenarios("full")):
+        clip = await synth.synthesize(text, voice)
+        assert (clip.source, clip.text, clip.voice) == ("export", text, voice)
+
+
 def test_kokoro_revision_reads_the_lock() -> None:
     revision = kokoro_revision()
     assert revision != "unknown"
