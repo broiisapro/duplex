@@ -45,7 +45,7 @@ export class SessionCapacityError extends SessionRequestError {
 }
 
 /**
- * A scripted session for a fake-engine server (waves/wave-05/interfaces.md §1).
+ * A scripted session for a fake-engine server.
  * The caller's audio still travels over real WebRTC; the fake ASR hands back
  * these transcripts and the session's fake LLM answers.
  */

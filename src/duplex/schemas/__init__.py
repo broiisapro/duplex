@@ -2,8 +2,8 @@
 
 One source of truth for the data-channel events, traces, scenarios and eval
 summaries.  ``make schemas`` exports JSON Schema into ``schemas/`` and the web
-types are generated from those files.  The shapes here are frozen after wave
-02; changes require an orchestrator-approved contract PR.
+types are generated from those files.  The shapes here are a shared
+contract; changing one needs a ``contract:`` pull request of its own.
 """
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 
 The thresholds are the maintainer's gates (PRD section 5 and the Phase 1
 definition of done).  They are never tuned to make a run pass: a failure is a
-result, not an obstacle (decision P7).
+result, not an obstacle.
 
 Two file shapes are accepted:
 

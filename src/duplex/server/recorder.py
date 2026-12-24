@@ -325,7 +325,7 @@ class RecordingTransport:
         return self._inner.playback_stats()
 
     def frame_counters(self) -> TransportFrameCounters:
-        """The wrapped transport's accepted/dropped/cleared frame counts (K44)."""
+        """The wrapped transport's accepted/dropped/cleared frame counts."""
         getter = getattr(self._inner, "frame_counters", None)
         if getter is None:
             return TransportFrameCounters()

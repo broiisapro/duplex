@@ -1,4 +1,4 @@
-"""Per-session and process runtime statistics for the API (decision K44).
+"""Per-session and process runtime statistics for the API.
 
 ``GET /api/sessions/{id}/stats`` and the ``runtime`` block of ``GET /api/health``
 read these numbers. They come from three places and are never estimated:
@@ -45,16 +45,16 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-#: How long a finished session's stats stay readable (interfaces §2).
+#: How long a finished session's stats stay readable.
 ENDED_STATS_TTL_S: Final = 600.0
 #: The same window in nanoseconds (the manager's clock is monotonic ns).
 ENDED_STATS_TTL_NS: Final = int(ENDED_STATS_TTL_S * 1_000_000_000)
-#: The model roles whose queue wait the stats report, in interface order.
+#: The model roles whose queue wait the stats report, in the order the API lists them.
 HOST_ROLES: Final[tuple[str, str, str]] = ("asr", "llm", "tts")
 
 
 class RuntimeHealth(TypedDict):
-    """The ``runtime`` block of ``GET /api/health`` (interfaces §2)."""
+    """The ``runtime`` block of ``GET /api/health``."""
 
     rss_mb: float
     loop_lag_p99_ms: float
@@ -63,7 +63,7 @@ class RuntimeHealth(TypedDict):
 
 @dataclass(frozen=True, slots=True)
 class SessionRuntimeStats:
-    """One session's runtime numbers (interfaces §2)."""
+    """One session's runtime numbers."""
 
     session_id: str
     ended: bool

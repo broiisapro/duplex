@@ -1,7 +1,7 @@
 """The in-process loopback transport: a caller and the agent on one event loop.
 
 ``loopback_pair(clock)`` returns a :class:`LoopbackTransport` (the agent's end,
-implementing the frozen :class:`~duplex.core.protocols.Transport`) and a
+implementing :class:`~duplex.core.protocols.Transport`) and a
 :class:`LoopbackCallerEnd` (the caller's end). Together they are the transport
 the eval harness runs when no WebRTC is needed and the transport every
 agent-session test can use: no sockets, no Docker, and no wall-clock sleeps when
@@ -21,7 +21,7 @@ What is faithful to the real transport (and why it matters for the eval):
   it with ``t_mono_ns`` set to the clock time the caller can hear it, never
   earlier. Without this, every loopback latency number would be the agent's
   processing time rather than the caller's.
-* **Backpressure** is the frozen 200 ms lookahead: ``play()`` awaits on the
+* **Backpressure** is the fixed 200 ms lookahead: ``play()`` awaits on the
   clock while accepting a frame would put more audio ahead of its play time.
 * **The playback epoch** is the highest ``turn_id`` seen by ``play()``; older
   frames are dropped and counted, so an interrupted turn can never resurface
@@ -32,7 +32,7 @@ What is faithful to the real transport (and why it matters for the eval):
 * **Frame accounting** (:meth:`LoopbackTransport.frame_counters`) counts the
   frames accepted by ``play()``, the frames refused by the epoch/closed rules
   and the frames an intentional ``clear_playback()`` removed, for the agent
-  server's per-session stats (decision K44).
+  server's per-session stats.
 * **Data-channel events** cross as JSON and are parsed back through the
   pydantic models, so the loopback catches a non-serialisable or malformed
   event the same way the wire would.
@@ -75,9 +75,9 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-#: Inbound audio queue bound: 50 frames of 20 ms (frozen semantics).
+#: Inbound audio queue bound: 50 frames of 20 ms, as ``Transport`` requires.
 INBOUND_QUEUE_FRAMES: Final = 50
-#: Outbound playback lookahead: 200 ms (frozen semantics).
+#: Outbound playback lookahead: 200 ms, as ``Transport`` requires.
 PLAYBACK_LOOKAHEAD_NS: Final = 200_000_000
 #: One 20 ms frame at 24 kHz.
 OUTBOUND_FRAME_SAMPLES: Final = 480
@@ -282,7 +282,7 @@ class LoopbackTransport:
         self._outbound = keep
 
     def frame_counters(self) -> TransportFrameCounters:
-        """Accepted, dropped and cleared outbound frames (decision K44)."""
+        """Accepted, dropped and cleared outbound frames."""
         return self._frames.snapshot()
 
     def turn_frames(self) -> tuple[TurnFrames, ...]:

@@ -4,7 +4,7 @@
 The sample trace drives the web timeline and the budget-reconcile test, so its
 numbers must stay internally consistent (marks ordered, one interrupted turn,
 plausible stage gaps).  The recorded LLM fixture and ``request_hash()`` are the
-contract that wave-03's ``RecordedProvider`` implements against.
+contract that ``RecordedProvider`` implements against.
 """
 
 from __future__ import annotations
@@ -139,7 +139,7 @@ def test_request_hash_changes_with_message_order_and_sampling() -> None:
 
 
 def test_request_hash_golden_vector() -> None:
-    """Anchors the canonical-hash contract for wave-03's RecordedProvider."""
+    """Anchors the canonical-hash contract for RecordedProvider."""
     messages = [Message(role="user", content="Hello, world.")]
     canonical = canonical_request(messages, [])
     assert canonical == (

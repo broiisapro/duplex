@@ -1,4 +1,4 @@
-"""A scripted eval session over real WebRTC (interfaces §1, decision K43).
+"""A scripted eval session over real WebRTC.
 
 Run on a machine with ``make infra-up`` and a fake-engine agent server
 (``duplex serve --engines fake``). The test posts an eval script, joins the
@@ -301,7 +301,7 @@ async def test_an_eval_script_drives_a_real_webrtc_call(require_livekit: None) -
         assert rms_dbfs(audio) > LOUD_RMS_DBFS, f"agent audio was {rms_dbfs(audio):.1f} dBFS"
 
         # The session's runtime stats are readable while the call runs and, after
-        # the caller hangs up, for ten minutes (interfaces §2, decision K44).
+        # the caller hangs up, for ten minutes.
         live = await server.session_stats(offer["session_id"])
         assert live.status_code == 200
         body = live.json()

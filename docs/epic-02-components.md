@@ -117,8 +117,9 @@ transcript, timeline and trace.
   guard.
 - `src/duplex/agent/bargein.py` implements pause-then-decide: a caller
   `SpeechStart` while speaking pauses playback immediately (target ≤ 50 ms) and
-  arms a 400 ms deadline; a short/backchannel segment resumes, a real
-  interruption cancels the turn within 100 ms.
+  arms a deadline (400 ms when this epic was built, 600 ms since); a
+  short/backchannel segment resumes, a real interruption cancels the turn
+  within 100 ms.
 - `src/duplex/agent/tools_loop.py` parses tool-call arguments, masks phone-like
   values for the `tool.call` event, and builds the short result/error summaries
   and the tool message the model sees next.
@@ -149,20 +150,20 @@ transcript, timeline and trace.
 
 ## Key decisions and reasoning
 
-| # | Decision | Reasoning |
-|---|---|---|
-| K19 | Parakeet partials from a full decode of the turn so far, every 300 ms; one final from a full decode of the whole turn | The streaming decoder's local attention does not finalize a normal turn for ~20 s; a batch decode is fast and had 0.0 WER on the fixtures. Partials first used the streaming decoder, which was slower and often empty or wrong. |
-| K20 | Kokoro via `mlx-audio`, loaded and warmed at startup | Cold load is 7–9 s; warm first-audio is sub-second. No ONNX fallback was needed. |
-| K21 | Qwen3-4B-4bit with our own tool-call parser and a per-session prompt cache | The model's `<tool_call>` block is stable; parsing it ourselves avoids the library's inferred parser, and cache reuse cut TTFT from ~1.2 s to ~0.5 s under load. |
-| K22 | Smart Turn v3.2 with a numpy Whisper feature port | Transformers are unavailable on Linux CI; a parity test keeps the numpy port aligned with the reference. |
-| K23 | Silero VAD with 64 samples of context prepended to each 512-sample window | Without the context the model silently returns ~0 probability. |
-| K24 | The playback pacer, not the transport, owns the stale-audio guarantee | The transport's epoch only drops frames older than the newest turn, so the pacer must stop forwarding a cancelled turn's frames itself. |
-| K28 | Frozen cross-agent interfaces for Endpointer, ToolPolicy, prompts | Three workstreams build on them in parallel; a structural port and a mypy conformance check keep the shapes aligned. |
-| K32 | No absolute wall-clock latency assertions in unit tests | Timings depend on the machine and its load; latency is an eval result, not a unit-test assertion. |
-| K33 | Contract suites split into invariants and per-implementation expectations | Appending an engine is a list edit again; fake-specific scripted values live in the expectation rows. |
-| K34 | VAD end tolerance −40…+150 ms on the fixtures | Kokoro's soft tail is still speech to Silero and ends are never early; the eval never uses VAD output as ground truth. |
-| K35 | Output guard for unconfirmed completion claims | ToolPolicy cannot block a call the model never makes. |
-| K36 | Policy semantics: all four read-back essentials, previous played turn, clear yes | Paraphrases do not unlock a confirm, and the caller must answer the read-back first. |
+| Decision | Reasoning |
+|---|---|
+| Parakeet partials from a full decode of the turn so far, every 300 ms; one final from a full decode of the whole turn | The streaming decoder's local attention does not finalize a normal turn for ~20 s; a batch decode is fast and had 0.0 WER on the fixtures. Partials first used the streaming decoder, which was slower and often empty or wrong. |
+| Kokoro via `mlx-audio`, loaded and warmed at startup | Cold load is 7–9 s; warm first-audio is sub-second. No ONNX fallback was needed. |
+| Qwen3-4B-4bit with our own tool-call parser and a per-session prompt cache | The model's `<tool_call>` block is stable; parsing it ourselves avoids the library's inferred parser, and cache reuse cut TTFT from ~1.2 s to ~0.5 s under load. |
+| Smart Turn v3.2 with a numpy Whisper feature port | Transformers are unavailable on Linux CI; a parity test keeps the numpy port aligned with the reference. |
+| Silero VAD with 64 samples of context prepended to each 512-sample window | Without the context the model silently returns ~0 probability. |
+| The playback pacer, not the transport, owns the stale-audio guarantee | The transport's epoch only drops frames older than the newest turn, so the pacer must stop forwarding a cancelled turn's frames itself. |
+| Fixed interfaces for Endpointer, ToolPolicy and the prompts | Three parts were built against them at the same time; a structural port and a mypy conformance check keep the shapes aligned. |
+| No absolute wall-clock latency assertions in unit tests | Timings depend on the machine and its load; latency is an eval result, not a unit-test assertion. |
+| Contract suites split into invariants and per-implementation expectations | Appending an engine is a list edit again; fake-specific scripted values live in the expectation rows. |
+| VAD end tolerance −40…+150 ms on the fixtures | Kokoro's soft tail is still speech to Silero and ends are never early; the eval never uses VAD output as ground truth. |
+| Output guard for unconfirmed completion claims | ToolPolicy cannot block a call the model never makes. |
+| Policy semantics: all four read-back essentials, previous played turn, clear yes | Paraphrases do not unlock a confirm, and the caller must answer the read-back first. |
 
 ## Interfaces for future epics
 
@@ -170,31 +171,31 @@ transcript, timeline and trace.
 |---|---|---|
 | `Transport` (`duplex.core.protocols`) | frozen contract | LiveKit and loopback transports, session, server |
 | `VADEngine`, `TurnDetector`, `StreamingASR`, `ASRStream`, `TTSEngine`, `LLMProvider`, `ToolBackend` | frozen contract | engines, session, contract suites |
-| `Endpointer` / `EndOfTurn` (`duplex.turn.endpointer`) | turn workstream | session, tests |
-| `ToolPolicy` / `TurnContext` / `PolicyDecision` (`duplex.tools.policy`) | tools workstream | session |
-| `Tracer` / `TurnMetricsData` (`duplex.agent.ports`) | session workstream | telemetry workstream |
-| `EngineSet` / `load_engines` / `build_session` (`duplex.agent.factory`) | session workstream | agent server, eval callers |
-| `loopback_pair` / `LoopbackTransport` / `LoopbackCallerEnd` (`duplex.transport.loopback`) | transport workstream | eval callers, session tests |
-| `TurnStateMachine` / `Playback` / `History` (`duplex.agent.*`) | session workstream | session, tests |
+| `Endpointer` / `EndOfTurn` (`duplex.turn.endpointer`) | turn detection | session, tests |
+| `ToolPolicy` / `TurnContext` / `PolicyDecision` (`duplex.tools.policy`) | tools | session |
+| `Tracer` / `TurnMetricsData` (`duplex.agent.ports`) | session | telemetry |
+| `EngineSet` / `load_engines` / `build_session` (`duplex.agent.factory`) | session | agent server, eval callers |
+| `loopback_pair` / `LoopbackTransport` / `LoopbackCallerEnd` (`duplex.transport.loopback`) | transport | eval callers, session tests |
+| `TurnStateMachine` / `Playback` / `History` (`duplex.agent.*`) | session | session, tests |
 
 ## Deviations from the plan
 
-- **Parakeet decoding** (K19): the plan assumed a streaming finalize; the engine
+- **Parakeet decoding**: the plan assumed a streaming finalize; the engine
   decodes the buffered audio in full, for partials and for the one final per
   turn, because the streaming decoder cannot finalize a normal-length turn
   promptly.
-- **VAD end tolerance** (K34): fixture tests accept speech ends 40–150 ms after
+- **VAD end tolerance**: fixture tests accept speech ends 40–150 ms after
   the labelled end; Silero's correct behaviour is never early on Kokoro's tail.
   This is not an eval threshold.
-- **Contract suites** (K33): the shared contract modules were split into
-  protocol invariants and per-implementation expectation rows in wave 04,
-  because wave-03 had accumulated fake-specific guards.
-- **CI shape** (K25, K31, K32): at the time, one self-hosted runner, one core
+- **Contract suites**: the shared contract modules were later split into
+  protocol invariants and per-implementation expectation rows, because they had
+  accumulated fake-specific guards.
+- **CI shape**: at the time, one self-hosted runner, one core
   per job, four serial jobs; CI has since moved to GitHub's hosted runners.
   Timing-sensitive tests were rewritten to injected clocks or relative
   measurements; the full real-model suite runs by hand with
   `make models-smoke`.
-- **Playback ownership** (K24): the transport's playback epoch was insufficient
+- **Playback ownership**: the transport's playback epoch was insufficient
   for the stale-audio guarantee; the pacer took ownership.
 
 ## Known limitations

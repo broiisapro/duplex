@@ -197,11 +197,9 @@ class AgentFileConfig:
                 "bargein_decide_ms": session.bargein_decide_ms,
                 "bargein_words_after_ms": session.bargein_words_after_ms,
                 "backchannel_max_s": session.backchannel_max_s,
-                "filler_threshold_ms": session.filler_threshold_ms,
                 "clause_min_words": session.clause_min_words,
                 "first_chunk_max_words": session.first_chunk_max_words,
                 "cancel_budget_ms": session.cancel_budget_ms,
-                "pause_budget_ms": session.pause_budget_ms,
                 "teardown_budget_ms": session.teardown_budget_ms,
                 "playback_lookahead_ms": session.playback_lookahead_ms,
                 "chunk_queue_max": session.chunk_queue_max,
@@ -255,9 +253,7 @@ _SECTION_KEYS: Final[Mapping[str, frozenset[str]]] = {
             "bargein_decide_ms",
             "bargein_words_after_ms",
             "backchannel_max_s",
-            "filler_threshold_ms",
             "cancel_budget_ms",
-            "pause_budget_ms",
             "teardown_budget_ms",
             "today_iso",
         }
@@ -367,9 +363,7 @@ def load_agent_config(
             "bargein_decide_ms": int,
             "bargein_words_after_ms": int,
             "backchannel_max_s": float,
-            "filler_threshold_ms": int,
             "cancel_budget_ms": int,
-            "pause_budget_ms": int,
             "teardown_budget_ms": int,
             "today_iso": str,
         },
@@ -573,11 +567,9 @@ def _build_session(
             "bargein_words_after_ms", _DEFAULT_SESSION.bargein_words_after_ms
         ),
         backchannel_max_s=values.get("backchannel_max_s", _DEFAULT_SESSION.backchannel_max_s),
-        filler_threshold_ms=values.get("filler_threshold_ms", _DEFAULT_SESSION.filler_threshold_ms),
         clause_min_words=tts.clause_min_words,
         first_chunk_max_words=tts.first_chunk_max_words,
         cancel_budget_ms=values.get("cancel_budget_ms", _DEFAULT_SESSION.cancel_budget_ms),
-        pause_budget_ms=values.get("pause_budget_ms", _DEFAULT_SESSION.pause_budget_ms),
         teardown_budget_ms=values.get("teardown_budget_ms", _DEFAULT_SESSION.teardown_budget_ms),
         playback_lookahead_ms=playback.lookahead_ms,
         chunk_queue_max=playback.max_chunks,
@@ -593,8 +585,6 @@ def _build_session(
 def _validate_session(session: SessionConfig, path: Path) -> None:
     non_negative = {
         "bargein_words_after_ms": session.bargein_words_after_ms,
-        "filler_threshold_ms": session.filler_threshold_ms,
-        "pause_budget_ms": session.pause_budget_ms,
     }
     positive: dict[str, float] = {
         "bargein_decide_ms": session.bargein_decide_ms,

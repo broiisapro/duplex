@@ -18,7 +18,7 @@ Lifecycle rules:
 * every session's task is removed from the manager before ``create()`` can
   reuse its capacity, and closing the manager is idempotent;
 * a finished session's runtime stats stay readable for ten minutes
-  (:meth:`session_runtime_stats`), then expire (decision K44).
+  (:meth:`session_runtime_stats`), then expire.
 """
 
 from __future__ import annotations
@@ -165,7 +165,7 @@ class SessionManager:
         self._transport_factory = transport_factory or _default_transport_factory(
             settings, self._clock
         )
-        # The default factory is the agent workstream's, typed over its EngineSet;
+        # The default factory comes from the agent and is typed over its EngineSet;
         # the manager only relies on the EngineSetLike shape (tests inject a
         # session factory of their own over a double).
         self._session_factory = session_factory or cast(Callable[..., Any], build_session)
@@ -220,7 +220,7 @@ class SessionManager:
         """One session's stats: live, or frozen for 10 minutes after it ended.
 
         ``None`` means the id was never seen or its ten-minute window expired;
-        the API turns that into a ``404`` (interfaces §2).
+        the API turns that into a ``404``.
         """
         self._prune_ended_stats()
         record = self._sessions.get(session_id)
