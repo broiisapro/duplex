@@ -72,11 +72,10 @@ transcript, timeline and trace.
 
 ### Speech recognition
 
-- `src/duplex/asr/parakeet.py` uses Parakeet's streaming decoder for partials
-  with a small right context, and produces the one final per turn with a batch
-  `transcribe()` over the turn's buffered audio (≤ 15 s) on the model host at
-  ASR priority. Partials arrive at least every 300 ms of pushed audio; the
-  final carries the capture time of the last pushed frame.
+- `src/duplex/asr/parakeet.py` makes partials from a full decode of the turn so
+  far, every 300 ms; the final is a full decode of the whole turn (≤ 15 s).
+  Both run on the model host at ASR priority. The final carries the capture
+  time of the last pushed frame.
 - `src/duplex/asr/whisper.py` is the comparison engine: Whisper is not
   streaming, so it re-transcribes the growing turn buffer at most every 600 ms
   for partials and does one full transcribe for the final.
@@ -152,7 +151,7 @@ transcript, timeline and trace.
 
 | # | Decision | Reasoning |
 |---|---|---|
-| K19 | Parakeet partials from the streaming decoder, one batch final per turn | The streaming decoder's local attention does not finalize a normal turn for ~20 s; a batch decode is fast and had 0.0 WER on the fixtures. |
+| K19 | Parakeet partials from a full decode of the turn so far, every 300 ms; one final from a full decode of the whole turn | The streaming decoder's local attention does not finalize a normal turn for ~20 s; a batch decode is fast and had 0.0 WER on the fixtures. Partials first used the streaming decoder, which was slower and often empty or wrong. |
 | K20 | Kokoro via `mlx-audio`, loaded and warmed at startup | Cold load is 7–9 s; warm first-audio is sub-second. No ONNX fallback was needed. |
 | K21 | Qwen3-4B-4bit with our own tool-call parser and a per-session prompt cache | The model's `<tool_call>` block is stable; parsing it ourselves avoids the library's inferred parser, and cache reuse cut TTFT from ~1.2 s to ~0.5 s under load. |
 | K22 | Smart Turn v3.2 with a numpy Whisper feature port | Transformers are unavailable on Linux CI; a parity test keeps the numpy port aligned with the reference. |
@@ -180,9 +179,10 @@ transcript, timeline and trace.
 
 ## Deviations from the plan
 
-- **Parakeet final** (K19): the plan assumed a streaming finalize; the engine
-  uses a batch decode for the one final per turn because the streaming decoder
-  cannot finalize a normal-length turn promptly.
+- **Parakeet decoding** (K19): the plan assumed a streaming finalize; the engine
+  decodes the buffered audio in full, for partials and for the one final per
+  turn, because the streaming decoder cannot finalize a normal-length turn
+  promptly.
 - **VAD end tolerance** (K34): fixture tests accept speech ends 40–150 ms after
   the labelled end; Silero's correct behaviour is never early on Kokoro's tail.
   This is not an eval threshold.
