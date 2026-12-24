@@ -48,7 +48,7 @@ from duplex.core.protocols import (
     TurnDetector,
     VADEngine,
 )
-from duplex.core.types import ASREvent, AudioFrame, Message
+from duplex.core.types import ASREvent, AudioFrame, LLMEvent, Message, ToolSpec
 from duplex.schemas.scenario import Scenario
 from duplex.testing.fakes import (
     FakeToolBackend,
@@ -75,6 +75,7 @@ __all__ = [
     "LoopbackCall",
     "LoopbackCaller",
     "LoopbackEngines",
+    "ReplayLLM",
     "build_loopback_record",
     "fake_engines_for",
     "load_live_engines",
@@ -327,6 +328,42 @@ def fake_engines_for(
     )
 
 
+class ReplayLLM:
+    """Recorded answers that remember every request they have no answer for.
+
+    The agent says it can't answer when its model fails, so without this a
+    missing recording looks like a poor answer, and some scenarios even pass.
+    """
+
+    name = "recorded"
+
+    def __init__(self, inner: LLMProvider) -> None:
+        self._inner = inner
+        self.missing: list[str] = []
+
+    def stream(
+        self, messages: list[Message], tools: list[ToolSpec], cancel: CancelToken
+    ) -> AsyncIterator[LLMEvent]:
+        """The recorded answer to this exact request."""
+        return self._stream(messages, tools, cancel)
+
+    async def _stream(
+        self, messages: list[Message], tools: list[ToolSpec], cancel: CancelToken
+    ) -> AsyncIterator[LLMEvent]:
+        from duplex.llm.recorded import RecordedRequestNotFound
+
+        try:
+            async for event in self._inner.stream(messages, tools, cancel):
+                yield event
+        except RecordedRequestNotFound as exc:
+            said = next((m.content for m in reversed(messages) if m.role == "user"), "")
+            self.missing.append(
+                f"no recorded LLM interaction for message {len(messages)} of the call, "
+                f"after the caller said {said!r}: {exc}"
+            )
+            raise
+
+
 @dataclass
 class LiveEngines:
     """Real detection and a live model behind a scripted transcript.
@@ -519,7 +556,12 @@ class LoopbackCaller:
         outcome = await self._drive(
             session, caller, scenario, synth, turn_source, hearer, timeout_s, on_line
         )
-        return self._call(scenario, outcome, session, transport, caller, session_id)
+        call = self._call(scenario, outcome, session, transport, caller, session_id)
+        if isinstance(engines.llm, ReplayLLM) and engines.llm.missing:
+            # What follows a missing answer says nothing about the agent.
+            call.record.ended_reason = "error"
+            call.record.errors[:0] = engines.llm.missing
+        return call
 
     async def _run_real(
         self,

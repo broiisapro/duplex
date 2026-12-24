@@ -14,6 +14,8 @@ Transports:
   ``--engines fake --llm mlx`` only the caller's words are scripted: the audio
   is real speech, and the voice detector, the end-of-turn model, the local
   language model and the clinic are the real ones. The run holds the GPU lock.
+  ``--llm recorded`` is the same call with recorded answers and needs no GPU;
+  a request without a recorded answer is named and fails the call.
 
 ``--only`` runs part of a suite. ``--repeat`` runs every scenario that many
 times, and every run counts in the result.
@@ -62,6 +64,7 @@ from duplex_eval.driver import Hearer, TurnSource
 from duplex_eval.loopback_caller import (
     LoopbackCaller,
     LoopbackEngines,
+    ReplayLLM,
     fake_engines_for,
     load_live_engines,
 )
@@ -179,6 +182,20 @@ class RunOptions:
     def live_model(self) -> bool:
         """The local language model behind an otherwise scripted loopback call."""
         return self.engines == "fake" and self.llm == "mlx" and self.transport == "loopback"
+
+    @property
+    def replay(self) -> bool:
+        """Recorded answers behind the same loopback call as :attr:`live_model`.
+
+        The detection models decide where a turn ends and so what the model is
+        asked. A replay with other ones would ask for answers nobody recorded.
+        """
+        return self.engines == "fake" and self.llm == "recorded" and self.transport == "loopback"
+
+    @property
+    def real_detection(self) -> bool:
+        """A scripted loopback call with the real voice and end-of-turn models."""
+        return self.live_model or self.replay
 
 
 @dataclass(frozen=True, slots=True)
@@ -523,7 +540,9 @@ def build_synth(options: RunOptions) -> CallerSynthesizer:
         from duplex.tts.kokoro_mlx import KokoroTTS
 
         return CallerSynth(KokoroTTS(), DEFAULT_CACHE_DIR)
-    if options.transport == "livekit" and (DEFAULT_EXPORT_DIR / "manifest.json").is_file():
+    if (options.replay or options.transport == "livekit") and (
+        DEFAULT_EXPORT_DIR / "manifest.json"
+    ).is_file():
         return CallerSynth(None, DEFAULT_CACHE_DIR, export_dir=DEFAULT_EXPORT_DIR)
     return FakeCallerSynth()
 
@@ -702,9 +721,13 @@ def _engine_names(options: RunOptions) -> dict[str, str]:
         "tts": "fake" if options.engines == "fake" else "kokoro",
         "transport": options.transport,
         "vad": "energy"
-        if options.engines == "fake" and options.transport == "loopback" and not options.live_model
+        if options.engines == "fake"
+        and options.transport == "loopback"
+        and not options.real_detection
         else "silero",
-        "eot": "scripted" if options.engines == "fake" and not options.live_model else "smart-turn",
+        "eot": "scripted"
+        if options.engines == "fake" and not options.real_detection
+        else "smart-turn",
     }
 
 
@@ -1012,7 +1035,10 @@ async def run_suite(
     options = replace(options, llm_fixtures_dir=llm_fixtures_dir)
     factory = engines_factory
     live = factory is None and options.live_model
-    if factory is None and options.transport == "loopback" and not live:
+    replay = factory is None and options.replay
+    if replay:
+        live_llm_factory = _replay_factory(llm_fixtures_dir)
+    if factory is None and options.transport == "loopback" and not live and not replay:
         factory = _default_engines_factory(
             options,
             loopback_settings,
@@ -1059,7 +1085,7 @@ async def run_suite(
     async with contextlib.AsyncExitStack() as cleanup:
         if loads_models:
             await cleanup.enter_async_context(hold_model_lock())
-        if live:
+        if live or replay:
             try:
                 live_engines = await load_live_engines(
                     loopback_settings,
@@ -1265,6 +1291,20 @@ def _clinic_tools(clinic_url: str, today: str) -> Any:
     from duplex.tools.clinic_client import ClinicClient
 
     return ClinicClient(clinic_url, today=date.fromisoformat(today))
+
+
+def _replay_factory(fixtures: Path | None) -> Callable[[], LLMProvider]:
+    """The recorded answers, with a fresh list of missing ones for every call."""
+    from duplex.llm.factory import DEFAULT_SAMPLING
+    from duplex.llm.recorded import RecordedProvider
+
+    if fixtures is None or not fixtures.exists():
+        raise RunError(f"--llm recorded needs recorded answers; there are none at {fixtures}")
+    try:
+        recorded = RecordedProvider(fixtures, **DEFAULT_SAMPLING)
+    except (OSError, ValueError) as exc:
+        raise RunError(f"the recorded answers can't be read: {exc}") from exc
+    return lambda: ReplayLLM(recorded)
 
 
 def _default_engines_factory(

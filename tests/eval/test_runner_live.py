@@ -22,6 +22,8 @@ from typer.testing import CliRunner
 
 import duplex_eval.runner as runner_module
 from duplex.core.types import Done, TextDelta
+from duplex.llm.factory import DEFAULT_SAMPLING
+from duplex.llm.recorded import RecordingProvider
 from duplex.models.gpu_lock import GpuLock
 from duplex.schemas.scenario import Scenario
 from duplex.testing.fakes import ScriptedProvider
@@ -160,6 +162,63 @@ async def test_a_model_that_does_not_load_stops_the_run(
             synth=FakeCallerSynth(),
         )
     assert not (tmp_path / "live").exists()
+
+
+# --- recording a run and replaying it -----------------------------------------
+
+
+def _replay_options(tmp_path: Path, out: str, **overrides: Any) -> RunOptions:
+    values: dict[str, Any] = {
+        "suite": "smoke",
+        "only": ("faq_hours",),
+        "engines": "fake",
+        "llm": "recorded",
+        "transport": "loopback",
+        "out": tmp_path / out,
+        "clinic_url": _free_url(),
+        "llm_fixtures_dir": tmp_path / "recorded.jsonl",
+    }
+    values.update(overrides)
+    return RunOptions(**values)
+
+
+async def test_a_recorded_run_replays_with_the_same_ears(tmp_path: Path) -> None:
+    recording = tmp_path / "recorded.jsonl"
+    await run_suite(
+        _replay_options(tmp_path, "live", llm="mlx", llm_fixtures_dir=None),
+        synth=CallerSynth(None, tmp_path / "synth", export_dir=DEFAULT_EXPORT_DIR),
+        live_llm_factory=lambda: RecordingProvider(_answers(), recording, **DEFAULT_SAMPLING),
+    )
+    assert recording.read_text(encoding="utf-8").count("\n") == 1
+
+    # No synth given: a replay needs no speech model, only the exported clips.
+    result = await run_suite(_replay_options(tmp_path, "replay"))
+    assert result.lines()[0] == "SUITE smoke: 1/1 PASS"
+    assert result.records[0].errors == []
+    engines = json.loads((tmp_path / "replay" / "summary.json").read_text())["engines"]
+    # The detection models decide where turns end, so they have to match.
+    assert (engines["vad"], engines["eot"]) == ("silero", "smart-turn")
+    assert engines["llm"] == "recorded"
+
+
+async def test_a_missing_recording_is_named_and_fails_the_call(tmp_path: Path) -> None:
+    (tmp_path / "recorded.jsonl").write_text("", encoding="utf-8")
+    result = await run_suite(_replay_options(tmp_path, "replay"))
+    assert result.exit_code == 1
+    assert any(
+        "no recorded LLM interaction" in error and "What are your opening hours?" in error
+        for error in result.records[0].errors
+    )
+    assert any(
+        line.startswith("FAIL faq_hours") and "no recorded LLM interaction" in line
+        for line in result.lines()
+    )
+
+
+async def test_a_replay_without_recordings_does_not_start(tmp_path: Path) -> None:
+    with pytest.raises(RunError, match="nowhere"):
+        await run_suite(_replay_options(tmp_path, "replay", llm_fixtures_dir=tmp_path / "nowhere"))
+    assert not (tmp_path / "replay").exists()
 
 
 # --- --only -------------------------------------------------------------------
