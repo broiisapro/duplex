@@ -620,6 +620,9 @@ class AgentSession:
         await self._interrupt_active_turn("bargein")
         if self._machine.state == "paused":
             self._finish_turn(turn_id, interrupted=True)
+        # The pause belonged to the turn that is now gone. Left on, it would
+        # hold back the audio of every later reply.
+        self._playback.resume()
         latency_ms = (self._clock.now_ns() - started) / 1_000_000
         self.last_cancel_latency_ms = latency_ms
         self.cancel_latencies_ms.append(latency_ms)
