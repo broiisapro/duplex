@@ -33,6 +33,16 @@ __all__ = ["UNCONFIRMED_CLAIM_TEXT", "claims_only_confirmed_changes", "is_comple
 #: What the session says instead of an unconfirmed completion claim.
 UNCONFIRMED_CLAIM_TEXT: Final = "Just to be sure — that isn't done yet. Shall I go ahead?"
 
+_MONTHS: Final = (
+    "january|february|march|april|may|june|july|august|september|october|november|december"
+)
+#: Up to a dozen words between the appointment and what happened to it.
+_DETAILS: Final = r"(?:(?!(?:is|was|has|can|could|will|would)\b)[\w':,-]+\s+){0,12}?"
+_IS_DONE: Final = (
+    r"(?:is|has been|was)\s+(?:now\s+|all\s+)?(?:booked|confirmed|reserved|scheduled|cancelled"
+    r"|canceled|moved|rescheduled|changed|complete|completed|done|processed)\b"
+)
+
 #: Completed forms: the caller is told the booking/cancellation already happened.
 _COMPLETION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(
@@ -79,6 +89,18 @@ _COMPLETION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
         r"^\s*(?:booked|confirmed|cancelled|canceled|moved|rescheduled|changed|done|all set)\s*[.!]*\s*$"
     ),
     re.compile(r"\b(?:you're|you are|we're|we are)\s+(?:all\s+)?(?:sorted|set)\b"),
+    # "Your appointment with Dana Whitfield on Tuesday is booked."
+    re.compile(
+        r"\b(?:your|the)\s+(?:[\w-]+\s+){0,2}"
+        r"(?:appointment|booking|cancellation|reservation|assessment|follow-up|treatment"
+        rf"|massage|acupuncture)\s+{_DETAILS}{_IS_DONE}"
+    ),
+    # The rest of such a sentence, when its start was already spoken as a chunk.
+    # Not "booked": "Tuesday at two is booked" can also mean that the slot is taken.
+    re.compile(
+        rf"^\s*(?:with|on|at|for|{_MONTHS})\s+{_DETAILS}(?!(?:is|was)\s+(?:now\s+)?booked)"
+        rf"{_IS_DONE}"
+    ),
 )
 
 #: Language that makes a sentence a proposal, a question or a negation instead.
@@ -120,19 +142,19 @@ _SERVICE_RE: Final = re.compile(
     r"\b(?:assessment|follow up|treatment|massage|acupuncture|initial|sports|vestibular"
     r"|therapeutic)\b"
 )
-_MONTHS: Final = (
-    "january|february|march|april|may|june|july|august|september|october|november|december"
-)
 #: A date that isn't "month day", such as "the tenth" or "next week".
 _LOOSE_DATE_RE: Final = re.compile(
     r"\b(?:the (?:\w+ )?(?:first|second|third|\w+th)|today|tomorrow|tonight|weeks?|months?)\b"
 )
 _APOSTROPHE_RE: Final = re.compile(r"[\u2018\u2019\u02bc]")
+#: Dots that don't end a sentence: "Dr. Whitfield", "at 2 p.m. is".
+_INNER_DOT_RE: Final = re.compile(r"\b(?:([Dd]r)\.|([AaPp])\.\s?[Mm]\.(?=\s+[a-z]))")
 _SENTENCE_SPLIT_RE: Final = re.compile(r"(?<=[.!?])\s+")
 
 
 def _normalise(text: str) -> str:
-    return _APOSTROPHE_RE.sub("'", text).strip().lower()
+    whole = _INNER_DOT_RE.sub(lambda dot: dot[1] or f"{dot[2]}m", text)
+    return _APOSTROPHE_RE.sub("'", whole).strip().lower()
 
 
 def _is_question(sentence: str) -> bool:
