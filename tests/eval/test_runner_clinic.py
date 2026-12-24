@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
+import subprocess
+import sys
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -239,3 +243,37 @@ def test_validate_options_checks_the_fixtures_directory(tmp_path: Path) -> None:
     validate_options(RunOptions(suite="ci"))
     with pytest.raises(Exception, match="does not exist"):
         validate_options(RunOptions(suite="ci", llm_fixtures_dir=tmp_path / "missing"))
+
+
+def _answers(url: str) -> bool:
+    try:
+        return httpx.get(f"{url}/health", timeout=5.0).status_code == 200
+    except httpx.TransportError:
+        return False
+
+
+@pytest.mark.parametrize("fixed_ids", ["", "1"])
+def test_the_clinic_ends_with_a_run_that_is_killed(fixed_ids: str) -> None:
+    """It has a session of its own, so nothing else would stop it."""
+    url = f"http://127.0.0.1:{_free_port()}"
+    run = (
+        "import asyncio, sys, time\n"
+        "from duplex_eval.runner import ensure_clinic\n"
+        "clinic = asyncio.run(ensure_clinic(sys.argv[1]))\n"
+        "print(clinic.started, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", run, url],
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "DUPLEX_EVAL_DETERMINISTIC_IDS": fixed_ids},
+    ) as process:
+        assert process.stdout is not None
+        assert process.stdout.readline().strip() == "True"
+        assert httpx.get(f"{url}/health", timeout=5.0).status_code == 200
+        process.kill()
+    deadline = time.monotonic() + 15.0
+    while _answers(url) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not _answers(url)

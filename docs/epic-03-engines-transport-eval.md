@@ -327,7 +327,8 @@ Epic 03's own design decisions, recorded here.
   `turn.metrics` for every turn, complete or not, so rates and percentiles do
   not silently drop turns.
 - **`session.ready` replay**. The session waits for the caller's first
-  inbound frame or `client.hello` (5 s timeout → `caller_never_joined`) before
+  inbound frame or `client.hello` (20 s timeout → `caller_never_joined`; it was
+  5 s until a caller on a slow connection needed longer) before
   speaking the disclosure, and re-sends `session.ready` on every
   `client.hello`, because LiveKit does not buffer data for a participant that
   has not joined yet.

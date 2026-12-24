@@ -7,6 +7,7 @@ import json
 import random
 import shutil
 import tarfile
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -18,6 +19,8 @@ from typer.testing import CliRunner
 
 from duplex_eval.cli import app as duplex_eval_app
 from duplex_eval.datasets import (
+    DATASETS,
+    LOCK_PATH,
     MANIFEST_FORMAT,
     DatasetError,
     PullResult,
@@ -402,3 +405,128 @@ def test_datasets_pull_cli_reports_errors_without_a_traceback(
     assert result.exit_code == 1
     assert "datasets: no network" in result.output
     assert "Traceback" not in result.output
+
+
+# --- FLEURS French: a table of transcripts beside an archive of float WAVs ----
+
+FR_IDS = ["1001", "1002", "1003"]
+
+
+def _fleurs_files(tmp_path: Path, *, rows: list[str] | None = None) -> tuple[Path, Path]:
+    """A tiny table and archive shaped like ``data/fr_fr/test.tsv`` and ``test.tar.gz``."""
+    staging = tmp_path / "staging"
+    (staging / "test").mkdir(parents=True)
+    wave = 0.25 * np.sin(2 * np.pi * 440.0 * np.arange(4000) / 16000)
+    for utterance_id in FR_IDS:
+        sf.write(str(staging / "test" / f"{utterance_id}.wav"), wave, 16000, subtype="FLOAT")
+    if rows is None:
+        rows = [
+            "1\t1001.wav\tL'été à Paris.\tl'été à paris\tl\t4000\tFEMALE",
+            # As published: the raw text is quoted as in CSV, the next column is not.
+            '2\t1002.wav\t"Il dit ""oui""."\t"il dit "oui".\ti\t4000\tMALE',
+            "3\t1003.wav\tÀ 9 h.\tà 9 h\tà\t4000\tMALE",
+        ]
+    table = tmp_path / "test.tsv"
+    table.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    archive = tmp_path / "test.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(staging / "test", arcname="test")
+    return table, archive
+
+
+def _fleurs_lock(tmp_path: Path, table: Path, archive: Path, *, table_sha: str = "") -> Path:
+    path = tmp_path / "fleurs.lock.toml"
+    path.write_text(
+        "version = 1\n\n[fleurs-fr]\n"
+        'url = "https://example.test/test.tar.gz"\n'
+        f"size = {archive.stat().st_size}\n"
+        f'sha256 = "{hashlib.sha256(archive.read_bytes()).hexdigest()}"\n'
+        'transcripts_url = "https://example.test/test.tsv"\n'
+        f"transcripts_size = {table.stat().st_size}\n"
+        f'transcripts_sha256 = "{table_sha or hashlib.sha256(table.read_bytes()).hexdigest()}"\n'
+        "seed = 1234\nn = 3\n"
+        'utterance_ids = ["1001", "1002", "1003"]\n',
+        encoding="utf-8",
+    )
+    return path
+
+
+def _copying_fetcher(*sources: Path) -> Callable[..., str]:
+    """Serve each download from the local file of the same name."""
+    by_name = {source.name: source for source in sources}
+
+    def fetch(url: str, target: Path, **pins: object) -> str:
+        source = by_name[url.rsplit("/", 1)[-1]]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        return hashlib.sha256(source.read_bytes()).hexdigest()
+
+    return fetch
+
+
+def test_pull_fleurs_reads_the_table_and_keeps_the_audio_level(tmp_path: Path) -> None:
+    table, archive = _fleurs_files(tmp_path)
+
+    result = pull_dataset(
+        "fleurs-fr",
+        root=tmp_path / "cache",
+        lock_path=_fleurs_lock(tmp_path, table, archive),
+        fetch=_copying_fetcher(table, archive),
+    )
+    utterances = load_utterances("fleurs-fr", root=tmp_path / "cache")
+
+    assert result.count == 3
+    assert [item.text for item in utterances] == ["L'été à Paris.", 'Il dit "oui".', "À 9 h."]
+    # A float WAV read straight to int16 is silent; a quarter of full scale is 8192.
+    assert int(np.abs(utterances[0].pcm).max()) == pytest.approx(8192, abs=8)
+    destination = dataset_dir("fleurs-fr", tmp_path / "cache")
+    assert sf.info(str(destination / "utterances" / "1001.flac")).subtype == "PCM_16"
+    assert not (destination / ".download").exists()
+    assert not (destination / ".extract").exists()
+
+
+def test_a_changed_fleurs_table_is_refused(tmp_path: Path) -> None:
+    table, archive = _fleurs_files(tmp_path)
+
+    with pytest.raises(DatasetError, match="does not match the lock"):
+        pull_dataset(
+            "fleurs-fr",
+            root=tmp_path / "cache",
+            lock_path=_fleurs_lock(tmp_path, table, archive, table_sha="0" * 64),
+            fetch=_copying_fetcher(table, archive),
+        )
+
+    assert not (dataset_dir("fleurs-fr", tmp_path / "cache") / "manifest.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [
+        (["1\t1001.wav\ttoo few columns"], "malformed transcript row 1"),
+        (["1\t1001.wav\t \tx\tx\t4000\tMALE"], "malformed transcript row 1"),
+        (["1\t1001.wav\tOui.\toui\to\t4000\tMALE"] * 2, "duplicate transcript"),
+    ],
+)
+def test_a_malformed_fleurs_table_is_refused(tmp_path: Path, rows: list[str], message: str) -> None:
+    table, archive = _fleurs_files(tmp_path, rows=rows)
+
+    with pytest.raises(DatasetError, match=message):
+        pull_dataset(
+            "fleurs-fr",
+            root=tmp_path / "cache",
+            lock_path=_fleurs_lock(tmp_path, table, archive),
+            fetch=_copying_fetcher(table, archive),
+        )
+
+
+def test_the_committed_lock_pins_the_french_set() -> None:
+    raw = tomllib.loads(LOCK_PATH.read_text(encoding="utf-8"))["fleurs-fr"]
+    spec = DATASETS["fleurs-fr"]
+
+    assert (raw["url"], raw["transcripts_url"]) == (spec.url, spec.transcripts_url)
+    assert f"/resolve/{raw['revision']}/" in raw["url"]
+    assert f"/resolve/{raw['revision']}/" in raw["transcripts_url"]
+    assert len(raw["sha256"]) == len(raw["transcripts_sha256"]) == 64
+    assert raw["license"] == spec.license == "CC-BY-4.0"
+    assert raw["n"] == len(set(raw["utterance_ids"])) == 200
+    assert raw["utterance_ids"] == sorted(raw["utterance_ids"])

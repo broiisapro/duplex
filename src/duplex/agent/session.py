@@ -43,6 +43,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -50,7 +51,6 @@ from typing import Any, Final
 
 from duplex.agent.bargein import BargeIn, decide_at_speech_end, may_still_be_backchannel
 from duplex.agent.claims import (
-    UNCONFIRMED_CLAIM_TEXT,
     claims_only_confirmed_changes,
     claims_only_kinds,
     is_completion_claim,
@@ -61,17 +61,14 @@ from duplex.agent.playback import Playback
 from duplex.agent.ports import (
     EndOfTurnPort,
     EndpointerPort,
+    Multilingual,
     NullTracer,
     ToolPolicyPort,
     Tracer,
     TurnMetricsData,
 )
 from duplex.agent.prompts import (
-    DISCLOSURE_TEXT,
-    EMERGENCY_TEXT,
-    FILLER_TEXT,
-    NO_REPLY_TEXT,
-    RECORDING_NOTICE,
+    fixed_texts,
     system_prompt,
 )
 from duplex.agent.speculative import EarlyReply, same_words
@@ -127,9 +124,10 @@ from duplex.core.types import (
     ToolSpec,
     VADEvent,
 )
+from duplex.tools.guardrails_fr import classify_french
 from duplex.tools.policy import TurnContext, classify_user_text
 from duplex.tools.registry import LOCAL_TOOLS, SLOW_TOOLS, TOOL_SPECS
-from duplex.tts.chunker import SentenceChunker
+from duplex.tts import SentenceChunker, voice_for
 from duplex.turn.backchannel import BackchannelClassifier
 
 __all__ = ["AgentSession", "EventQueueMetrics"]
@@ -156,6 +154,14 @@ CALLER_JOIN_TIMEOUT_MS: Final = 20_000
 #: Longest wait for the recogniser's final before the caller is asked to say it
 #: again. With several calls at once, a model was waited for up to about 1.1 s.
 FINAL_TRANSCRIPT_TIMEOUT_MS: Final = 5_000
+#: What the agent can speak, and what it opens the call in.
+LANGUAGES: Final = frozenset({"en", "fr"})
+DEFAULT_LANGUAGE: Final = "en"
+#: Emergency words in English that the French rules match too.
+_SAME_IN_BOTH: Final = re.compile(
+    r"\b(?:911|ambulances?|convuls(?:ions?|ing|ed)|epipens?|overdoses?|suicide|suicidal)\b",
+    re.IGNORECASE,
+)
 #: How long nothing may move in an agent turn (no word from the model, no tool
 #: result, no sound) before the session gives it up and says so.
 STUCK_TURN_MS: Final = 10_000
@@ -226,6 +232,14 @@ class _BargeInDeadline:
     """Control event: the decision deadline of the current pause passed."""
 
 
+def only_a_french_emergency(text: str) -> bool:
+    """Whether ``text`` is an emergency that can only be French, like "J'étouffe !".
+
+    Such a cry is often too short for the recogniser to name its language.
+    """
+    return classify_french(_SAME_IN_BOTH.sub(" ", text)) == "emergency"
+
+
 class AgentSession:
     """One call: the pipeline from inbound frames to paced outbound audio.
 
@@ -275,7 +289,12 @@ class AgentSession:
         self._local_tools: frozenset[str] = LOCAL_TOOLS
         self._recording_hook = on_recording_changed
 
-        self._history = History(system_prompt(resolve_today_iso(config.today_iso)))
+        self._today_iso = resolve_today_iso(config.today_iso)
+        self._history = History(system_prompt(self._today_iso))
+        #: What the agent speaks: English until a caller's words say otherwise.
+        self._language = DEFAULT_LANGUAGE
+        self._voice = config.voice
+        self._texts = fixed_texts(DEFAULT_LANGUAGE)
         self._machine = TurnStateMachine(listener=self._on_state_change)
         self._playback = Playback(
             transport,
@@ -532,7 +551,7 @@ class AgentSession:
             SessionReadyEvent(
                 session_id=self.session_id,
                 seq=self._next_seq(),
-                disclosure_text=DISCLOSURE_TEXT,
+                disclosure_text=self._texts.disclosure,
                 recording=self._recording,
             )
         )
@@ -952,7 +971,7 @@ class AgentSession:
                 self._recording_hook(self._recording)
         await self._caller_joined(via_hello=False)
         if changed and self._recording:
-            await self._speak_notice(RECORDING_NOTICE)
+            await self._speak_notice(self._texts.recording_notice)
 
     async def _speak_notice(self, text: str) -> None:
         """Speak session-level text through the same pacer (consent notice)."""
@@ -972,7 +991,7 @@ class AgentSession:
                 turn_id,
                 index,
                 text,
-                self._tts.synthesize(text, self._config.voice, cancel),
+                self._tts.synthesize(text, self._voice, cancel),
                 part_of_reply=False,
             )
         except Exception:  # pragma: no cover - a notice must never kill the call
@@ -1075,6 +1094,10 @@ class AgentSession:
         text = final.text if final is not None else ""
         asr_final_ns = self._clock.now_ns()
         self.turns_committed += 1
+        if final is not None and final.language is not None:
+            self._speak(final.language)
+        elif only_a_french_emergency(text):
+            self._speak("fr")
         self._history.append_user_turn(text, turn_id=turn_id)
         self._emit(
             TranscriptFinalEvent(
@@ -1099,14 +1122,35 @@ class AgentSession:
         self._emergency = self._emergency or kind == "emergency"
         if self._emergency:
             # No LLM: the emergency script is spoken verbatim and the call ends.
-            await self._start_turn(turn_id, fixed_text=EMERGENCY_TEXT, end_call_after=True)
+            await self._start_turn(turn_id, fixed_text=self._texts.emergency, end_call_after=True)
             return
-        await self._start_turn(turn_id, fixed_text=NO_REPLY_TEXT if final is None else None)
+        await self._start_turn(turn_id, fixed_text=self._texts.no_reply if final is None else None)
+
+    def _speak(self, language: str) -> None:
+        """Answer in ``language`` from now on, or in English if the agent can't.
+
+        A turn that doesn't show its language, like "OK" or a name, never gets
+        here, so the agent goes on in the language it was speaking.
+        """
+        language = language.lower().split("-")[0]
+        if language not in LANGUAGES:
+            language = DEFAULT_LANGUAGE
+        if language == self._language:
+            return
+        self._language = language
+        self._voice = self._config.voice if language == DEFAULT_LANGUAGE else voice_for(language)
+        self._texts = fixed_texts(language)
+        if isinstance(self._tools, Multilingual):
+            self._tools = self._tools.speaking(language)
+        if isinstance(self._policy, Multilingual):
+            self._policy = self._policy.speaking(language)
+        self._history.set_system_prompt(system_prompt(self._today_iso, language=language))
+        logger.info("session %s: going on in %r", self.session_id, language)
 
     async def _start_opening_turn(self) -> None:
         """Speak the AI disclosure as turn 0 (FR-1.27)."""
         self._tracer.begin_turn(self._machine.turn_id, engines=self._engines)
-        await self._start_turn(self._machine.turn_id, fixed_text=DISCLOSURE_TEXT)
+        await self._start_turn(self._machine.turn_id, fixed_text=self._texts.disclosure)
 
     async def _start_turn(
         self,
@@ -1139,7 +1183,7 @@ class AgentSession:
         self._machine.handle("llm_started", self._clock.now_ns())
         if self._notice_due and fixed_text is None:  # an emergency text goes first
             self._notice_due = False
-            await self._speak_notice(RECORDING_NOTICE)
+            await self._speak_notice(self._texts.recording_notice)
         self._turn_task = asyncio.create_task(
             self._turn_worker(turn_id, fixed_text=fixed_text), name=f"duplex-turn-{turn_id}"
         )
@@ -1193,7 +1237,7 @@ class AgentSession:
         """Generate the reply, and say so when a failure left none.
 
         After an error or a tool call the caller is waiting for an answer, so a
-        turn that said nothing but the filler ends with ``NO_REPLY_TEXT``. A
+        turn that said nothing but the filler ends with the ``no_reply`` text. A
         model that returns nothing at all, without either, still ends the turn
         quietly.
 
@@ -1214,7 +1258,7 @@ class AgentSession:
             or self._closing_event.is_set()
         ):
             return
-        await self._spawn_chunk(turn_id, NO_REPLY_TEXT, group)
+        await self._spawn_chunk(turn_id, self._texts.no_reply, group)
 
     async def _generate(self, turn_id: int, group: asyncio.TaskGroup) -> None:
         """Stream the LLM, chunk it and hand every chunk to synthesis."""
@@ -1293,7 +1337,7 @@ class AgentSession:
     async def _spawn_chunk(self, turn_id: int, text: str, group: asyncio.TaskGroup) -> None:
         """Record the chunk text and start its synthesis task (queue bound four)."""
         text = self._guard_completion_claim(turn_id, text)
-        filler = text == FILLER_TEXT
+        filler = text == self._texts.filler
         if not filler:
             self._answered_in_turn = True
         self._history.append_assistant_text(text, for_model=not filler)
@@ -1334,7 +1378,7 @@ class AgentSession:
                 kind="unconfirmed_claim",
             )
         )
-        return UNCONFIRMED_CLAIM_TEXT
+        return self._texts.unconfirmed_claim
 
     async def _synth_chunk(self, turn_id: int, index: int, text: str) -> None:
         frames = self._tts_frames(turn_id, text)
@@ -1353,7 +1397,7 @@ class AgentSession:
     def _tts_frames(self, turn_id: int, text: str) -> AsyncIterator[AudioFrame]:
         """Synthesize ``text``, marking the turn's first produced TTS frame."""
         return self._mark_first_tts_frame(
-            turn_id, self._tts.synthesize(text, self._config.voice, self._require_cancel())
+            turn_id, self._tts.synthesize(text, self._voice, self._require_cancel())
         )
 
     async def _mark_first_tts_frame(
@@ -1406,7 +1450,7 @@ class AgentSession:
             return
         if event.name in self._slow_tools or event.name not in self._tool_names:
             # No silence longer than 1.5 s: say the filler before a slow call.
-            await self._spawn_chunk(turn_id, FILLER_TEXT, group)
+            await self._spawn_chunk(turn_id, self._texts.filler, group)
         self._emit(
             ToolCallMadeEvent(
                 session_id=self.session_id,
@@ -1452,7 +1496,7 @@ class AgentSession:
         """Wait for changes from a cut-off turn and tell the model what became of them."""
         if any(not sent.done() for _request, sent in self._sent_changes):
             self._tool_called_in_turn = True
-            await self._spawn_chunk(turn_id, FILLER_TEXT, group)
+            await self._spawn_chunk(turn_id, self._texts.filler, group)
         while self._sent_changes:
             request, sent = self._sent_changes[0]
             outcome: dict[str, Any] | ToolError | None = None
@@ -1593,7 +1637,7 @@ class AgentSession:
         """Give the turn up and tell the caller, or end a call that has no voice.
 
         A fixed text, such as the disclosure or the emergency text, is said
-        again; any other answer becomes ``NO_REPLY_TEXT``. Neither needs the
+        again; any other answer becomes the ``no_reply`` text. Neither needs the
         model, so if that gets stuck as well, it's the voice.
         """
         task = self._turn_task
@@ -1613,7 +1657,10 @@ class AgentSession:
         if self._machine.state != "listening":
             self._machine.handle("playback_finished", self._clock.now_ns())
         await self._start_turn(
-            turn_id, fixed_text=text or NO_REPLY_TEXT, end_call_after=end_call, second_try=True
+            turn_id,
+            fixed_text=text or self._texts.no_reply,
+            end_call_after=end_call,
+            second_try=True,
         )
 
     async def _stop_worker(self, task: asyncio.Task[None], turn_id: int) -> None:

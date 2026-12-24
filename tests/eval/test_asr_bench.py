@@ -166,6 +166,23 @@ def test_invalid_options_are_rejected_before_loading() -> None:
         asyncio.run(run_bench(max_wer=1.5))
 
 
+def test_a_french_dataset_is_scored_with_the_french_normalizer() -> None:
+    clock = StubClock()
+    result = asyncio.run(
+        run_bench(
+            "fleurs-fr",
+            n=1,
+            loader=_loader(["L\u2019été, à 9h."]),
+            asr_factory=_fake_factory(["l'été à 9 heures"], clock),
+            clock=clock,
+        )
+    )
+
+    assert result.utterances[0].reference == "l été à 9 heures"
+    assert result.utterances[0].hypothesis == "l été à 9 heures"
+    assert result.wer == 0.0
+
+
 def _result(wer: float) -> AsrBenchResult:
     return AsrBenchResult(
         dataset="librispeech-test-clean",
