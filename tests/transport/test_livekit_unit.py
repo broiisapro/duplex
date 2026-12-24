@@ -9,8 +9,10 @@ media path is covered by ``tests/integration/test_livekit_join.py``.
 from __future__ import annotations
 
 import asyncio
+import threading
 from dataclasses import dataclass
 from typing import cast
+from unittest.mock import AsyncMock, MagicMock
 
 import livekit.rtc as rtc
 import numpy as np
@@ -346,3 +348,28 @@ async def test_a_repeated_disconnect_is_harmless() -> None:
     transport, _source, _clock = transport_with_source()
     transport._on_participant_disconnected(cast(rtc.RemoteParticipant, FakeParticipant()))
     transport._on_participant_disconnected(cast(rtc.RemoteParticipant, FakeParticipant()))
+
+
+async def test_joining_a_room_does_not_hold_up_other_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LiveKit can take 0.2 s to create a track, as long as other calls' sound is buffered."""
+    loop_went_on = threading.Event()
+    waited: list[bool] = []
+
+    def slow_track(_name: str, _source: object) -> object:
+        waited.append(loop_went_on.wait(2))
+        return object()
+
+    room = MagicMock(connect=AsyncMock(), disconnect=AsyncMock())
+    room.local_participant.publish_track = AsyncMock()
+    monkeypatch.setattr(rtc, "Room", lambda _loop: room)
+    monkeypatch.setattr(rtc, "AudioSource", lambda *_args, **_options: FakeAudioSource())
+    monkeypatch.setattr(rtc.LocalAudioTrack, "create_audio_track", slow_track)
+
+    transport = LiveKitTransport("ws://127.0.0.1:1", "token", identity="agent", clock=FakeClock())
+    starting = asyncio.create_task(transport.start())
+    await asyncio.sleep(0.01)
+    loop_went_on.set()
+    await starting
+    assert waited == [True]
+    assert transport.started
+    await transport.close()
