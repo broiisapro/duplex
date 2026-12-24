@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { addressKey, type Calls, MINUTES_PER_MONTH } from "../src/calls.ts";
 import type { Env } from "../src/env.ts";
+import handler from "../src/index.ts";
 
 const env = testEnv as unknown as Env;
 const worker = (exports as unknown as { default: Fetcher }).default;
@@ -56,10 +57,14 @@ const counter = (): DurableObjectStub<Calls> => env.CALLS.get(env.CALLS.idFromNa
 let lastAddress = 0;
 const newAddress = (): string => `198.51.100.${++lastAddress % 250}`;
 
-function ask(address = newAddress(), body: unknown = { turnstile_token: "human" }) {
+function ask(
+  address = newAddress(),
+  body: unknown = { turnstile_token: "human" },
+  headers: Record<string, string> = {},
+) {
   return worker.fetch("https://calls.test/session", {
     method: "POST",
-    headers: { "cf-connecting-ip": address, "content-type": "application/json" },
+    headers: { "cf-connecting-ip": address, "content-type": "application/json", ...headers },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
 }
@@ -219,6 +224,67 @@ test("no new call once the month is used up, until the next month", async () => 
   vi.setSystemTime(Date.UTC(2027, 1, 1, 0, 0, 1));
   await start();
   expect(await minutesUsed("2027-02")).toBe(6);
+});
+
+// -- test callers ---------------------------------------------------------------
+
+const BYPASS = { "x-duplex-test-bypass": "test-bypass" };
+const SUITE = { ...BYPASS, "x-duplex-test-run": "suite" };
+
+test("a test caller needs no human check, but keeps the daily limit", async () => {
+  for (let i = 0; i < 3; i++) {
+    expect((await ask("192.0.2.1", {}, BYPASS)).status).toBe(200);
+    await after(300);
+  }
+  expect(await refusal(await ask("192.0.2.1", {}, BYPASS))).toEqual([429, "ip_daily"]);
+});
+
+test("a test suite also passes the daily limit, and doesn't use it up", async () => {
+  for (let i = 0; i < 4; i++) {
+    expect((await ask("192.0.2.1", {}, SUITE)).status).toBe(200);
+    await after(300);
+  }
+  expect((await ask("192.0.2.1", {}, BYPASS)).status).toBe(200);
+});
+
+test("nothing passes the limits on calls at once and per month", async () => {
+  await start();
+  await start();
+  expect(await refusal(await ask(undefined, {}, SUITE))).toEqual([429, "capacity"]);
+  await after(300);
+  await setMinutes("2027-01", MINUTES_PER_MONTH - 5);
+  expect(await refusal(await ask(undefined, {}, SUITE))).toEqual([429, "monthly"]);
+});
+
+test.each([
+  ["a wrong secret", { ...SUITE, "x-duplex-test-bypass": "wrong" }],
+  ["an empty secret", { ...SUITE, "x-duplex-test-bypass": "" }],
+  ["only the second header", { "x-duplex-test-run": "suite" }],
+])("%s changes nothing", async (_name, headers) => {
+  expect(await refusal(await ask("192.0.2.1", {}, headers))).toEqual([403, "turnstile"]);
+  for (let i = 0; i < 3; i++) {
+    await start("192.0.2.1");
+    await after(300);
+  }
+  const human = { turnstile_token: "human" };
+  expect(await refusal(await ask("192.0.2.1", human, headers))).toEqual([429, "ip_daily"]);
+});
+
+test("there is no bypass while its secret isn't set", async () => {
+  const answer = (given: string): Promise<Response> =>
+    Promise.resolve(
+      handler.fetch(
+        new Request("https://calls.test/session", {
+          method: "POST",
+          headers: { "x-duplex-test-bypass": given },
+          body: "{}",
+        }) as Parameters<typeof handler.fetch>[0],
+        { ...env, TEST_BYPASS_SECRET: undefined },
+      ),
+    );
+  for (const given of ["", "undefined", "test-bypass"]) {
+    expect((await answer(given)).status).toBe(403);
+  }
 });
 
 // -- the life of a call ---------------------------------------------------------
