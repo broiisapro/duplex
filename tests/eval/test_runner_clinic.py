@@ -1,4 +1,4 @@
-"""Clinic lifecycle and the real-clinic eval wiring (wave-05 issues #180)."""
+"""Clinic lifecycle and the real-clinic eval wiring (#180)."""
 
 from __future__ import annotations
 
