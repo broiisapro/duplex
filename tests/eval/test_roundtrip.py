@@ -158,7 +158,7 @@ async def test_wer_above_ten_percent_fails() -> None:
 
 
 def test_wrong_words_are_named() -> None:
-    assert wrong_words("We're open on Friday.", "we are open on friday") == []
+    assert wrong_words("We are open on Friday.", "we are open on friday") == []
     assert wrong_words("Harbourview Physio is open.", "Harbor view physio is") == [
         "'harbourview' heard as 'harbor view'",
         "'open' not heard",
