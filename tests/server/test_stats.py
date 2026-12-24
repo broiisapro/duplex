@@ -60,9 +60,9 @@ async def api(
 
 
 def outbound_frame(turn_id: int) -> AudioFrame:
-    """One silent 20 ms frame of agent audio."""
+    """One audible 20 ms frame of agent audio."""
     return AudioFrame(
-        pcm=np.zeros(480, dtype=np.int16), sample_rate=24000, t_mono_ns=0, turn_id=turn_id
+        pcm=np.full(480, 8000, dtype=np.int16), sample_rate=24000, t_mono_ns=0, turn_id=turn_id
     )
 
 
@@ -131,8 +131,8 @@ async def test_the_audio_played_per_turn_outlives_the_session(
             clock.advance(60)
         transport.clear_playback()  # turn 2 is interrupted 60 ms in
         expected = [
-            {"turn_id": 1, "frames_out": 3, "played_ms": 60.0},
-            {"turn_id": 2, "frames_out": 4, "played_ms": 80.0},
+            {"turn_id": 1, "frames_out": 3, "played_ms": 60.0, "heard_ms": 60.0, "loud_ms": 60.0},
+            {"turn_id": 2, "frames_out": 4, "played_ms": 80.0, "heard_ms": 80.0, "loud_ms": 80.0},
         ]
         live = (await client.get(f"/api/sessions/{session_id}/stats")).json()
         assert live["turns"] == expected

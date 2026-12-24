@@ -101,6 +101,8 @@ class SessionRuntimeStats:
                     "turn_id": turn.turn_id,
                     "frames_out": turn.frames_out,
                     "played_ms": turn.played_ms,
+                    "heard_ms": turn.heard_ms,
+                    "loud_ms": turn.loud_ms,
                 }
                 for turn in self.turns
             ],
