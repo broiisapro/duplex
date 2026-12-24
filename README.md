@@ -83,7 +83,7 @@ No settings file is needed. [.env.example](.env.example) lists what you can chan
 ## How it's tested
 
 - **On every pull request**, on GitHub's runners: lint and type checks, the unit tests with stand-in engines, calls through a real LiveKit server, and browser tests of the web page.
-- **On the Mac, by hand**: the real models. `pnpm -C web e2e:real` makes one call with a recorded question against `make dev`.
+- **On the Mac, by hand**: the real models. With `make dev` running, `cd web && pnpm e2e:real` makes one call with a recorded question.
 - **Evaluation.** `duplex-eval` places scripted and language-model callers against the running agent: bookings, changes of mind, "mm-hm" while the agent talks, interruptions, noise, echo and requests it should refuse. All timing is on the caller's clock:
   - *voice-to-voice*: from the last sample of the caller's speech to the first audible reply;
   - *barge-in*: from the first sample of an interruption until the agent's audio falls silent;
