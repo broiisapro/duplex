@@ -28,6 +28,7 @@ __all__ = [
     "SoakError",
     "SoakResult",
     "Trend",
+    "judge_call",
     "run_soak",
     "write_soak",
 ]
@@ -70,6 +71,29 @@ class CallOutcome:
     error: str | None = None
     late_frames: int = 0
     outbound_frames: int = 0
+
+
+def judge_call(
+    scenario: str,
+    *,
+    ended: str,
+    errors: Sequence[str],
+    frames: tuple[int, int] | None,
+    why: str | None = None,
+) -> CallOutcome:
+    """Turn a finished call into its outcome.
+
+    ``frames`` is the late and the sent frames; ``None`` when the server didn't
+    give them, for the reason ``why``. Such a call counts as broken, because
+    its audio may have been late.
+    """
+    late, sent = frames or (0, 0)
+    error = None
+    if ended in ("error", "timeout"):
+        error = f"{scenario}: {ended}: {'; '.join(errors) or 'no reason given'}"
+    elif frames is None:
+        error = f"{scenario}: no numbers from the server: {why or 'no reason given'}"
+    return CallOutcome(error=error, late_frames=late, outbound_frames=sent)
 
 
 @dataclass(frozen=True, slots=True)

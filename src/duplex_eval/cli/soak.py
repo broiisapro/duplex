@@ -53,7 +53,7 @@ async def _soak(minutes: int, suite: str, agent: str | None, clinic: str | None)
     from duplex.core.clock import MonotonicClock
     from duplex_eval import runner
     from duplex_eval.caller import CallerError, LiveKitCaller
-    from duplex_eval.soak import CallOutcome, Sample, SoakError, run_soak
+    from duplex_eval.soak import CallOutcome, Sample, SoakError, judge_call, run_soak
 
     agent_url = (agent or runner.DEFAULT_AGENT_URL).rstrip("/")
     clinic_url = (clinic or runner.DEFAULT_CLINIC_URL).rstrip("/")
@@ -98,12 +98,13 @@ async def _soak(minutes: int, suite: str, agent: str | None, clinic: str | None)
                 record = await caller.run(scenario, synth)
             except (CallerError, httpx.HTTPError, OSError, TimeoutError) as exc:
                 return CallOutcome(error=f"{scenario.id}: {type(exc).__name__}: {exc}")
-            stats, _error = await runner.fetch_session_stats(agent_url, record.session_id)
-            broken = record.ended_reason in ("error", "timeout")
-            return CallOutcome(
-                error=f"{scenario.id}: {'; '.join(record.errors)}" if broken else None,
-                late_frames=stats.late_frames if stats is not None else 0,
-                outbound_frames=stats.outbound_frames if stats is not None else 0,
+            stats, why = await runner.fetch_session_stats(agent_url, record.session_id)
+            return judge_call(
+                scenario.id,
+                ended=record.ended_reason,
+                errors=record.errors,
+                frames=None if stats is None else (stats.late_frames, stats.outbound_frames),
+                why=why,
             )
 
         def show(sample: Sample) -> None:

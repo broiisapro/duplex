@@ -18,7 +18,14 @@ import typer
 from typer.testing import CliRunner
 
 from duplex_eval.cli.soak import soak_command
-from duplex_eval.soak import CallOutcome, SoakError, SoakResult, run_soak, write_soak
+from duplex_eval.soak import (
+    CallOutcome,
+    SoakError,
+    SoakResult,
+    judge_call,
+    run_soak,
+    write_soak,
+)
 
 
 @dataclass
@@ -125,6 +132,19 @@ async def test_a_broken_call_fails_the_soak() -> None:
     assert len(result.errors) == result.calls // 30
     assert result.exit_code == 1
     assert any("no room" in line for line in result.lines())
+
+
+def test_a_call_is_judged_by_its_end_and_its_numbers() -> None:
+    good = judge_call("faq_hours", ended="completed", errors=[], frames=(3, 900))
+    assert good == CallOutcome(late_frames=3, outbound_frames=900)
+    cut = judge_call("faq_hours", ended="timeout", errors=["no answer"], frames=(3, 900))
+    assert cut.error == "faq_hours: timeout: no answer"
+    assert cut.late_frames == 3
+
+
+def test_a_call_whose_numbers_are_missing_is_broken_not_on_time() -> None:
+    lost = judge_call("faq_hours", ended="completed", errors=[], frames=None, why="HTTP 404")
+    assert lost.error == "faq_hours: no numbers from the server: HTTP 404"
 
 
 async def test_a_server_that_goes_away_stops_the_soak() -> None:
