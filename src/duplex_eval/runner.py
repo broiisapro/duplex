@@ -495,8 +495,8 @@ def build_synth(options: RunOptions) -> CallerSynthesizer:
     Fake-engine LiveKit runs need real speech for the server's Silero VAD, so
     the committed FLAC export is preferred. Loopback fake runs use the fast
     deterministic fake (their VAD is the energy fake). Real engines and live
-    model runs need real speech too: cached and exported clips come first, and
-    Kokoro loads only when a clip is missing.
+    model runs need real speech too: cached clips are used first, and Kokoro
+    loads only when a clip is missing.
     """
     if options.engines == "real" or options.live_model:
         from duplex.tts.kokoro_mlx import KokoroTTS
