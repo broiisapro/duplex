@@ -64,6 +64,8 @@ _READ_IT_BACK: Final = (
 )
 _BOOKED: Final = (
     "Say read_out word for word, and again if the caller says yes once more or asks about it. "
+    "But if the caller's last words were a no or a wait, call propose_cancellation with "
+    "booking_id {booking_id} instead, and read that out: the booking is already made. "
     "If the caller wants another day or time after this, they are moving this booking: call "
     "find_slots with the new time and moving_booking_id {booking_id}. If they want to cancel "
     "it, call propose_cancellation with booking_id {booking_id}."
