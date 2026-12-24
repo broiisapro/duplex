@@ -14,6 +14,9 @@ still running when the next partial is due, the latest text is repeated. After
 final is being decoded belongs to that next turn. Turns are capped at
 ``max_turn_seconds`` (longer turns keep the most recent audio, logged).
 
+Only tokens of the Latin alphabet are used, because the model otherwise writes
+some short English sounds in Cyrillic.
+
 The batch decode gets silence before and after the turn. A live turn starts in
 the middle of a sound, because voice detection needs a moment to notice speech,
 and the model then drops words or returns no text at all. The silence in front
@@ -33,7 +36,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
-from duplex.asr._tdt import greedy_text
+from duplex.asr._tdt import greedy_text, latin_tokens
 from duplex.core.cancel import CancelToken
 from duplex.core.clock import Clock, MonotonicClock
 from duplex.core.types import ASREvent, AudioFrame, Priority
@@ -91,6 +94,7 @@ class ParakeetASR:
         self._lead_pad = np.zeros(_SAMPLE_RATE * lead_pad_ms // 1000, dtype=np.int16)
         self._tail_pad = np.zeros(_SAMPLE_RATE * tail_pad_ms // 1000, dtype=np.int16)
         self._clock = clock or MonotonicClock()
+        self._allowed: Any = None  # built and used on the host thread
         self._host: ModelHost[Any] = (
             host if host is not None else ModelHost("parakeet", self._load_model)
         )
@@ -127,7 +131,9 @@ class ParakeetASR:
         mel = get_logmel(audio, model.preprocessor_config)
         features, lengths = model.encoder(mel)
         mx.eval(features, lengths)
-        return greedy_text(model, features, int(lengths[0]), stop=stop)
+        if self._allowed is None:
+            self._allowed = mx.array(latin_tokens(model.vocabulary))
+        return greedy_text(model, features, int(lengths[0]), allowed=self._allowed, stop=stop)
 
     async def _decode(
         self, frames: list[np.ndarray], *, partial: bool, cancel: CancelToken | None = None
