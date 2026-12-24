@@ -269,6 +269,10 @@ jobs:
         # serves dist-pages/ itself.
         working-directory: web
         run: pnpm e2e:pages
+      - name: Public demo page
+        # Its own build with made-up settings; no server and no account.
+        working-directory: web
+        run: pnpm e2e:public
       - name: Stop LiveKit and Jaeger
         if: always()
         run: make infra-down
