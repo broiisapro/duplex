@@ -190,3 +190,8 @@ def test_system_prompt_holds_no_facts_the_model_could_repeat() -> None:
     """The model quoted an example price and example free times as if they were real."""
     assert "dollars" not in PROMPT
     assert re.search(r"I have (?:\d|a quarter|half|noon|one|two|ten)", PROMPT) is None
+
+
+def test_system_prompt_shows_a_move() -> None:
+    examples = PROMPT[PROMPT.index("# Examples") :]
+    assert '"moving_booking_id": the booking_id' in " ".join(examples.split())

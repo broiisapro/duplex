@@ -417,3 +417,13 @@ async def test_after_takes_a_part_of_the_day(november: ClinicClient, part: str, 
 
 async def test_nothing_is_free_in_the_evening(november: ClinicClient) -> None:
     assert await hours(november, after="evening") == []
+
+
+async def test_a_new_booking_says_how_to_move_or_cancel_it(clinic: ClinicClient) -> None:
+    """The local model otherwise books the new time and forgets the old booking."""
+    found = await clinic.call(
+        "find_slots", {"service": "acupuncture", "day": "tuesday", "after": "morning"}
+    )
+    booked = await clinic.call("confirm_booking", {"proposal_id": found["proposal_id"]})
+    assert f"moving_booking_id {booked['booking_id']}" in booked["next_step"]
+    assert f"propose_cancellation with booking_id {booked['booking_id']}" in booked["next_step"]
