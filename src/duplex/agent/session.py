@@ -1092,9 +1092,10 @@ class AgentSession:
     async def _spawn_chunk(self, turn_id: int, text: str, group: asyncio.TaskGroup) -> None:
         """Record the chunk text and start its synthesis task (queue bound four)."""
         text = self._guard_completion_claim(turn_id, text)
-        if text != FILLER_TEXT:
+        filler = text == FILLER_TEXT
+        if not filler:
             self._answered_in_turn = True
-        self._history.append_assistant_text(text)
+        self._history.append_assistant_text(text, for_model=not filler)
         index = self._next_chunk_index
         self._next_chunk_index += 1
         await self._chunk_slots.acquire()

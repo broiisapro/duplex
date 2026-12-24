@@ -333,3 +333,66 @@ def test_a_refused_confirm_in_between_leaves_the_question_open() -> None:
     history.commit_assistant_turn("", interrupted=True, silent=True)
     history.append_user_turn("Yes, please.", turn_id=3)
     assert history.previous_agent_text_played() == "Shall I book it?"
+
+
+# -- the filler: heard by the caller, not shown to the model ------------------
+
+FILLER = "One moment, let me check."
+READ_BACK = "That's Tuesday at two. Shall I book it?"
+
+
+def turn_with_filler() -> History:
+    history = History("sys")
+    history.append_user_turn("Tuesday at two.", turn_id=1)
+    history.begin_assistant_turn(1)
+    history.record_tool_call(CALL)
+    history.append_assistant_text(FILLER, for_model=False)
+    history.record_tool_result(CALL.id, "{}")
+    history.append_assistant_text(READ_BACK)
+    return history
+
+
+CALL = ToolCall(id="c1", name="find_slots", args_json="{}")
+
+
+def after_the_user(history: History) -> list[Message]:
+    return history.messages_for_llm()[2:]
+
+
+def test_the_model_never_sees_the_filler() -> None:
+    expected = [
+        Message(role="assistant", content="", tool_calls=(CALL,)),
+        Message(role="tool", content="{}", tool_call_id="c1"),
+        Message(role="assistant", content=READ_BACK),
+    ]
+    history = turn_with_filler()
+    assert after_the_user(history) == expected  # the next round of the same turn
+
+    heard = f"{FILLER} {READ_BACK}"
+    assert history.current_text() == heard
+    history.commit_assistant_turn(heard, interrupted=False)
+    assert after_the_user(history) == expected  # and every later turn
+    assert history.previous_agent_text_played() == heard  # what the policy checks
+
+
+@pytest.mark.parametrize(
+    ("heard", "kept"),
+    [
+        ("", None),
+        ("One moment,", None),
+        (FILLER, None),
+        (f"{FILLER} That's Tuesday", f"That's Tuesday {INTERRUPTED_SUFFIX}"),
+    ],
+    ids=["nothing", "inside the filler", "the filler", "inside the next sentence"],
+)
+def test_an_interruption_around_the_filler_keeps_the_right_words(
+    heard: str, kept: str | None
+) -> None:
+    history = turn_with_filler()
+    history.commit_assistant_turn(heard, interrupted=True)
+    messages = after_the_user(history)
+    assert [m.role for m in messages] == ["assistant", "tool"] + ["assistant"] * (kept is not None)
+    spoken = [m for m in messages if m.role == "assistant"]
+    assert spoken[-1].content == (kept or "")
+    assert spoken[-1].interrupted is True
+    assert history.previous_agent_text_played() == heard
