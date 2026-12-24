@@ -279,7 +279,7 @@ class MLXLocalProvider:
         emitted_text = False
         while True:
             attempt += 1
-            parser = ToolCallParser(first_id=first_id)
+            parser = ToolCallParser(first_id=first_id, tool_names=[tool.name for tool in tools])
             bridge = _TokenBridge(loop, self._queue_capacity)
             runner = functools.partial(
                 self._generate,

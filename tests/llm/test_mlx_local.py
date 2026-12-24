@@ -191,6 +191,19 @@ async def test_the_same_request_always_gets_the_same_call_id() -> None:
     assert await _call_ids(provider, ask) == ["call_1"]
 
 
+async def test_a_call_written_as_text_is_not_spoken() -> None:
+    class Writing(MLXLocalProvider):
+        def _generate(self, pair: Any, **kwargs: Any) -> None:
+            for piece in ("find_", "slots(", '{"day": "tuesday"}', ")"):
+                kwargs["bridge"].put(piece)
+            kwargs["bridge"].put(_Finished(1, 1, "stop"))
+
+    provider = Writing(host=cast("Any", _InlineHost()))
+    events = await _collect(provider, [Message(role="user", content="Tuesday?")], FIND_SLOTS_TOOLS)
+    assert not [event for event in events if isinstance(event, TextDelta)]
+    assert [event.name for event in events if isinstance(event, ToolCallEvent)] == ["find_slots"]
+
+
 async def test_call_ids_stay_unique_within_a_conversation() -> None:
     provider = _SayingProvider(host=cast("Any", _InlineHost()))
     calls = tuple(ToolCall(id=f"call_{n}", name="find_slots", args_json="{}") for n in (1, 4))
