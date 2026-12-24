@@ -41,7 +41,8 @@ TOOL_SPECS: Final[tuple[ToolSpec, ...]] = (
         name="get_services",
         description=(
             "List the clinic's services (ids, names, durations, prices in CAD) and "
-            "its practitioners. Use before recommending a service or quoting a price."
+            "its practitioners. Only for a caller who asks what the clinic offers or "
+            "what something costs. To book, call find_slots directly."
         ),
         parameters={"type": "object", "properties": {}, "additionalProperties": False},
     ),
