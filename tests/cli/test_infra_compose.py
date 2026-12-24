@@ -26,6 +26,6 @@ def test_phone_ports_leave_this_machine_only_on_request() -> None:
     assert [port for port in published if not port.startswith("${SIP_ADDRESS:-127.0.0.1}:")] == []
 
 
-def test_the_phone_service_does_not_log_the_callers_number() -> None:
-    config = yaml.safe_load(PHONE_SERVICES["sip"]["environment"]["SIP_CONFIG_BODY"])
-    assert config["logging"]["level"] == "error"
+def test_docker_keeps_no_log_of_the_phone_service() -> None:
+    """Its lines hold the caller's number, even the errors."""
+    assert PHONE_SERVICES["sip"]["logging"] == {"driver": "none"}

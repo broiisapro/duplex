@@ -36,6 +36,10 @@ services:
     cpus: "${DUPLEX_INFRA_CPUS:-0}"
     # LiveKit offers its sound on 127.0.0.1 only (livekit.yaml).
     network_mode: "service:livekit"
+    # Its lines hold the caller's number, errors too (one per hang-up), so Docker
+    # doesn't keep them. To look for a fault, take this out for a while.
+    logging:
+      driver: none
     depends_on:
       livekit:
         condition: service_healthy
@@ -52,7 +56,6 @@ services:
         # Docker hides the phone's address: answer where its sound comes from.
         symmetric_rtp: true
         health_port: 8085
-        # From "info" on, every line holds the caller's number.
         logging:
           level: error
     healthcheck:

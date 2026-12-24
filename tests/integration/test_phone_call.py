@@ -175,5 +175,9 @@ def test_the_agent_answers_a_phone_call(agent: Path) -> None:
 
     log = agent.read_text()
     assert re.search(r"phone: call [A-Za-z0-9]+ started", log)
-    for output in (log, compose("logs", "--no-color", "sip")):
-        assert CALLER.removeprefix("+") not in output
+    containers = subprocess.run(
+        [*COMPOSE, "logs", "--no-color"], env=ENV, capture_output=True, text=True, check=False
+    ).stdout
+    assert "livekit" in containers
+    for output in (log, containers):
+        assert CALLER.removeprefix("+") not in output, "the caller's number is in a log"
