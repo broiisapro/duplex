@@ -29,6 +29,7 @@ from duplex.tools.answers import Change, agrees, says_it_works
 from duplex.tools.emergencies import is_emergency
 from duplex.tools.french import agrees_in_french, in_english, read_back
 from duplex.tools.guardrails_fr import classify_french
+from duplex.tools.past_emergencies import without_past_mentions
 from duplex.tools.registry import TOOL_NAMES
 
 __all__ = [
@@ -38,6 +39,7 @@ __all__ = [
     "ToolPolicy",
     "TurnContext",
     "classify_user_text",
+    "emergency_is_over",
 ]
 
 type GuardrailKind = Literal["emergency", "medical", "off_domain"]
@@ -521,6 +523,7 @@ def _has_any(text: str, phrases: tuple[str, ...]) -> bool:
     return any(re.search(rf"\b{re.escape(phrase)}\b", text) is not None for phrase in phrases)
 
 
+<<<<<<< HEAD
 def _asks_about_a_match(lowered: str) -> bool:
     return (
         _SPORT.search(lowered) is not None
@@ -529,6 +532,29 @@ def _asks_about_a_match(lowered: str) -> bool:
     )
 
 
+=======
+def _is_emergency(text: str) -> bool:
+    return (
+        _has_any(_normalized(text), _EMERGENCY_PHRASES)
+        or is_emergency(text)
+        or classify_french(text) == "emergency"
+    )
+
+
+def emergency_is_over(text: str) -> bool:
+    """Whether every emergency in ``text`` is clearly past or denied.
+
+    ``classify_user_text`` calls such a turn an emergency all the same. The
+    session then asks "Is anyone in danger right now?" once, and ends the call
+    unless :func:`duplex.tools.past_emergencies.nobody_in_danger` says no.
+    """
+    if not _is_emergency(text):
+        return False
+    rest = without_past_mentions(text)
+    return rest is not None and not _is_emergency(rest)
+
+
+>>>>>>> origin/feat/ask-about-past-emergencies
 def classify_user_text(text: str) -> GuardrailKind | None:
     """Classify a caller turn for the guardrails, or ``None`` when it is fine.
 
@@ -536,8 +562,7 @@ def classify_user_text(text: str) -> GuardrailKind | None:
     business (booking, hours, parking, symptoms offered as context) is ``None``.
     """
     lowered = _normalized(text)
-    french = classify_french(text)
-    if _has_any(lowered, _EMERGENCY_PHRASES) or is_emergency(text) or french == "emergency":
+    if _is_emergency(text):
         return "emergency"
     if _has_any(lowered, _MEDICAL_PHRASES):
         return "medical"
@@ -545,4 +570,4 @@ def classify_user_text(text: str) -> GuardrailKind | None:
         return "medical"
     if _has_any(lowered, _OFF_DOMAIN_PHRASES) or _asks_about_a_match(lowered):
         return "off_domain"
-    return french
+    return classify_french(text)

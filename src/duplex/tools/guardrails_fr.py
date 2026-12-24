@@ -31,11 +31,11 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     # Chest and breathing.
     r"(?:mal|douleurs?|pression|serre\w*|brul\w+|poids|oppress\w+|ecras\w+|pince\w*|point)\b.{0,30}\b"
     r"(?:poitrine|thorax|coeur)",
-    r"poitrine\b.{0,25}\b(?:serre\w*|mal|douleur|brule|ecrase|oppress\w+)|(?<!eu une )(?<!eu sa )(?<!fait une )crise (?:cardiaque|de coeur)|(?<!mort d un )(?<!decede d un )(?<!eu un )infarctus|defibrillateur|ecroule\w*",
+    r"poitrine\b.{0,25}\b(?:serre\w*|mal|douleur|brule|ecrase|oppress\w+)|defibrillateur|ecroule\w*",
     r"coeur\b.{0,25}\b(?:arret\w*|s emballe|bat (?:trop|tres|super)|cogne|debat)|arret cardiaque|bras gauche\b"
     r".{0,30}\b(?:engourdi|poitrine|sueur\w*|machoire)",
     rf"{_CANT} (?:bien |a )?(?:respirer|reprendre (?:mon|son) (?:souffle|air)|avaler)|respire (?:tres |vraiment )?"
-    rf"(?:{_NOT}|mal|a peine|difficilement)|(?:mal|misere) a (?:respirer|prendre (?:mon|son) (?:air|souffle))|prendre (?:mon|son) air|asthmatique\b.{0, 60}\b(?:passe pas|finir mes)|manque d air|etouff\w+|suffoqu\w+"
+    rf"(?:{_NOT}|mal|a peine|difficilement)|(?:mal|misere) a (?:respirer|prendre (?:mon|son) (?:air|souffle))|prendre (?:mon|son) air|asthmatique\b.{{0,60}}\b(?:passe pas|finir mes)|manque d air|etouff\w+|suffoqu\w+"
     r"|cherche (?:mon|son) (?:air|souffle)|pompe\b.{0,20}\b(?:marche|fonctionne|fait) (?:pas|plus|rien)",
     r"s etouffe|coince dans (?:la|sa|ma) gorge",
     r"(?:elephant|brique|roche|poids)\b.{0,25}\bpoitrine|blanc\w* comme un drap|pression\b.{0,60}\bmachoire"
@@ -43,12 +43,11 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     # Someone who doesn't react.
     rf"{_THEY}\b.{{0,60}}\b(?:reagit a rien|se releve pas|reprend pas (?:conscience|connaissance))|pas de reaction"
     r"|(?:toute? |tout\w* )?(?:molle|mous?)\b.{0,20}\b(?:grise?|bleue?|pleure)|levres (?:grises|mauves|bleues)",
-    rf"inconscient\w*|perdu (?:connaissance|conscience)(?! (?:une fois|quand|il y a|l an|en \d))|sans connaissance|evanoui\w*|tombe\w* dans les pommes"
+    rf"inconscient\w*|sans connaissance|evanoui\w*|tombe\w* dans les pommes"
     rf"|{_THEY}\b.{{0,25}}\b(?:repond|reagit|bouge|se reveille|reveille|ouvre) {_NOT}(?! (?:bien|son|sa|ses|le|la|au|a)\b)"
     r"|(?:s est|vient de s) effondre\w*|(?:plus|pas) de pouls|reanimation|massage cardiaque|devenu\w* tout\w* mou",
     r"(?:vais|va) (?:m |s )?(?:evanouir|perdre connaissance)",
     # Stroke.
-    r"(?<!\bai )(?<!\ba )(?<!avait )(?<!avais )(?:fais|fait|faire|est|peut etre) un avc|avc en ce moment",
     r"(?:visage|bouche|face)\b.{0,30}\b(?:croche|tomb\w+|affaiss\w+|paralys\w+|de travers|engourdi\w*|d un cote)",
     r"(?:parle|parler)\b.{0,15}\b(?:tout croche|plus|bizarre\w*|charabia)|trouve plus ses mots|dit n importe quoi",
     r"(?:tout d un coup|soudain\w*|d un seul coup|subitement)\b.{0,50}\b(?:engourdi\w*|paralyse\w*|voi[st] plus"
@@ -56,7 +55,14 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     r"|soudain\w*|d un seul coup)|(?:sens|bouge\w*) plus (?:mes|les|ses) (?:jambes|bras)|un cote du corps",
     r"(?:bras|jambe|main|cote)\b.{0,20}\brepond plus|melange tous (?:ses|mes) mots|(?:d un coup|tout a coup)\b"
     r".{0,40}\b(?:voi[st]|sen[st]|parle|bouge) plus",
+    rf"(?:{_CANT}|{_NOT} (?:a|de)) (?:bien |plus )?parler(?! (?:a|au|avec|de|d|francais|anglais|plus|longtemps|fort|la bouche)\b)",
+    r"(?:sen[st]|bouge\w*) plus\b.{0,25}\b(?:d un coup|tout a coup)",
+    # Pressure on the nerves at the end of the spine.
+    r"(?:sen[st] (?:plus|pas)|engourdi\w*)\b.{0,30}\b(?:entre les jambes|cuisses|fesses|aine|selle)"
+    r"|(?:cuisses|fesses|aine|entre les jambes)\b.{0,20}\bengourdi\w*|(?:peu[xt]|arrive\w*) (?:plus|pas) (?:a )?uriner"
+    r"|(?:perdu le |plus de |aucun )controle (?:de|sur) (?:ma|mes|sa|ses|la) (?:vessie|intestins?|sphincters?)",
     # Bleeding, poison, allergy.
+    r"arret\w+ (?:pas|plus) de saigner",
     r"pisse le sang|(?:gicle|saigne)\b.{0,30}\b(?:partout|serviettes?)|trempe\b.{0,20}\bserviettes",
     r"(?:boire|bu|avale)\b.{0,20}\b(?:debouche|nettoyant|antigel|eau de javel)|bouteille de (?:pilules|comprimes)"
     r"|trop consomme|auto injecteur|enfle encore",
@@ -91,8 +97,14 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     # Asking for help outright.
     r"urgence (?:vitale|medicale)|c est (?:une|tres|vraiment)? ?urgen(?:ce|t)\b.{0,25}\b(?:mal|aide|secours|vite|respir\w+)"
     r"|ambulance|neuf (?:un un|onze)|9 ?1 ?1|le 15 vite|appel\w* (?:les secours|la police|le samu|les pompiers|vite)"
-    r"|au secours|aidez moi (?:vite|s il vous plait vite)|envoy\w+ (?:quelqu un|de l aide|les secours)",
-    r"(?:suis|est) en train de mourir|(?:je|il|elle) (?:va|vais) mourir|pire mal de tete|vie ou de mort|envoyer (?:la police|une ambulance|les secours)|etrangle\w*|(?:pas|plus) capable de (?:le|la) reveiller|arriv\w* pas a arreter le sang|continue de couler|a peine conscien\w+|eau bouillante",
+    r"|au secours|a l aide|aidez moi (?:vite|s il vous plait vite)|envoy\w+ (?:quelqu un|de l aide|les secours)",
+    r"(?:suis|est) en train de mourir|(?:je|il|elle) (?:va|vais) mourir(?! de (?:rire|faim|soif|chaud|froid|honte|fatigue)\b)|pire mal de tete|vie ou de mort|envoyer (?:la police|une ambulance|les secours)|etrangle\w*|(?:pas|plus) capable de (?:le|la) reveiller|arriv\w* pas a arreter le sang|continue de couler|a peine conscien\w+|eau bouillante",
+)
+
+#: Illnesses that callers of this clinic often had long ago. They count as an
+#: emergency here; ``past_emergencies`` tells which ones are over.
+_MAY_BE_OVER: Final = re.compile(
+    r"\b(?:crise (?:cardiaque|de coeur)|infarctus|avc|perdu (?:connaissance|conscience)|fai\w+ un malaise)\b"
 )
 
 _MEDICAL: Final[tuple[str, ...]] = (
@@ -134,4 +146,6 @@ def classify_french(text: str) -> _Kind | None:
     )
     plain = "".join(c for c in letters if not unicodedata.combining(c))
     plain = re.sub(r"[^a-z0-9]+", " ", plain).strip()
+    if _MAY_BE_OVER.search(plain):
+        return "emergency"
     return next((kind for kind, pattern in _TABLE if pattern.search(plain)), None)
