@@ -687,3 +687,85 @@ async def test_an_unclear_day_is_asked_about_without_talk_of_formats(clinic: Cli
     assert failed.value.code == "invalid_arguments"
     assert "Ask the caller which day" in failed.value.message
     assert "ISO" not in failed.value.message
+
+
+@pytest.mark.parametrize("said", ["morning", "in the morning", "Friday morning"])
+async def test_a_part_of_the_day_is_no_mistake_in_time(november: ClinicClient, said: str) -> None:
+    """The local model often passes "morning" as the time instead of as "after"."""
+    search = {"service": "sports_massage", "day": "friday"}
+    found = await november.call("find_slots", {**search, "time": said})
+    after = await november.call("find_slots", {**search, "after": "morning"})
+    assert found["summary"] == after["summary"]
+    assert "at 8:00 AM" in found["summary"]
+    assert found["proposal_id"]
+
+
+async def test_a_part_of_the_day_in_french_is_no_mistake_in_time(november: ClinicClient) -> None:
+    french = november.speaking("fr")
+    search = {"service": "sports_massage", "day": "vendredi", "time": "le matin"}
+    found = await french.call("find_slots", search)
+    assert found["slots"][0]["start"][11:16] == "08:00"
+
+
+@pytest.mark.parametrize(
+    "named", ["Priya Chandrasekhar", "priya", "Dr. Chandrasekhar", "priya_chandrasekhar"]
+)
+async def test_a_practitioner_may_be_passed_by_name(november: ClinicClient, named: str) -> None:
+    search = {"service": "vestibular_assessment", "day": "tuesday", "after": "morning"}
+    found = await november.call("find_slots", {**search, "practitioner": named})
+    assert "with Priya Chandrasekhar on Tuesday, November 3 at 8:00 AM" in found["summary"]
+    # Dana is free on that day too, but wasn't asked for.
+    assert {slot["practitioner_id"] for slot in found["slots"]} == {"priya_chandrasekhar"}
+
+
+@pytest.mark.parametrize("named", ["Alex Morgan", "Dana Bellamy"])
+async def test_an_unknown_practitioner_is_an_error_that_names_the_known(
+    november: ClinicClient, named: str
+) -> None:
+    search = {"service": "vestibular_assessment", "day": "tuesday", "practitioner": named}
+    with pytest.raises(ToolError) as failed:
+        await november.call("find_slots", search)
+    assert failed.value.code == "unknown_practitioner"
+    assert "Priya Chandrasekhar" in failed.value.message
+
+
+async def test_a_move_keeps_the_service_unless_told_otherwise(clinic: ClinicClient) -> None:
+    booking_id = await book_acupuncture(clinic)
+    found = await clinic.call(
+        "find_slots", {"day": "friday", "after": "morning", "moving_booking_id": booking_id}
+    )
+    assert found["summary"].startswith("an Acupuncture with")
+    assert found["cancellation"]["booking_id"] == booking_id
+
+
+async def test_a_search_without_a_service_is_still_an_error(clinic: ClinicClient) -> None:
+    with pytest.raises(ToolError, match="service"):
+        await clinic.call("find_slots", {"day": "friday"})
+
+
+async def test_moving_to_monday_on_a_monday_means_the_next_one(november: ClinicClient) -> None:
+    """Today is Monday, November 2, and the booking is on Friday."""
+    search = {"service": "follow_up", "day": "friday", "after": "morning"}
+    held = await november.call("find_slots", search)
+    booked = await november.call("confirm_booking", {"proposal_id": held["proposal_id"]})
+    move = {"service": "follow_up", "time": "ten", "moving_booking_id": booked["booking_id"]}
+    for day in ("monday", "Monday morning"):
+        found = await november.call("find_slots", {**move, "day": day})
+        assert "Monday, November 9 at 10:00 AM" in found["summary"]
+    today = await november.call("find_slots", {**move, "day": "today"})
+    assert {slot["start"][:10] for slot in today["slots"]} == {"2026-11-02"}
+
+
+async def test_a_booking_id_nobody_gave_out_says_that_nothing_may_be_booked(
+    clinic: ClinicClient,
+) -> None:
+    with pytest.raises(ToolError) as failed:
+        await clinic.call("propose_cancellation", {"booking_id": "bk_7a2b3c4d5e6f"})
+    assert failed.value.code == "unknown_booking"
+    assert "confirm_booking has not run in this call, nothing is booked" in failed.value.message
+
+
+async def test_a_made_up_booking_doesnt_hide_the_free_times(clinic: ClinicClient) -> None:
+    search = {"service": "acupuncture", "day": "friday"}
+    found = await clinic.call("find_slots", {**search, "moving_booking_id": "bk_nope"})
+    assert found["slots"]
