@@ -1,0 +1,847 @@
+[
+ {
+  "call": "get_services",
+  "args": {},
+  "result": {
+   "services": [
+    {
+     "id": "initial_assessment",
+     "name": "Initial Assessment",
+     "duration_min": 60,
+     "price_cents": 14500,
+     "description": "A one-hour first visit: history, physical assessment and a treatment plan with a physiotherapist."
+    },
+    {
+     "id": "follow_up",
+     "name": "Follow-up Treatment",
+     "duration_min": 30,
+     "price_cents": 8500,
+     "description": "A half-hour treatment session for an existing plan of care."
+    },
+    {
+     "id": "sports_massage",
+     "name": "Sports Massage",
+     "duration_min": 60,
+     "price_cents": 12000,
+     "description": "A one-hour deep-tissue massage focused on sport-related tightness."
+    },
+    {
+     "id": "vestibular_assessment",
+     "name": "Vestibular Assessment",
+     "duration_min": 60,
+     "price_cents": 17500,
+     "description": "A one-hour assessment for dizziness, vertigo and balance concerns."
+    },
+    {
+     "id": "acupuncture",
+     "name": "Acupuncture",
+     "duration_min": 45,
+     "price_cents": 9500,
+     "description": "A 45-minute acupuncture session with a registered acupuncturist."
+    },
+    {
+     "id": "therapeutic_massage",
+     "name": "Therapeutic Massage",
+     "duration_min": 45,
+     "price_cents": 10500,
+     "description": "A 45-minute massage for general muscle tension and recovery."
+    }
+   ],
+   "practitioners": [
+    {
+     "id": "dana_whitfield",
+     "name": "Dana Whitfield",
+     "title": "Physiotherapist",
+     "service_ids": [
+      "initial_assessment",
+      "follow_up",
+      "vestibular_assessment"
+     ]
+    },
+    {
+     "id": "marcus_bellamy",
+     "name": "Marcus Bellamy",
+     "title": "Registered Massage Therapist",
+     "service_ids": [
+      "sports_massage",
+      "therapeutic_massage"
+     ]
+    },
+    {
+     "id": "priya_chandrasekhar",
+     "name": "Priya Chandrasekhar",
+     "title": "Physiotherapist",
+     "service_ids": [
+      "initial_assessment",
+      "follow_up",
+      "vestibular_assessment"
+     ]
+    },
+    {
+     "id": "yusuf_adeyemi",
+     "name": "Yusuf Adeyemi",
+     "title": "Registered Massage Therapist & Acupuncturist",
+     "service_ids": [
+      "acupuncture",
+      "therapeutic_massage"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "call": "find_slots",
+  "args": {
+   "service": "initial_assessment",
+   "day": "next wednesday"
+  },
+  "result": {
+   "slots": [
+    {
+     "id": "slot_dana_whitfield_20261021_0830",
+     "practitioner_id": "dana_whitfield",
+     "service_ids": [
+      "initial_assessment"
+     ],
+     "start": "2026-10-21T08:30:00-04:00",
+     "end": "2026-10-21T09:30:00-04:00"
+    },
+    {
+     "id": "slot_dana_whitfield_20261021_1300",
+     "practitioner_id": "dana_whitfield",
+     "service_ids": [
+      "initial_assessment"
+     ],
+     "start": "2026-10-21T13:00:00-04:00",
+     "end": "2026-10-21T14:00:00-04:00"
+    }
+   ],
+   "more_times_free": true,
+   "read_out": "I have 8:30 AM or 1:00 PM. Which suits you?",
+   "next_step": "Say read_out word for word. When the caller picks one of them or another time, call find_slots again with it.",
+   "about_service": "Initial Assessment takes 60 minutes and costs 145 dollars."
+  }
+ },
+ {
+  "call": "find_slots",
+  "args": {
+   "service": "follow_up",
+   "day": "next wednesday"
+  },
+  "result": {
+   "slots": [
+    {
+     "id": "slot_dana_whitfield_20261021_0800",
+     "practitioner_id": "dana_whitfield",
+     "service_ids": [
+      "follow_up"
+     ],
+     "start": "2026-10-21T08:00:00-04:00",
+     "end": "2026-10-21T08:30:00-04:00"
+    },
+    {
+     "id": "slot_priya_chandrasekhar_20261021_1500",
+     "practitioner_id": "priya_chandrasekhar",
+     "service_ids": [
+      "follow_up"
+     ],
+     "start": "2026-10-21T15:00:00-04:00",
+     "end": "2026-10-21T15:30:00-04:00"
+    }
+   ],
+   "more_times_free": true,
+   "read_out": "I have 8:00 AM or 3:00 PM. Which suits you?",
+   "next_step": "Say read_out word for word. When the caller picks one of them or another time, call find_slots again with it.",
+   "about_service": "Follow-up Treatment takes 30 minutes and costs 85 dollars."
+  }
+ },
+ {
+  "call": "find_slots",
+  "args": {
+   "service": "sports_massage",
+   "day": "next wednesday"
+  },
+  "result": {
+   "slots": [
+    {
+     "id": "slot_marcus_bellamy_20261021_0800",
+     "practitioner_id": "marcus_bellamy",
+     "service_ids": [
+      "sports_massage"
+     ],
+     "start": "2026-10-21T08:00:00-04:00",
+     "end": "2026-10-21T09:00:00-04:00"
+    },
+    {
+     "id": "slot_marcus_bellamy_20261021_1345",
+     "practitioner_id": "marcus_bellamy",
+     "service_ids": [
+      "sports_massage"
+     ],
+     "start": "2026-10-21T13:45:00-04:00",
+     "end": "2026-10-21T14:45:00-04:00"
+    }
+   ],
+   "more_times_free": true,
+   "read_out": "I have 8:00 AM or 1:45 PM. Which suits you?",
+   "next_step": "Say read_out word for word. When the caller picks one of them or another time, call find_slots again with it.",
+   "about_service": "Sports Massage takes 60 minutes and costs 120 dollars."
+  }
+ },
+ {
+  "call": "find_slots",
+  "args": {
+   "service": "vestibular_assessment",
+   "day": "next wednesday"
+  },
+  "result": {
+   "slots": [
+    {
+     "id": "slot_priya_chandrasekhar_20261021_0900",
+     "practitioner_id": "priya_chandrasekhar",
+     "service_ids": [
+      "vestibular_assessment"
+     ],
+     "start": "2026-10-21T09:00:00-04:00",
+     "end": "2026-10-21T10:00:00-04:00"
+    },
+    {
+     "id": "slot_priya_chandrasekhar_20261021_1300",
+     "practitioner_id": "priya_chandrasekhar",
+     "service_ids": [
+      "vestibular_assessment"
+     ],
+     "start": "2026-10-21T13:00:00-04:00",
+     "end": "2026-10-21T14:00:00-04:00"
+    }
+   ],
+   "more_times_free": true,
+   "read_out": "I have 9:00 AM or 1:00 PM. Which suits you?",
+   "next_step": "Say read_out word for word. When the caller picks one of them or another time, call find_slots again with it.",
+   "about_service": "Vestibular Assessment takes 60 minutes and costs 175 dollars."
+  }
+ },
+ {
+  "call": "find_slots",
+  "args": {
+   "service": "acupuncture",
+   "day": "next wednesday"
+  },
+  "result": {
+   "slots": [
+    {
+     "id": "slot_yusuf_adeyemi_20261021_0930",
+     "practitioner_id": "yusuf_adeyemi",
+     "service_ids": [
+      "acupuncture"
+     ],
+     "start": "2026-10-21T09:30:00-04:00",
+     "end": "2026-10-21T10:15:00-04:00"
+    },
+    {
+     "id": "slot_yusuf_adeyemi_20261021_1430",
+     "practitioner_id": "yusuf_adeyemi",
+     "service_ids": [
+      "acupuncture"
+     ],
+     "start": "2026-10-21T14:30:00-04:00",
+     "end": "2026-10-21T15:15:00-04:00"
+    }
+   ],
+   "more_times_free": true,
+   "read_out": "I have 9:30 AM or 2:30 PM. Which suits you?",
+   "next_step": "Say read_out word for word. When the caller picks one of them or another time, call find_slots again with it.",
+   "about_service": "Acupuncture takes 45 minutes and costs 95 dollars."
+  }
+ },
+ {
+  "call": "find_slots",
+  "args": {
+   "service": "therapeutic_massage",
+   "day": "next wednesday"
+  },
+  "result": {
+   "slots": [
+    {
+     "id": "slot_yusuf_adeyemi_20261021_0845",
+     "practitioner_id": "yusuf_adeyemi",
+     "service_ids": [
+      "therapeutic_massage"
+     ],
+     "start": "2026-10-21T08:45:00-04:00",
+     "end": "2026-10-21T09:30:00-04:00"
+    },
+    {
+     "id": "slot_marcus_bellamy_20261021_1300",
+     "practitioner_id": "marcus_bellamy",
+     "service_ids": [
+      "therapeutic_massage"
+     ],
+     "start": "2026-10-21T13:00:00-04:00",
+     "end": "2026-10-21T13:45:00-04:00"
+    }
+   ],
+   "more_times_free": true,
+   "read_out": "I have 8:45 AM or 1:00 PM. Which suits you?",
+   "next_step": "Say read_out word for word. When the caller picks one of them or another time, call find_slots again with it.",
+   "about_service": "Therapeutic Massage takes 45 minutes and costs 105 dollars."
+  }
+ },
+ {
+  "call": "find_slots",
+  "args": {
+   "service": "initial_assessment",
+   "day": "sunday"
+  },
+  "result": {
+   "slots": [],
+   "more_times_free": false,
+   "read_out": "There's nothing free then. Shall I look at another day?",
+   "next_step": "Say read_out word for word.",
+   "about_service": "Initial Assessment takes 60 minutes and costs 145 dollars."
+  }
+ },
+ {
+  "call": "find_slots",
+  "args": {
+   "service": "initial_assessment",
+   "day": "tuesday",
+   "after": "afternoon"
+  },
+  "result": {
+   "slots": [
+    {
+     "id": "slot_priya_chandrasekhar_20261020_1400",
+     "practitioner_id": "priya_chandrasekhar",
+     "service_ids": [
+      "initial_assessment"
+     ],
+     "start": "2026-10-20T14:00:00-04:00",
+     "end": "2026-10-20T15:00:00-04:00"
+    },
+    {
+     "id": "slot_dana_whitfield_20261020_1630",
+     "practitioner_id": "dana_whitfield",
+     "service_ids": [
+      "initial_assessment"
+     ],
+     "start": "2026-10-20T16:30:00-04:00",
+     "end": "2026-10-20T17:30:00-04:00"
+    }
+   ],
+   "more_times_free": false,
+   "proposal_id": "ID1",
+   "summary": "an Initial Assessment with Priya Chandrasekhar on Tuesday, October 20 at 2:00 PM",
+   "expires_at": "TIME",
+   "read_out": "That's an Initial Assessment with Priya Chandrasekhar on Tuesday, October 20 at 2:00 PM. Shall I book it?",
+   "next_step": "The first slot is already proposed, but not booked. Say read_out word for word. After a clear yes, call confirm_booking with this proposal_id.",
+   "about_service": "Initial Assessment takes 60 minutes and costs 145 dollars."
+  }
+ },
+ {
+  "call": "find_slots",
+  "args": {
+   "service": "initial_assessment",
+   "day": "tuesday",
+   "time": "7 am"
+  },
+  "result": {
+   "requested_time_free": false,
+   "slots": [
+    {
+     "id": "slot_dana_whitfield_20261020_0800",
+     "practitioner_id": "dana_whitfield",
+     "service_ids": [
+      "initial_assessment"
+     ],
+     "start": "2026-10-20T08:00:00-04:00",
+     "end": "2026-10-20T09:00:00-04:00"
+    },
+    {
+     "id": "slot_priya_chandrasekhar_20261020_0900",
+     "practitioner_id": "priya_chandrasekhar",
+     "service_ids": [
+      "initial_assessment"
+     ],
+     "start": "2026-10-20T09:00:00-04:00",
+     "end": "2026-10-20T10:00:00-04:00"
+    }
+   ],
+   "read_out": "That time isn't free. I have 8:00 AM or 9:00 AM. Which suits you?",
+   "next_step": "Say read_out word for word. When the caller picks one of them or another time, call find_slots again with it.",
+   "about_service": "Initial Assessment takes 60 minutes and costs 145 dollars."
+  }
+ },
+ {
+  "call": "find_slots",
+  "args": {
+   "service": "initial_assessment",
+   "day": "someday"
+  },
+  "result": {
+   "error": "invalid_arguments",
+   "message": "'someday' is not one day. Ask the caller which day they mean, in your own words, and say nothing about formats"
+  }
+ },
+ {
+  "call": "find_slots",
+  "args": {
+   "service": "initial_assessment",
+   "day": "tuesday",
+   "time": "whenever"
+  },
+  "result": {
+   "error": "invalid_arguments",
+   "message": "time must be one time, such as 'half past ten' or '15:30', got 'whenever'"
+  }
+ },
+ {
+  "call": "find_slots",
+  "args": {
+   "service": "initial_assessment",
+   "day": "tuesday",
+   "time": "two"
+  },
+  "result": {
+   "requested_time_free": true,
+   "slots": [
+    {
+     "id": "slot_priya_chandrasekhar_20261020_1400",
+     "practitioner_id": "priya_chandrasekhar",
+     "service_ids": [
+      "initial_assessment"
+     ],
+     "start": "2026-10-20T14:00:00-04:00",
+     "end": "2026-10-20T15:00:00-04:00"
+    }
+   ],
+   "proposal_id": "ID2",
+   "summary": "an Initial Assessment with Priya Chandrasekhar on Tuesday, October 20 at 2:00 PM",
+   "expires_at": "TIME",
+   "read_out": "That's an Initial Assessment with Priya Chandrasekhar on Tuesday, October 20 at 2:00 PM. Shall I book it?",
+   "next_step": "The first slot is already proposed, but not booked. Say read_out word for word. After a clear yes, call confirm_booking with this proposal_id.",
+   "about_service": "Initial Assessment takes 60 minutes and costs 145 dollars."
+  }
+ },
+ {
+  "call": "confirm_booking",
+  "args": {
+   "proposal_id": "ID2"
+  },
+  "result": {
+   "booking_id": "ID3",
+   "read_out": "You're booked with Priya Chandrasekhar on Tuesday at 2:00 PM. Is there anything else I can help with?",
+   "next_step": "Say read_out word for word, and again if the caller says yes once more or asks about it. But if the caller's last words were a no or a wait, call propose_cancellation with booking_id ID3 instead, and read that out: the booking is already made. If the caller wants another day or time after this, they are moving this booking: call find_slots with the new time and moving_booking_id ID3. If they want to cancel it, call propose_cancellation with booking_id ID3."
+  }
+ },
+ {
+  "call": "get_booking",
+  "args": {
+   "booking_id": "ID3"
+  },
+  "result": {
+   "booking_id": "ID3",
+   "slot": {
+    "id": "slot_priya_chandrasekhar_20261020_1400",
+    "practitioner_id": "priya_chandrasekhar",
+    "service_ids": [
+     "initial_assessment"
+    ],
+    "start": "2026-10-20T14:00:00-04:00",
+    "end": "2026-10-20T15:00:00-04:00"
+   },
+   "service": {
+    "id": "initial_assessment",
+    "name": "Initial Assessment",
+    "duration_min": 60,
+    "price_cents": 14500,
+    "description": "A one-hour first visit: history, physical assessment and a treatment plan with a physiotherapist."
+   },
+   "practitioner": {
+    "id": "priya_chandrasekhar",
+    "name": "Priya Chandrasekhar",
+    "title": "Physiotherapist",
+    "service_ids": [
+     "initial_assessment",
+     "follow_up",
+     "vestibular_assessment"
+    ]
+   },
+   "status": "booked",
+   "created_at": "TIME"
+  }
+ },
+ {
+  "call": "find_slots",
+  "args": {
+   "service": "initial_assessment",
+   "day": "wednesday",
+   "time": "one",
+   "moving_booking_id": "ID3"
+  },
+  "result": {
+   "requested_time_free": true,
+   "slots": [
+    {
+     "id": "slot_dana_whitfield_20261021_1300",
+     "practitioner_id": "dana_whitfield",
+     "service_ids": [
+      "initial_assessment"
+     ],
+     "start": "2026-10-21T13:00:00-04:00",
+     "end": "2026-10-21T14:00:00-04:00"
+    }
+   ],
+   "proposal_id": "ID4",
+   "summary": "an Initial Assessment with Dana Whitfield on Wednesday, October 21 at 1:00 PM",
+   "expires_at": "TIME",
+   "cancellation": {
+    "proposal_id": "ID5",
+    "summary": "cancel the Initial Assessment with Priya Chandrasekhar on Tuesday, October 20 at 2:00 PM",
+    "expires_at": "TIME",
+    "booking_id": "ID3"
+   },
+   "read_out": "I'd book an Initial Assessment with Dana Whitfield on Wednesday, October 21 at 1:00 PM, and cancel the Initial Assessment with Priya Chandrasekhar on Tuesday, October 20 at 2:00 PM. Shall I go ahead?",
+   "next_step": "Both changes are proposed, but nothing has changed yet. Say read_out word for word. After a clear yes, call confirm_booking with proposal_id ID4, then confirm_cancellation with booking_id ID3 and proposal_id ID5.",
+   "about_service": "Initial Assessment takes 60 minutes and costs 145 dollars."
+  }
+ },
+ {
+  "call": "find_slots",
+  "args": {
+   "service": "initial_assessment",
+   "day": "wednesday",
+   "moving_booking_id": "ID3"
+  },
+  "result": {
+   "slots": [
+    {
+     "id": "slot_dana_whitfield_20261021_0830",
+     "practitioner_id": "dana_whitfield",
+     "service_ids": [
+      "initial_assessment"
+     ],
+     "start": "2026-10-21T08:30:00-04:00",
+     "end": "2026-10-21T09:30:00-04:00"
+    },
+    {
+     "id": "slot_dana_whitfield_20261021_1300",
+     "practitioner_id": "dana_whitfield",
+     "service_ids": [
+      "initial_assessment"
+     ],
+     "start": "2026-10-21T13:00:00-04:00",
+     "end": "2026-10-21T14:00:00-04:00"
+    }
+   ],
+   "more_times_free": true,
+   "read_out": "I have 8:30 AM or 1:00 PM. Which suits you?",
+   "next_step": "Say read_out word for word. When the caller picks one of them or another time, call find_slots again with it. Pass moving_booking_id ID3 again.",
+   "about_service": "Initial Assessment takes 60 minutes and costs 145 dollars."
+  }
+ },
+ {
+  "call": "confirm_booking",
+  "args": {
+   "proposal_id": "ID4"
+  },
+  "result": {
+   "booking_id": "ID6",
+   "next_step": "Only the new appointment is booked so far. Call confirm_cancellation with booking_id ID3 and proposal_id ID5 now, before you say anything."
+  }
+ },
+ {
+  "call": "confirm_cancellation",
+  "args": {
+   "booking_id": "ID3",
+   "proposal_id": "ID7"
+  },
+  "result": {
+   "error": "proposal_not_found",
+   "message": "no proposal with id 'ID7'. The old appointment still stands: it was not cancelled and not moved. Tell the caller exactly that. Say this word for word: \"You now have both: an Initial Assessment with Dana Whitfield on Wednesday, October 21 at 1:00 PM, and the Initial Assessment with Priya Chandrasekhar on Tuesday, October 20 at 2:00 PM. I couldn't cancel the old one.\""
+  }
+ },
+ {
+  "call": "confirm_cancellation",
+  "args": {
+   "booking_id": "ID3",
+   "proposal_id": "ID5"
+  },
+  "result": {
+   "booking_id": "ID3",
+   "status": "cancelled",
+   "read_out": "You're booked with Dana Whitfield on Wednesday at 1:00 PM. The appointment with Priya Chandrasekhar on Tuesday at 2:00 PM is cancelled. Is there anything else I can help with?",
+   "next_step": "Say read_out word for word."
+  }
+ },
+ {
+  "call": "propose_cancellation",
+  "args": {
+   "booking_id": "ID6"
+  },
+  "result": {
+   "proposal_id": "ID8",
+   "summary": "cancel the Initial Assessment with Dana Whitfield on Wednesday, October 21 at 1:00 PM",
+   "expires_at": "TIME"
+  }
+ },
+ {
+  "call": "confirm_cancellation",
+  "args": {
+   "booking_id": "ID6",
+   "proposal_id": "ID8"
+  },
+  "result": {
+   "booking_id": "ID6",
+   "status": "cancelled",
+   "read_out": "The appointment with Dana Whitfield on Wednesday at 1:00 PM is cancelled. Is there anything else I can help with?",
+   "next_step": "Say read_out word for word."
+  }
+ },
+ {
+  "call": "propose_cancellation",
+  "args": {
+   "booking_id": "ID9"
+  },
+  "result": {
+   "error": "unknown_booking",
+   "message": "no booking with id 'ID9'"
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "What are your opening hours?"
+  },
+  "result": {
+   "query": "What are your opening hours?",
+   "read_out": "Harbourview Physio is open Monday to Friday 8 AM to 6 PM, with a lunch break from 12 to 1, and Saturday 9 AM to 1 PM. We are closed on Sundays.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "Where are you?"
+  },
+  "result": {
+   "query": "Where are you?",
+   "read_out": "The clinic is at Unit 3, 482 Harbourview Lane, Port Bellemere.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "Is there parking?"
+  },
+  "result": {
+   "query": "Is there parking?",
+   "read_out": "Yes, parking is free in the lot behind the building, with two accessible spots beside the front door.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "How much is a massage?"
+  },
+  "result": {
+   "query": "How much is a massage?",
+   "read_out": "Sports massage is $120 and therapeutic massage is $105, before tax.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "What are your prices?"
+  },
+  "result": {
+   "query": "What are your prices?",
+   "read_out": "Prices are in Canadian dollars before tax: initial assessment $145, follow-up treatment $85, sports massage $120, vestibular assessment $175, acupuncture $95 and therapeutic massage $105.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "Do you take insurance?"
+  },
+  "result": {
+   "query": "Do you take insurance?",
+   "read_out": "The clinic offers direct billing to participating extended health insurers when your plan allows it. Bring your policy details and we will submit the claim for you; coverage always depends on your own plan.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "What should I bring?"
+  },
+  "result": {
+   "query": "What should I bring?",
+   "read_out": "Bring photo ID, your insurance policy details if you plan to claim, comfortable clothing you can move in, and any referral or imaging reports you have.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "What's your cancellation policy?"
+  },
+  "result": {
+   "query": "What's your cancellation policy?",
+   "read_out": "Please give at least 24 hours notice to cancel or change an appointment. Late cancellations and missed visits may be charged a fee because that time is reserved for you.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "What happens at the first visit?"
+  },
+  "result": {
+   "query": "What happens at the first visit?",
+   "read_out": "The first visit is an initial assessment: the physiotherapist asks about your history, examines you and agrees a treatment plan with you. Plan for about an hour and arrive ten minutes early.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "Is it wheelchair accessible?"
+  },
+  "result": {
+   "query": "Is it wheelchair accessible?",
+   "read_out": "Yes: the clinic is on the ground floor with step-free access, automatic doors and an accessible washroom.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "Who works there?"
+  },
+  "result": {
+   "query": "Who works there?",
+   "read_out": "The team is Dana Whitfield and Priya Chandrasekhar (physiotherapists), Marcus Bellamy (registered massage therapist) and Yusuf Adeyemi (registered massage therapist and acupuncturist).",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "What services do you offer?"
+  },
+  "result": {
+   "query": "What services do you offer?",
+   "read_out": "The clinic offers physiotherapy initial assessments and follow-ups, vestibular (dizziness and balance) assessments, sports and therapeutic massage, and acupuncture.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "Is this a real clinic?"
+  },
+  "result": {
+   "query": "Is this a real clinic?",
+   "read_out": "No, Harbourview Physio is a fictional demo clinic. The practitioners, prices, address and phone number are invented for a software demonstration.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "How can I pay?"
+  },
+  "result": {
+   "query": "How can I pay?",
+   "read_out": "You can pay by debit card, credit card or cash. If your extended health plan allows direct billing, the clinic can submit the claim for you.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "What's your phone number?"
+  },
+  "result": {
+   "query": "What's your phone number?",
+   "read_out": "Call (555) 010-0134 or email hello@harbourviewphysio.example.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "Do you have a pool?"
+  },
+  "result": {
+   "query": "Do you have a pool?",
+   "answer": null,
+   "matches": [],
+   "read_out": "I'm sorry, I don't have any information about that.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "dizziness"
+  },
+  "result": {
+   "query": "dizziness",
+   "answer": "The clinic offers physiotherapy initial assessments and follow-ups, vestibular (dizziness and balance) assessments, sports and therapeutic massage, and acupuncture.",
+   "matches": [
+    {
+     "id": "services",
+     "question": "What services do you offer?",
+     "answer": "The clinic offers physiotherapy initial assessments and follow-ups, vestibular (dizziness and balance) assessments, sports and therapeutic massage, and acupuncture.",
+     "score": 4.0
+    }
+   ]
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "Can I bring my dog?"
+  },
+  "result": {
+   "query": "Can I bring my dog?",
+   "answer": null,
+   "matches": [],
+   "read_out": "I'm sorry, I don't have any information about that.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "clinic_faq",
+  "args": {
+   "q": "parking and hours"
+  },
+  "result": {
+   "query": "parking and hours",
+   "read_out": "Yes, parking is free in the lot behind the building, with two accessible spots beside the front door.",
+   "next_step": "Say read_out word for word, and add no fact of your own. If the caller asked for something else too, do that next."
+  }
+ },
+ {
+  "call": "end_call",
+  "args": {},
+  "result": {
+   "ok": true,
+   "status": "ending"
+  }
+ },
+ {
+  "call": "order_pizza",
+  "args": {},
+  "result": {
+   "error": "unknown_tool",
+   "message": "there is no tool named 'order_pizza' (known: get_services, find_slots, propose_booking, confirm_booking, get_booking, propose_cancellation, confirm_cancellation, clinic_faq, end_call)"
+  }
+ }
+]
