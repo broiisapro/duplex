@@ -13,7 +13,10 @@ Two measurements:
   played. For the fake engine the TTS cadence is exactly 60 ms per word; for
   loopback real-engine runs the transport's ``played_samples`` is the exact
   server-side reference; over LiveKit each turn is compared with its
-  ``played_ms`` from the session stats. The tolerance is 2%.
+  ``heard_ms`` from the session stats: the time from its first to its last
+  audible frame, by the same -45 dBFS rule as here. A voice adds silence around
+  its words that ``played_ms`` counts and a caller can't hear. The tolerance is
+  2%.
 
 The command prints exactly one summary line::
 
@@ -140,8 +143,8 @@ class RoundtripReport:
         return f"ROUNDTRIP: WER {self.wer * 100:.1f}% duration_err {duration} {state}"
 
     def table(self) -> list[str]:
-        """What was played and heard, in ms, for every turn with a reference."""
-        rows = [f"{'turn':>4} {'played':>8} {'heard':>8} {'diff':>7} {'error':>7}"]
+        """What was sent and heard, in ms, for every turn with a reference."""
+        rows = [f"{'turn':>4} {'sent':>8} {'heard':>8} {'diff':>7} {'error':>7}"]
         for turn in self.turns:
             if turn.expected_ms is None or turn.duration_error is None:
                 continue
@@ -596,7 +599,10 @@ async def run_roundtrip(
 
             pcm, rate = sf.read(str(path), dtype="int16", always_2d=False)
             played = stats.played_ms_by_turn if stats is not None else {}
-            if played:
+            if stats is not None and stats.heard_ms_by_turn:
+                played = stats.heard_ms_by_turn
+                references.add("audio audible per turn (GET /api/sessions/{id}/stats)")
+            elif played:
                 references.add("audio played per turn (GET /api/sessions/{id}/stats)")
             elif engines == "real":
                 # The server writes the trace during teardown, just after the

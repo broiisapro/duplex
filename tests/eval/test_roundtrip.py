@@ -378,6 +378,22 @@ async def test_livekit_real_roundtrip_compares_each_turn_with_what_was_played(
     assert short.table()[-1].split() == ["0", "1250", "1000", "-250", "-20.0%"]
 
 
+async def test_silence_around_the_voice_is_not_missing_audio(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The server says how long the turn was audible, by the caller's own rule."""
+    stats = replace(_stats(t0=1800.0), heard_ms_by_turn={0: 1000.0})
+    report = await _livekit_roundtrip(monkeypatch, tmp_path, _livekit_record(), stats)
+    assert report.passed, report.line() + str(report.failures)
+    assert any("audible per turn" in note for note in report.notes)
+
+    # Audio that went missing still fails: 1.25 s were audible when sent.
+    stats = replace(_stats(t0=1800.0), heard_ms_by_turn={0: 1250.0})
+    report = await _livekit_roundtrip(monkeypatch, tmp_path, _livekit_record(), stats)
+    assert not report.passed
+    assert report.failures[0].reason == "duration off by -20.0%"
+
+
 async def test_a_played_turn_the_caller_never_heard_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
