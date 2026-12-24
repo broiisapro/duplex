@@ -3,7 +3,8 @@
  * online. If it is, a visitor who passes the human check can make one call;
  * if not, the page offers the video and the trace explorer.
  *
- * The page never asks to record a call, so the answering side records none.
+ * The page never asks to record a call, so no sound is saved. The answering side
+ * does keep the words, in its trace of the call, and the page says so.
  */
 
 import "../style.css";

@@ -109,6 +109,11 @@ test("live, the page starts a call and explains every refusal", async ({ page })
   await page.goto(`${site.baseURL}/`);
   await expect(page.locator("#demo-state")).toHaveText("Live now");
   await expect(page.locator("#ai-banner")).toHaveText("You are talking to an AI");
+  // Said before the call button: the words of a call are kept, the sound is not.
+  await expect(page.locator("#live-panel")).toContainText("The sound is not recorded");
+  await expect(page.locator("#live-panel")).toContainText(
+    "a text record of what is said stays on the computer that answers the call",
+  );
   await expect(page.locator("#human-check")).toHaveText("human check for test-site-key");
   const button = page.getByRole("button", { name: "Start a call" });
 
