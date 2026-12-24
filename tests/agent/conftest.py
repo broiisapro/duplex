@@ -170,7 +170,8 @@ class Harness:
 
     async def pump(self, ms: float = 20.0, *, set_up: bool = False) -> None:
         """Step every task, advance ``ms``, step again."""
-        rounds = 40 if set_up else 6
+        # An interruption can end a turn and send its metrics within one frame.
+        rounds = 40 if set_up else 12
         for _ in range(rounds):
             await asyncio.sleep(0)
         if not set_up:
