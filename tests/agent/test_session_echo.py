@@ -18,6 +18,7 @@ from numpy.typing import NDArray
 
 import duplex.agent.session as session_module
 from duplex.agent.config import SessionConfig
+from duplex.agent.prompts import NO_REPLY_TEXT
 from duplex.audio.resample import resample
 from duplex.audio.vad import SileroVAD, load_silero_session
 from duplex.core.cancel import CancelToken
@@ -272,6 +273,22 @@ async def test_only_sounds_without_a_word_of_the_caller_count(
     await interrupt(harness, len(said), frames=30)
     assert harness.playback.pauses == len(said)
     assert len(cancellers) == echo
+    await harness.close()
+
+
+async def test_the_model_is_not_asked_about_nothing(make_harness: Callable[..., Any]) -> None:
+    harness = make_harness(transcripts=["", "What time do you open?"], scripts=[[Done({}, "stop")]])
+    await harness.start()
+    await harness.run_until(lambda: harness.events_of("agent.text") != [])
+    await harness.run_until(lambda: harness.session.state == "listening")
+    await harness.speak_then_silence(20, 0)
+    await harness.run_until(lambda: harness.session.turns_committed == 1)
+    await harness.run_until(lambda: harness.session.state == "listening")
+    assert harness.events_of("agent.text")[-1].text == NO_REPLY_TEXT
+    assert harness.llm.requests == []
+    await harness.speak_then_silence(20, 0)
+    await harness.run_until(lambda: harness.session.turns_committed == 2)
+    assert len(harness.llm.requests) == 1
     await harness.close()
 
 

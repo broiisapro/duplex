@@ -1135,7 +1135,9 @@ class AgentSession:
             # No LLM: the emergency script is spoken verbatim and the call ends.
             await self._start_turn(turn_id, fixed_text=EMERGENCY_TEXT, end_call_after=True)
             return
-        await self._start_turn(turn_id, fixed_text=NO_REPLY_TEXT if final is None else None)
+        # Asked about nothing, the model would make up what the caller wants.
+        no_words = not text.strip()
+        await self._start_turn(turn_id, fixed_text=NO_REPLY_TEXT if no_words else None)
 
     async def _start_opening_turn(self) -> None:
         """Speak the AI disclosure as turn 0 (FR-1.27)."""
