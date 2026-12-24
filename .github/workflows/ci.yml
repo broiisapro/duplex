@@ -1,201 +1,225 @@
-# Continuous integration for Duplex.
+# Continuous integration for Duplex, on GitHub's hosted Linux ARM64 runners.
 #
-# Runs on the self-hosted macOS ARM64 runners while the repo is private. At
-# ship time the required jobs move to `ubuntu-24.04-arm`; the real-model smoke
-# tests stay local forever (see models-smoke.yml).
-#
-# Port base for the jobs that bind host ports: each self-hosted runner runs
-# one job at a time, so the base is derived from the runner itself (see
-# infra/ci-port-base.sh, shared by every such job):
-#
-#   RUNNER_NAME matching duplex-mac-<N> -> 20000 + N * 1000
-#   any other runner name               -> 30000 + (GITHUB_RUN_ID % 30) * 1000
-#
-# Two runners can never collide even when a job binds several derived ports
-# (the offsets span 80..882, see infra/ports.sh), and the bases stay clear of
-# the agent worktree bases 10000-15999. The highest derived port is the base
-# plus 882 (LiveKit ICE/UDP), so bases stop at 64653.
-#
-# GitHub expressions have no arithmetic, so each of those jobs runs the
-# script in a shell step (see "Derive this job's port base").
-#
-# Caches: every job points uv (and Playwright, in `web`) at a per-runner cache
-# directory, so concurrent jobs never write the same cache.
+# Every job starts on a fresh virtual machine, so nothing here cleans up after
+# an earlier run and every job can use the same ports. Linux installs none of
+# the Apple-only model packages: the jobs use the fake engines with the real
+# Silero VAD and Smart Turn models. The tests that need the real speech and
+# language models run by hand on a Mac (`make models-smoke`).
 
 name: CI
 
 on:
   pull_request:
+    # `ready_for_review` starts the run a draft did not get.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
-# A newer push to the same branch makes the older run moot.
+# A newer push to a pull request makes the older run moot. Every commit on main
+# gets a group of its own, so its run is never cancelled or replaced.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
-# CI runs on one self-hosted runner whose whole process tree is capped at one
-# CPU core (decision K25). Keep every native thread pool and build tool at one
-# worker so nothing thrashes, and cap the compose containers too: LiveKit and
-# Jaeger run in Docker Desktop's VM, which cpulimit cannot reach, so the CPU
-# budget is enforced through the compose file (DUPLEX_INFRA_CPUS).
-env:
-  OMP_NUM_THREADS: "1"
-  OPENBLAS_NUM_THREADS: "1"
-  VECLIB_MAXIMUM_THREADS: "1"
-  MKL_NUM_THREADS: "1"
-  NUMEXPR_NUM_THREADS: "1"
-  UV_CONCURRENT_BUILDS: "1"
-  UV_CONCURRENT_INSTALLS: "1"
-  MAKEFLAGS: -j1
-  DUPLEX_INFRA_CPUS: "0.5"
-
 jobs:
   lint:
-    runs-on: [self-hosted, macOS, ARM64]
-    # Timeouts are doubled relative to the multi-runner era: with one
-    # CPU-capped runner, a cold cache plus queued jobs make every job slower.
-    timeout-minutes: 40
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Per-runner cache paths
-        run: echo "UV_CACHE_DIR=$HOME/.cache/duplex-ci/uv-${RUNNER_NAME}" >> "$GITHUB_ENV"
-      - name: Python toolchain (uv)
+        with:
+          persist-credentials: false
+      - name: uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.1"
+      - name: Python workspace
         run: uv sync --all-packages --frozen
-      - name: Node toolchain (fnm) and pnpm (corepack)
+      - name: Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      # Corepack reads the pnpm version from web/package.json, but only when it
+      # is run inside web/. Anywhere else it picks a version of its own.
+      - name: pnpm (corepack)
+        working-directory: web
         run: |
-          eval "$(fnm env --shell bash)"
-          fnm use --install-if-missing
           corepack enable
-          dirname "$(command -v node)" >> "$GITHUB_PATH"
+          echo "PNPM_STORE=$(pnpm store path --silent)" >> "$GITHUB_ENV"
+      - name: Cache the pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.PNPM_STORE }}
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/pnpm-lock.yaml') }}
       - name: Web dependencies
-        run: pnpm -C web install --frozen-lockfile
+        working-directory: web
+        run: pnpm install --frozen-lockfile
       - name: Lint and type-check
         run: make lint
 
   test-unit:
-    runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 40
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Per-runner cache paths
-        # `env:` in this file is not shell-expanded, so writing the job
-        # environment here is what makes the pytest step below read the same
-        # DUPLEX_MODELS_DIR that `models pull` populated. Without it, pytest
-        # silently falls back to ~/.cache/duplex/models.
-        run: |
-          echo "UV_CACHE_DIR=$HOME/.cache/duplex-ci/uv-${RUNNER_NAME}" >> "$GITHUB_ENV"
-          echo "DUPLEX_MODELS_DIR=$HOME/.cache/duplex-ci/models" >> "$GITHUB_ENV"
-      - name: Python toolchain (uv)
+        with:
+          persist-credentials: false
+      - name: uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.1"
+      - name: Python workspace
         run: uv sync --all-packages --frozen
-      # The `ci` model profile is Silero VAD + Smart Turn (~11 MB), pinned by
-      # sha256 in config/models.lock.toml. A per-runner cache dir keeps
-      # concurrent jobs on the same machine from sharing or colliding.
-      - name: CI model profile (Silero + Smart Turn, ~11 MB)
+      - name: No Apple-only model packages on Linux
+        run: |
+          uv pip list --format freeze > "$RUNNER_TEMP/packages.txt"
+          if grep -i mlx "$RUNNER_TEMP/packages.txt"; then
+            echo "test-unit: the packages above only work on Apple Silicon" >&2
+            exit 1
+          fi
+          echo "test-unit: $(wc -l < "$RUNNER_TEMP/packages.txt") packages, no mlx"
+      # Silero VAD and Smart Turn, pinned by sha256 in config/models.lock.toml.
+      # The cache only saves the download: `models pull` checks every file.
+      - name: Cache the CI models
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/duplex/models
+          key: models-ci-${{ hashFiles('config/models.lock.toml') }}
+      - name: CI models (Silero and Smart Turn, about 11 MB)
         run: uv run duplex models pull --profile ci
-      - name: Unit tests (no MLX models)
-        run: uv run pytest -q -m "not mlx"
+      - name: Unit tests
+        run: uv run pytest -q -m "not mlx and not realtime"
 
   e2e-fake:
-    runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 60
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    env:
+      # Below Linux's ephemeral ports (32768 and up), so no outgoing connection
+      # can already hold one of ours.
+      DUPLEX_PORT_BASE: "20000"
+      # The livekit tests must fail, not skip, when the stack is down.
+      DUPLEX_REQUIRE_LIVEKIT: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Derive this job's port base
-        run: echo "DUPLEX_PORT_BASE=$(sh infra/ci-port-base.sh)" >> "$GITHUB_ENV"
-      - name: Per-runner cache paths
-        run: |
-          echo "UV_CACHE_DIR=$HOME/.cache/duplex-ci/uv-${RUNNER_NAME}" >> "$GITHUB_ENV"
-          echo "DUPLEX_MODELS_DIR=$HOME/.cache/duplex-ci/models" >> "$GITHUB_ENV"
-          # The livekit-marked tests must run, not skip, when the stack is down.
-          echo "DUPLEX_REQUIRE_LIVEKIT=1" >> "$GITHUB_ENV"
-      - name: Python toolchain (uv)
+        with:
+          persist-credentials: false
+      - name: uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.1"
+      - name: Python workspace
         run: uv sync --all-packages --frozen
-      # The fake profile still uses the real Silero VAD and Smart Turn ONNX
-      # models, so the ci profile must be present here too.
-      - name: CI model profile (Silero + Smart Turn, ~11 MB)
+      - name: Cache the CI models
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/duplex/models
+          key: models-ci-${{ hashFiles('config/models.lock.toml') }}
+      - name: CI models (Silero and Smart Turn, about 11 MB)
         run: uv run duplex models pull --profile ci
-      # A cancelled job may have left its stack behind; this runner's base is
-      # fixed, so this can only ever remove this runner's own stack.
-      - name: Remove a stale stack from a cancelled earlier run
-        continue-on-error: true
-        run: make infra-down
-      - name: Start infrastructure (LiveKit + Jaeger)
+      - name: Start LiveKit and Jaeger
         run: make infra-up
       - name: LiveKit integration tests
         run: uv run pytest -q -m livekit
-      - name: Fake-engine agent smoke (health + POST /api/session)
+      - name: Fake-engine agent smoke (health and POST /api/session)
         run: |
           set -euo pipefail
-          uv run duplex serve --engines fake > "$RUNNER_TEMP/duplex-agent.log" 2>&1 &
+          eval "$(sh infra/ports.sh)"
+          log="$RUNNER_TEMP/duplex-agent.log"
+          uv run duplex serve --engines fake > "$log" 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
-          port=$((DUPLEX_PORT_BASE + 80))
+          healthy=0
           for _ in $(seq 1 90); do
-            if curl -sf "http://127.0.0.1:${port}/api/health" | grep -q '"ok":true'; then
+            if curl -sf "http://127.0.0.1:${AGENT_PORT}/api/health" | grep -q '"ok":true'; then
+              healthy=1
               break
             fi
             sleep 1
           done
-          curl -sf "http://127.0.0.1:${port}/api/health" | grep -q '"ok":true'
-          curl -sf -X POST "http://127.0.0.1:${port}/api/session" \
+          if [ "$healthy" -ne 1 ]; then
+            echo "e2e-fake: the fake-engine agent did not become healthy" >&2
+            cat "$log" >&2
+            exit 1
+          fi
+          curl -sf -X POST "http://127.0.0.1:${AGENT_PORT}/api/session" \
             -H 'content-type: application/json' -d '{}' | grep -q '"token"'
           echo "e2e-fake: agent API healthy and POST /api/session returned a token"
-      # PLACEHOLDER: agent k replaces this line with `duplex-eval run --suite ci`
-      # when the eval runner lands (later in wave 04 or in wave 05).
-      - name: Fake-engine eval suite (placeholder until the eval runner lands)
-        run: |
-          echo "e2e-fake: suite not implemented yet (Epic 04)"
-      - name: Stop infrastructure
+      - name: Stop LiveKit and Jaeger
         if: always()
         run: make infra-down
 
   web:
-    runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 60
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    env:
+      DUPLEX_PORT_BASE: "20000"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Derive this job's port base
-        run: echo "DUPLEX_PORT_BASE=$(sh infra/ci-port-base.sh)" >> "$GITHUB_ENV"
-      - name: Per-runner cache paths
-        # The browser specs talk to a fake-engine agent, whose Silero VAD and
-        # Smart Turn are the real ONNX models of the ci profile, and to the
-        # real clinic backend.
-        run: |
-          echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/duplex-ci/ms-playwright-${RUNNER_NAME}" >> "$GITHUB_ENV"
-          echo "UV_CACHE_DIR=$HOME/.cache/duplex-ci/uv-${RUNNER_NAME}" >> "$GITHUB_ENV"
-          echo "DUPLEX_MODELS_DIR=$HOME/.cache/duplex-ci/models" >> "$GITHUB_ENV"
-      - name: Python toolchain (uv)
+        with:
+          persist-credentials: false
+      - name: uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.1"
+      - name: Python workspace
         run: uv sync --all-packages --frozen
-      - name: CI model profile (Silero + Smart Turn, ~11 MB)
+      # The browser specs talk to a fake-engine agent, which uses the real
+      # Silero VAD and Smart Turn models, and to the real clinic backend.
+      - name: Cache the CI models
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/duplex/models
+          key: models-ci-${{ hashFiles('config/models.lock.toml') }}
+      - name: CI models (Silero and Smart Turn, about 11 MB)
         run: uv run duplex models pull --profile ci
-      - name: Node toolchain (fnm) and pnpm (corepack)
+      - name: Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      # Corepack reads the pnpm version from web/package.json, but only when it
+      # is run inside web/. Anywhere else it picks a version of its own.
+      - name: pnpm (corepack)
+        working-directory: web
         run: |
-          eval "$(fnm env --shell bash)"
-          fnm use --install-if-missing
           corepack enable
-          dirname "$(command -v node)" >> "$GITHUB_PATH"
+          echo "PNPM_STORE=$(pnpm store path --silent)" >> "$GITHUB_ENV"
+      - name: Cache the pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.PNPM_STORE }}
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/pnpm-lock.yaml') }}
       - name: Web dependencies
-        run: pnpm -C web install --frozen-lockfile
+        working-directory: web
+        run: pnpm install --frozen-lockfile
       - name: Type-check
-        run: pnpm -C web typecheck
+        working-directory: web
+        run: pnpm typecheck
       - name: Lint
-        run: pnpm -C web lint
+        working-directory: web
+        run: pnpm lint
       - name: Unit tests
-        run: pnpm -C web test
+        working-directory: web
+        run: pnpm test
       - name: Build
-        run: pnpm -C web build
-      - name: Install Playwright Chromium (per-runner cache)
-        run: pnpm -C web exec playwright install chromium
-      # A cancelled job may have left its stack behind; this runner's base is
-      # fixed, so this can only ever remove this runner's own stack.
-      - name: Remove a stale stack from a cancelled earlier run
-        continue-on-error: true
-        run: make infra-down
-      - name: Start infrastructure (LiveKit + Jaeger)
+        working-directory: web
+        run: pnpm build
+      - name: Cache the Playwright browser
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/pnpm-lock.yaml') }}
+      # The browser comes from the cache; its system libraries never do.
+      - name: Playwright Chromium and its system libraries
+        working-directory: web
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Start LiveKit and Jaeger
         run: make infra-up
       - name: Browser e2e against the fake-engine agent
         # `pnpm e2e` is the two fake-agent specs (session.spec.ts and
@@ -230,11 +254,29 @@ jobs:
             exit 1
           fi
           curl -sf "http://127.0.0.1:${CLINIC_PORT}/services" > /dev/null
-          pnpm -C web e2e
+          cd web
+          pnpm e2e
       - name: Static trace explorer (pages build)
         # No agent and no API: the build bundles fixtures/traces/ and the spec
         # serves dist-pages/ itself.
-        run: pnpm -C web e2e:pages
-      - name: Stop infrastructure
+        working-directory: web
+        run: pnpm e2e:pages
+      - name: Stop LiveKit and Jaeger
         if: always()
         run: make infra-down
+
+  # The one check a merge has to wait for. It runs whatever happened to the
+  # others, because GitHub counts a skipped check as passed: a failed,
+  # cancelled or skipped job, or a draft, turns this red.
+  required:
+    if: ${{ always() }}
+    needs: [lint, test-unit, e2e-fake, web]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'length == 4 and all(.[]; .result == "success")' > /dev/null
