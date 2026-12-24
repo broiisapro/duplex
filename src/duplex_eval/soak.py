@@ -22,7 +22,10 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol
+
+if TYPE_CHECKING:
+    from duplex_eval.records import CallRecord
 
 __all__ = [
     "MIN_MINUTES",
@@ -77,25 +80,25 @@ class CallOutcome:
 
 
 def judge_call(
-    scenario: str,
+    record: CallRecord,
     *,
-    ended: str,
-    errors: Sequence[str],
     frames: tuple[int, int] | None,
     why: str | None = None,
 ) -> CallOutcome:
-    """Turn a finished call into its outcome.
+    """Turn a finished call into its outcome; the scoring decides whether it broke.
 
     ``frames`` is the late and the sent frames; ``None`` when the server didn't
     give them, for the reason ``why``. Such a call counts as broken, because
     its audio may have been late.
     """
+    from duplex_eval.metrics import measure_call
+
     late, sent = frames or (0, 0)
     error = None
-    if ended in ("error", "timeout"):
-        error = f"{scenario}: {ended}: {'; '.join(errors) or 'no reason given'}"
+    if measure_call(record).session_leak:
+        error = ": ".join([record.scenario_id, record.ended_reason, *record.errors])
     elif frames is None:
-        error = f"{scenario}: no numbers from the server: {why or 'no reason given'}"
+        error = f"{record.scenario_id}: no numbers from the server: {why or 'no reason given'}"
     return CallOutcome(error=error, late_frames=late, outbound_frames=sent)
 
 
