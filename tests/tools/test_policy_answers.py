@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
-from duplex.tools.answers import spoken_time
+from duplex.tools.answers import spoken_day, spoken_time
 from duplex.tools.policy import PolicyDecision, ToolPolicy, TurnContext
 
 SEARCHED_READ_BACK = (
@@ -582,3 +584,58 @@ def test_wanting_to_keep_an_appointment_never_cancels_or_moves_it(answer: str) -
 
 def test_keeping_a_slot_is_fine_when_a_booking_was_read_back() -> None:
     assert ask("old", BOOK_OLD, "Yes, I'll keep that one.").allowed
+
+
+MONDAY = date(2026, 11, 2)
+
+
+@pytest.mark.parametrize(
+    ("said", "day"),
+    [
+        ("Wednesday", "2026-11-04"),
+        ("next Wednesday", "2026-11-04"),  # the next one there is; the read-back says the date
+        ("this Wednesday", "2026-11-04"),
+        ("this coming Friday", "2026-11-06"),
+        ("on Friday morning", "2026-11-06"),
+        ("Monday", "2026-11-02"),
+        ("tue", "2026-11-03"),
+        ("Thurs", "2026-11-05"),
+        ("next wed.", "2026-11-04"),
+        ("next Monday", "2026-11-09"),  # said on a Monday
+        ("Wednesday next week", "2026-11-11"),
+        ("next week Wednesday", "2026-11-11"),
+        ("next week on Wednesday", "2026-11-11"),
+        ("a week from Friday", "2026-11-13"),
+        ("today", "2026-11-02"),
+        ("tomorrow", "2026-11-03"),
+        ("tomorrow afternoon", "2026-11-03"),
+        ("the day after tomorrow", "2026-11-04"),
+        ("November 4th", "2026-11-04"),
+        ("Wednesday, November 4", "2026-11-04"),
+        ("Wednesday the fourth", "2026-11-04"),
+        ("the 4th of November", "2026-11-04"),
+        ("the 20th", "2026-11-20"),
+        ("the first", "2026-12-01"),
+        ("the thirty first", "2026-12-31"),  # November has no 31st
+        ("January 5th", "2027-01-05"),
+        ("2026-11-04", "2026-11-04"),
+    ],
+)
+def test_a_spoken_day_is_a_date(said: str, day: str) -> None:
+    assert spoken_day(said, today=MONDAY) == date.fromisoformat(day)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "",
+        "soon",
+        "next week",
+        "Tuesday or Wednesday",
+        "Thursday the fourth",
+        "February 30th",
+        "one",
+    ],
+)
+def test_what_is_not_one_day_is_none(said: str) -> None:
+    assert spoken_day(said, today=MONDAY) is None

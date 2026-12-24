@@ -19,13 +19,13 @@ import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 from typing import Any, Final
 
 import httpx
 
 from duplex.core.types import ToolError
-from duplex.tools.answers import spoken_time
+from duplex.tools.answers import spoken_day, spoken_time
 from duplex.tools.registry import TOOL_NAMES, tool_specs
 
 __all__ = ["TOOL_ROUTES", "ClinicClient"]
@@ -44,26 +44,6 @@ TOOL_ROUTES: Final[dict[str, tuple[tuple[str, str], ...]]] = {
     "confirm_cancellation": (("POST", "/bookings/{booking_id}/cancel/confirm"),),
     "clinic_faq": (("GET", "/faq"),),
     "end_call": (),
-}
-
-_WEEKDAYS: Final[dict[str, int]] = {
-    "monday": 0,
-    "mon": 0,
-    "tuesday": 1,
-    "tue": 1,
-    "tues": 1,
-    "wednesday": 2,
-    "wed": 2,
-    "thursday": 3,
-    "thu": 3,
-    "thur": 3,
-    "thurs": 3,
-    "friday": 4,
-    "fri": 4,
-    "saturday": 5,
-    "sat": 5,
-    "sunday": 6,
-    "sun": 6,
 }
 
 _PHONE_RE: Final[re.Pattern[str]] = re.compile(r"\+?\(?\d[\d\s().-]{7,}\d")
@@ -307,16 +287,14 @@ class ClinicClient:
         }
 
     async def _resolve_day(self, day: str) -> date:
-        lowered = day.strip().lower()
-        if lowered in _WEEKDAYS:
-            today = await self._clinic_today()
-            delta = (_WEEKDAYS[lowered] - today.weekday()) % 7
-            return today + timedelta(days=delta)
-        try:
-            return date.fromisoformat(lowered)
-        except ValueError as exc:
-            msg = f"day must be a weekday name or an ISO date, got {day!r}"
-            raise ToolError("invalid_arguments", msg) from exc
+        found = spoken_day(day, today=await self._clinic_today())
+        if found is None:
+            msg = (
+                f"{day!r} is not one day. Ask the caller which day they mean, in your own words, "
+                "and say nothing about formats"
+            )
+            raise ToolError("invalid_arguments", msg)
+        return found
 
     async def _propose_booking(self, args: dict[str, Any]) -> dict[str, Any]:
         body: dict[str, Any] = {
