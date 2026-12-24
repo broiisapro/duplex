@@ -200,9 +200,12 @@ class History:
         """Whether the caller's next words may still answer the last heard ones.
 
         Not after a no or a question: those need a reply first. And not when the
-        silent turn made a newer proposal, which the caller hasn't heard.
+        silent turn called a tool that may have made a newer proposal, which the
+        caller hasn't heard. Only confirming never makes one.
         """
-        proposed = any(e.call is not None and e.call.name.startswith("propose_") for e in events)
+        proposed = any(
+            e.call is not None and not e.call.name.startswith("confirm_") for e in events
+        )
         line = self._latest_user_turn()
         return not proposed and "?" not in line and classify_affirmation(line) is not Affirmation.NO
 

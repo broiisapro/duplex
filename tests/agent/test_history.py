@@ -313,13 +313,23 @@ def test_otherwise_the_question_is_closed(line: str, interrupted: bool, silent: 
     assert history.last_user_text() == "Yes, please."
 
 
+@pytest.mark.parametrize("name", ["propose_booking", "find_slots", "find_my_bookings"])
 @pytest.mark.parametrize("answered", [True, False])
-def test_a_newer_proposal_closes_the_question(answered: bool) -> None:
+def test_a_tool_call_in_between_closes_the_question(name: str, answered: bool) -> None:
+    """Its result can hold a newer proposal, which the caller hasn't heard."""
     history = read_back_then("Two works.")
-    history.record_tool_call(ToolCall(id="c1", name="propose_booking", args_json="{}"))
+    history.record_tool_call(ToolCall(id="c1", name=name, args_json="{}"))
     if answered:
         history.record_tool_result("c1", "{}")
     history.commit_assistant_turn("", interrupted=True, silent=True)
     history.append_user_turn("Yes, please.", turn_id=3)
     assert history.previous_agent_text_played() == ""
     assert history.last_user_text() == "Yes, please."
+
+
+def test_a_refused_confirm_in_between_leaves_the_question_open() -> None:
+    history = read_back_then("Two o'clock.")
+    history.record_tool_call(ToolCall(id="c1", name="confirm_booking", args_json="{}"))
+    history.commit_assistant_turn("", interrupted=True, silent=True)
+    history.append_user_turn("Yes, please.", turn_id=3)
+    assert history.previous_agent_text_played() == "Shall I book it?"
