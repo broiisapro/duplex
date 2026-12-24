@@ -1,6 +1,6 @@
 """``duplex-eval run``: run an evaluation suite and write its results.
 
-The command resolves a suite (agent j's loader, or a YAML path for ad-hoc
+The command resolves a suite (by name, or from a YAML path for ad-hoc
 suites), runs it at every requested concurrency level through the LiveKit or
 loopback caller, and writes ``summary.json``, ``report.md`` and one record per
 call via :func:`duplex_eval.report.write_run`, plus ``concurrency.json`` and

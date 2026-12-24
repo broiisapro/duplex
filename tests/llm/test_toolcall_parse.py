@@ -1,4 +1,4 @@
-"""``ToolCallParser`` table tests (PRD FR-1.7; K21).
+"""``ToolCallParser`` table tests (PRD FR-1.7).
 
 Every case is parsed three ways — whole text, every two-chunk split, and
 character by character — because a 4B model's tags regularly split across

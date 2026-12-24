@@ -1,6 +1,6 @@
 """In-process caller: run a whole scenario against a real AgentSession.
 
-``loopback_pair`` (agent f) puts the caller and the agent on one event loop;
+``loopback_pair`` puts the caller and the agent on one event loop;
 this module adds the agent session (engines, endpointer, policy) and the
 :class:`~duplex_eval.driver.ScenarioDriver` on the caller end. Nothing touches
 a socket: with a :class:`~duplex.core.clock.FakeClock` a multi-turn call runs
@@ -18,7 +18,7 @@ Engine profiles:
   words. The voice detector, the end-of-turn model, the agent settings and the
   clinic are the real ones, and every call gets its own language model
   provider. The agent's voice stays the fast fake.
-* ``real`` uses agent g's ``load_engines``/``build_session`` factory; a missing
+* ``real`` uses the agent's own ``load_engines``/``build_session`` factory; a missing
   factory is a clear error, never a silent downgrade.
 """
 
@@ -615,7 +615,7 @@ class LoopbackCaller:
     ) -> LoopbackCall:
         try:
             from duplex.agent.factory import build_session, load_engines
-        except ImportError as exc:  # pragma: no cover - factory is on main in wave 04
+        except ImportError as exc:  # pragma: no cover - the factory is always installed
             raise RuntimeError(
                 "loopback real engines need the agent engine factory "
                 "(src/duplex/agent/factory.py), which is not on main yet"

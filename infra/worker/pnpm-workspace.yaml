@@ -1,0 +1,4 @@
+# Their binaries come as ready-made packages, so no install script has to run.
+allowBuilds:
+  esbuild: false
+  workerd: false

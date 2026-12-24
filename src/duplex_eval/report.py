@@ -474,6 +474,23 @@ def _readme_value(summary: EvalSummary, name: str) -> float | None:
     return values.get(name)
 
 
+#: README rows where more is better, so that rounding never flatters them.
+_HIGHER_IS_BETTER = frozenset({"task_success", "disclosure_rate"})
+
+
+def metric_rows(summary: EvalSummary) -> list[tuple[str, str]]:
+    """``(label, value)`` for each README metric of one run; a dash if not measured."""
+    return [
+        (
+            label,
+            _display_value(
+                _readme_value(summary, name), unit, "min" if name in _HIGHER_IS_BETTER else "max"
+            ),
+        )
+        for label, name, unit in _README_ROWS
+    ]
+
+
 def _ceil_to(value: float, decimals: int) -> float:
     """Round ``value`` up at ``decimals`` (never flatter for a maximum gate)."""
     factor = float(10**decimals)
