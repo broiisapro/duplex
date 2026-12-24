@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Mapping
 from datetime import date, datetime, time
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -208,6 +208,9 @@ def _register_read_routes(app: FastAPI, store: ClinicStore) -> None:
     )
     async def faq(
         q: Annotated[str | None, Query(description="The caller's question.")] = None,
+        lang: Annotated[
+            Literal["en", "fr"], Query(description="Language of the answers, not of the question.")
+        ] = "en",
     ) -> FAQResponse:
         """Keyword/fuzzy match over the clinic's FAQ; the best answer first."""
         query = (q or "").strip()
@@ -216,10 +219,15 @@ def _register_read_routes(app: FastAPI, store: ClinicStore) -> None:
         answer, ranked = top_answer(query)
         matches = [
             FAQMatch(
-                id=entry.id, question=entry.question, answer=entry.answer, score=round(score, 3)
+                id=entry.id,
+                question=entry.question,
+                answer=entry.answer_fr if lang == "fr" else entry.answer,
+                score=round(score, 3),
             )
             for entry, score in ranked
         ]
+        if lang == "fr" and matches:
+            answer = matches[0].answer
         return FAQResponse(query=query, answer=answer, matches=matches)
 
 

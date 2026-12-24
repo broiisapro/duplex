@@ -2,10 +2,22 @@
 #
 #   gh workflow run on-demand.yml -f branch=<branch> -f repeat=20 \
 #     -f what="tests/eval/test_roundtrip.py -k end_to_end"
+#   gh workflow run on-demand.yml -f branch=<branch> -f kind=netem -f what=smoke
 #   gh workflow run on-demand.yml -f branch=<branch> -f kind=eval -f repeat=3 \
 #     -f livekit=true -f what="--suite smoke --llm scripted"
 #   gh workflow run on-demand.yml -f branch=<branch> -f kind=soak \
 #     -f livekit=true -f what="--minutes 30"
+#
+# With a Mac as the runner, the real language model is there too:
+#
+#   gh workflow run on-demand.yml -f branch=<branch> -f runner=macos-15 \
+#     -f what="tests/llm -m mlx"
+#   gh workflow run on-demand.yml -f branch=<branch> -f runner=macos-15 -f kind=eval \
+#     -f what="--suite ci --only booking_basic_tuesday --llm mlx"
+#
+# These Macs take four times too long for a live call. So an eval there runs on a
+# clock that is four times slower: what the agent says and does counts, no time
+# does. A call takes about two minutes; start several runs for a whole suite.
 #
 # Every run counts: one failure makes the job red, and nothing is tried again.
 # The output of every run is kept as an artifact for 14 days.
@@ -20,9 +32,9 @@ on:
         required: true
         default: main
       kind:
-        description: "tests: what is passed to pytest. eval: to duplex-eval run. soak: to duplex-eval soak (needs LiveKit)"
+        description: "tests: what is passed to pytest. eval: to duplex-eval run. soak: to duplex-eval soak (needs LiveKit). netem: the suite to call on bad networks"
         type: choice
-        options: [tests, eval, soak]
+        options: [tests, eval, soak, netem]
         default: tests
       what:
         description: The arguments, for example "tests/eval -k roundtrip" or "--suite smoke --llm scripted"
@@ -31,6 +43,11 @@ on:
         description: How many times to run it (1 to 200)
         required: true
         default: "1"
+      runner:
+        description: The machine. A Mac also has the real language model, but no LiveKit
+        type: choice
+        options: [ubuntu-24.04-arm, macos-15, macos-26]
+        default: ubuntu-24.04-arm
       livekit:
         description: Start LiveKit first (an eval then calls a running agent over it)
         type: boolean
@@ -41,7 +58,7 @@ permissions:
 
 jobs:
   run:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
     env:
       # Below Linux's ephemeral ports, so no outgoing connection can hold one.
@@ -64,16 +81,42 @@ jobs:
       - name: Python workspace
         run: uv sync --all-packages --frozen
       - name: ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            command -v ffmpeg > /dev/null || brew install --quiet ffmpeg
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          fi
+      - name: Cache the language model
+        if: runner.os == 'macOS'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/duplex/models
+          key: models-llm-${{ hashFiles('config/models.lock.toml') }}
+      - name: Language model and detection models (about 2.3 GB)
+        if: runner.os == 'macOS'
+        run: |
+          # The lock's own profiles have either no language model or every model.
+          lock="$RUNNER_TEMP/models.lock.toml"
+          python3 - "$lock" <<'PY'
+          import pathlib, sys
+          text = pathlib.Path("config/models.lock.toml").read_text()
+          names = '"silero-vad", "smart-turn", "qwen3-4b"'
+          assert text.count("[profiles]\n") == 1
+          pathlib.Path(sys.argv[1]).write_text(text.replace("[profiles]\n", f"[profiles]\nllm = [{names}]\n"))
+          PY
+          DUPLEX_MODELS_LOCK="$lock" uv run duplex models pull --profile llm
       - name: Cache the CI models
+        if: runner.os == 'Linux'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/duplex/models
           key: models-ci-${{ hashFiles('config/models.lock.toml') }}
       - name: CI models (Silero and Smart Turn, about 11 MB)
+        if: runner.os == 'Linux'
         run: uv run duplex models pull --profile ci
       - name: Start LiveKit and Jaeger
-        if: inputs.livekit
+        if: inputs.livekit && runner.os == 'Linux'
         run: make infra-up
       - name: Run it
         run: |
@@ -84,13 +127,19 @@ jobs:
             echo "repeat must be a number from 1 to 200, not '$REPEAT'" >&2
             exit 2
           fi
+          if [ "$RUNNER_OS" = macOS ] && [ "$LIVEKIT" = true ]; then
+            echo "there is no LiveKit on a Mac: it needs Docker" >&2
+            exit 2
+          fi
           if [ "$KIND" = soak ] && [ "$LIVEKIT" != true ]; then
             echo "a soak needs livekit=true" >&2
             exit 2
           fi
           # Split as a shell would, without running anything.
           python3 -c 'import os, shlex; print("\n".join(shlex.split(os.environ["WHAT"])))' > "$RUNNER_TEMP/words"
-          mapfile -t words < "$RUNNER_TEMP/words"
+          # Not mapfile: a Mac's bash is too old for it.
+          words=()
+          while IFS= read -r word; do words+=("$word"); done < "$RUNNER_TEMP/words"
 
           server=""
           trap 'if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi' EXIT
@@ -100,7 +149,7 @@ jobs:
             # A missing server fails the livekit tests instead of skipping them.
             export DUPLEX_REQUIRE_LIVEKIT=1
           fi
-          if [ "$KIND" != tests ] && [ "$LIVEKIT" = true ]; then
+          if [ "$KIND" != tests ] && [ "$KIND" != netem ] && [ "$LIVEKIT" = true ]; then
             eval "$(sh infra/ports.sh)"
             # The day every suite is written for.
             export CLINIC_TODAY=2026-11-02
@@ -115,9 +164,13 @@ jobs:
           failed=0
           for i in $(seq 1 "$REPEAT"); do
             if [ "$KIND" = eval ]; then
-              command=(uv run duplex-eval run --engines fake --transport "$transport" --out "$out/run-$i" "${words[@]}")
+              command=(uv run duplex-eval run --engines fake --transport "$transport" --out "$out/run-$i")
+              if [ "$RUNNER_OS" = macOS ]; then command+=(--slowdown 4); fi
+              command+=("${words[@]}")
             elif [ "$KIND" = soak ]; then
               command=(uv run duplex-eval soak --out "$out/run-$i" "${words[@]}")
+            elif [ "$KIND" = netem ]; then
+              command=(env "SUITE=$WHAT" "OUT=$out/run-$i" make eval-netem)
             else
               command=(uv run pytest -q "${words[@]}")
             fi
@@ -142,5 +195,5 @@ jobs:
           path: ${{ runner.temp }}/on-demand
           retention-days: 14
       - name: Stop LiveKit and Jaeger
-        if: always() && inputs.livekit
+        if: always() && inputs.livekit && runner.os == 'Linux'
         run: make infra-down

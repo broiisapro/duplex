@@ -8,6 +8,8 @@ import pytest
 
 from duplex.agent.claims import UNCONFIRMED_CLAIM_TEXT, is_completion_claim
 from duplex.agent.prompts import (
+    _IN_FRENCH,
+    _SYSTEM_PROMPT_TEMPLATE,
     DISCLOSURE_TEXT,
     EMERGENCY_TEXT,
     FILLER_TEXT,
@@ -16,6 +18,7 @@ from duplex.agent.prompts import (
     fixed_texts,
     system_prompt,
 )
+from duplex.tools.read_outs import read_outs
 
 #: The frozen tool registry (interfaces.md §3 / PRD FR-1.16).
 TOOL_NAMES = (
@@ -235,3 +238,32 @@ def test_the_french_emergency_text_sends_the_caller_to_emergency_services() -> N
     text = fixed_texts("fr").emergency
     for part in ("Raccrochez", "911", "urgence", "conseil médical"):
         assert part in text
+
+
+def test_every_french_passage_replaces_exactly_one_english_one() -> None:
+    for english, _ in _IN_FRENCH:
+        assert _SYSTEM_PROMPT_TEMPLATE.count(english) == 1, english
+
+
+def test_the_french_prompt_has_the_same_rules_and_french_examples() -> None:
+    french = system_prompt(TODAY, language="fr")
+    assert "Today is mardi 20 octobre 2026 (2026-10-20)" in french
+    assert fixed_texts("fr").emergency in french
+    assert EMERGENCY_TEXT not in french
+    assert all(tool in french for tool in TOOL_NAMES)
+    say = read_outs("fr")
+    booking = "an Acupuncture with Yusuf Adeyemi on Thursday, October 22 at 3:30 PM"
+    later = "an Acupuncture with Yusuf Adeyemi on Friday, October 23 at 12:00 PM"
+    cancellation = f"cancel the{booking.removeprefix('an')}"
+    for sentence in (
+        say.book(booking),
+        say.done(booking, cancelled=False),
+        say.cancel(cancellation),
+        say.move(later, cancellation),
+    ):
+        assert sentence is not None
+        assert sentence in french
+
+
+def test_other_languages_get_the_english_prompt() -> None:
+    assert system_prompt(TODAY, language="de") == system_prompt(TODAY, language="en") == PROMPT

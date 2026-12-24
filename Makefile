@@ -11,7 +11,7 @@ SCHEMA_BANNER = /* This file is produced by make schemas from schemas/*.json; do
 
 .DEFAULT_GOAL := setup
 
-.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency bench-s2s bench-lk-agents bench-speculative _eval-run schemas schemas-check
+.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency eval-netem bench-s2s bench-lk-agents bench-speculative _eval-run schemas schemas-check
 
 # Install the Python workspace and the web app.
 setup:
@@ -149,6 +149,12 @@ bench-s2s bench-lk-agents bench-speculative:
 
 # The `ci` suite is the fake-engine gate; it owns its own infra and clinic.
 eval-ci: e2e-fake
+
+# A suite's calls from a container with a bad network (no loss, 2 % and 5 % loss,
+# 80 ms delay), with the fake engines: make eval-netem, or with SUITE=ci. Needs
+# Docker; see infra/netem/README.md. The script reads SUITE and OUT itself.
+eval-netem:
+	@sh infra/netem/run.sh
 
 # Internal: one real-engine suite run. `SUITE`, `SESSIONS` and `OUT` are set by
 # `eval-full`.
