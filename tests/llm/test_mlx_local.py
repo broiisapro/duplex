@@ -8,6 +8,8 @@ import asyncio
 import json
 import threading
 import time
+from collections.abc import Callable
+from typing import Any, cast
 
 import pytest
 
@@ -25,6 +27,7 @@ from duplex.core.types import (
 from duplex.llm.mlx_local import (
     MLXLocalProvider,
     _common_prefix_len,
+    _Finished,
     _to_chat_message,
     _to_chat_tool,
     _TokenBridge,
@@ -156,6 +159,47 @@ async def test_bridge_fail_jumps_the_queue() -> None:
     error = RuntimeError("boom")
     bridge.fail(error)
     assert await bridge.get() is error
+
+
+# --- tool call numbers -------------------------------------------------------
+
+
+class _SayingProvider(MLXLocalProvider):
+    """The real provider with the model replaced by one fixed tool call."""
+
+    def _generate(self, pair: Any, **kwargs: Any) -> None:
+        bridge = kwargs["bridge"]
+        bridge.put('<tool_call>{"name": "find_slots", "arguments": {}}</tool_call>')
+        bridge.put(_Finished(prompt_tokens=1, completion_tokens=1, finish_reason="stop"))
+
+
+class _InlineHost:
+    async def submit(self, runner: Callable[[Any], None], **_kwargs: object) -> None:
+        runner(None)
+
+
+async def _call_ids(provider: MLXLocalProvider, messages: list[Message]) -> list[str]:
+    events = await _collect(provider, messages, FIND_SLOTS_TOOLS)
+    return [event.id for event in events if isinstance(event, ToolCallEvent)]
+
+
+async def test_the_same_request_always_gets_the_same_call_id() -> None:
+    """Recordings are found by a hash of the request, which includes call ids."""
+    provider = _SayingProvider(host=cast("Any", _InlineHost()))
+    ask = [Message(role="user", content="Anything on Tuesday?")]
+    assert await _call_ids(provider, ask) == ["call_1"]
+    assert await _call_ids(provider, ask) == ["call_1"]
+
+
+async def test_call_ids_stay_unique_within_a_conversation() -> None:
+    provider = _SayingProvider(host=cast("Any", _InlineHost()))
+    calls = tuple(ToolCall(id=f"call_{n}", name="find_slots", args_json="{}") for n in (1, 4))
+    history = [
+        Message(role="user", content="Anything on Tuesday?"),
+        Message(role="assistant", content="", tool_calls=calls),
+        Message(role="assistant", content="", tool_calls=(ToolCall("other", "end_call", "{}"),)),
+    ]
+    assert await _call_ids(provider, history) == ["call_5"]
 
 
 # --- real model (mlx marker, GPU lock) --------------------------------------
