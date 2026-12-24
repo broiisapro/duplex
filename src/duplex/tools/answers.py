@@ -10,7 +10,8 @@ can't know what was asked, which goes wrong in three ways:
 * "Four thirty works. Yes." sounds like a yes, but not to two o'clock. An answer
   that names another service, date, day, time or practitioner never counts, and
   neither does one that asks for "next week" or "the other one".
-* "Leave it, that's fine." sounds like a yes, but not to cancelling or moving.
+* "Leave it, that's fine." and "Sure, I'll be there." sound like a yes, but not to
+  cancelling or moving. There, a yes may hold nothing but agreement.
 """
 
 from __future__ import annotations
@@ -95,6 +96,61 @@ _SOMETHING_ELSE: Final = re.compile(
 _KEEP_IT: Final = re.compile(
     r"\b(?:keep|keeping|leave|leaving|as (?:it|they) (?:is|are)|let it (?:stand|be)|stays?"
     r"|(?:i'll|i will|i'm|i am)(?: still)? (?:come|coming|be there))\b"
+)
+#: All the words that a yes to a cancellation or a move may have, besides the change itself.
+_AGREEMENT: Final = frozenset(
+    [
+        "yes",
+        "yeah",
+        "yep",
+        "yup",
+        "sure",
+        "okay",
+        "alright",
+        "right",
+        "correct",
+        "absolutely",
+        "definitely",
+        "agreed",
+        "confirm",
+        "confirmed",
+        "of",
+        "course",
+        "please",
+        "do",
+        "go",
+        "ahead",
+        "so",
+        "that",
+        "that's",
+        "this",
+        "it",
+        "it's",
+        "is",
+        "the",
+        "one",
+        "i",
+        "for",
+        "me",
+        "with",
+        "and",
+        "now",
+        "let's",
+        "fine",
+        "good",
+        "great",
+        "perfect",
+        "works",
+        "sounds",
+        "would",
+        "be",
+        "all",
+        "thanks",
+        "thank",
+        "you",
+        "very",
+        "much",
+    ]
 )
 #: "with me" is about the caller, not about a practitioner.
 _NOT_A_NAME: Final = frozenset(
@@ -182,7 +238,17 @@ def agrees(answer: str, change: Change, *, cancels: bool, moves_from: Change | N
     if repeated:
         # Judge what's left without the repeated change, and never accept a question.
         return "?" not in answer and _is_yes(", ".join(kept))
+    if (cancels or moves_from is not None) and not all(_only_agrees(c, change) for c in kept):
+        return False
     return _is_yes(answer)
+
+
+def _only_agrees(clause: str, change: Change) -> bool:
+    """Whether ``clause`` holds nothing but agreement and the words of ``change``."""
+    for pattern in (*_DATES, *_TIMES, re.compile(rf"\b{_WEEKDAY}\b")):
+        clause = pattern.sub(" ", clause)
+    named = {*change.practitioner.split(), *change.service.split(), *_AROUND_A_TIME}
+    return set(clause.split()) <= _AGREEMENT | named
 
 
 def says_it_works(answer: str, change: Change) -> bool:
