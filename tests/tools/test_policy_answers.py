@@ -245,3 +245,76 @@ def test_a_refusal_without_a_read_back_says_what_to_read(searched: ToolPolicy) -
     )
     assert (refused.allowed, refused.code) == (False, "no_readback")
     assert "an Initial Assessment with Dana Whitfield on Wednesday" in (refused.message or "")
+
+
+# -- a proposal the caller never heard -----------------------------------------
+
+
+def propose(policy: ToolPolicy, tool: str, number: int, when: str) -> None:
+    summary = f"an Initial Assessment with Priya Chandrasekhar on {when}"
+    policy.observe(tool, {}, {"proposal_id": f"prop_{number}", "summary": summary})
+
+
+def ask_to_confirm(policy: ToolPolicy, number: int, played: str, answer: str) -> str | None:
+    context = TurnContext(played, answer)
+    decision = policy.check("confirm_booking", {"proposal_id": f"prop_{number}"}, context)
+    return None if decision.allowed else decision.code
+
+
+READ_THE_THIRD = (
+    "That's an Initial Assessment with Priya Chandrasekhar on Tuesday, November 3 at 2:00 PM. "
+    "Shall I book it?"
+)
+
+
+@pytest.mark.parametrize("tool", ["find_slots", "propose_booking"])
+@pytest.mark.parametrize(
+    "unspoken",
+    [
+        "Wednesday, November 4 at 2:00 PM",
+        "Tuesday, November 3 at 4:30 PM",
+        "Tuesday, November 10 at 2:00 PM",
+    ],
+)
+def test_a_yes_to_one_proposal_never_confirms_an_unspoken_one(tool: str, unspoken: str) -> None:
+    policy = ToolPolicy()
+    propose(policy, tool, 1, "Tuesday, November 3 at 2:00 PM")
+    propose(policy, tool, 2, unspoken)
+    assert ask_to_confirm(policy, 2, READ_THE_THIRD, "Yes, please.") == "no_readback"
+    assert ask_to_confirm(policy, 1, READ_THE_THIRD, "Yes, please.") is None
+
+
+@pytest.mark.parametrize(
+    "played",
+    [
+        "Shall I look at another day?",
+        "We're open until six on Tuesday. Is that all right?",
+        "An initial assessment takes an hour. Would you like to book one?",
+        "That isn't free. I have half past ten or two o'clock. Shall I book two o'clock?",
+    ],
+)
+def test_a_yes_to_another_question_confirms_nothing(played: str) -> None:
+    policy = ToolPolicy()
+    propose(policy, "find_slots", 1, "Tuesday, November 3 at 2:00 PM")
+    assert ask_to_confirm(policy, 1, played, "Yes, please.") == "no_readback"
+
+
+def test_a_read_back_without_a_date_is_not_enough_for_two_dates() -> None:
+    policy = ToolPolicy()
+    played = (
+        "An Initial Assessment with Priya Chandrasekhar on Tuesday at 2:00 PM. Shall I book it?"
+    )
+    propose(policy, "find_slots", 1, "Tuesday, November 3 at 2:00 PM")
+    assert ask_to_confirm(policy, 1, played, "Yes, please.") is None
+    propose(policy, "find_slots", 2, "Tuesday, November 10 at 2:00 PM")
+    assert ask_to_confirm(policy, 1, played, "Yes, please.") == "no_readback"
+    assert ask_to_confirm(policy, 2, played, "Yes, please.") == "no_readback"
+
+
+def test_may_i_is_not_the_month_of_may() -> None:
+    policy = ToolPolicy()
+    propose(policy, "find_slots", 1, "Tuesday, November 3 at 2:00 PM")
+    read = "An Initial Assessment with Priya Chandrasekhar on Tuesday at 2:00 PM. May I book it?"
+    assert ask_to_confirm(policy, 1, read, "Yes, please.") is None
+    other = read.replace("Tuesday at", "Tuesday, May 4 at")
+    assert ask_to_confirm(policy, 1, other, "Yes, please.") == "no_readback"
