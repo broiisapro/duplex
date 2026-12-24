@@ -141,7 +141,7 @@ async def test_words_after_a_backchannel_in_the_same_turn_still_count(
 ) -> None:
     """ "mm hm", a short breath, then a real sentence: the caller gets an answer."""
     harness = make_harness(
-        transcripts=["hello", "mm hm actually wait"],
+        transcripts=["hello", "mm hm mm hm actually wait"],
         scripts=[reply(LONG_REPLY), reply("Of course.")],
         detector_probabilities=(1.0, 0.0),
         endpointer_config=EndpointerConfig(max_silence_ms=1000),
@@ -159,6 +159,6 @@ async def test_words_after_a_backchannel_in_the_same_turn_still_count(
     await talk(harness, 30)
     await harness.run_until(lambda: harness.session.turns_committed == 2)
     assert harness.session.bargeins_confirmed == 1
-    assert user_turns(harness) == ["hello", "mm hm actually wait"]
+    assert user_turns(harness) == ["hello", "mm hm mm hm actually wait"]
     await harness.run_until(lambda: bool(frames_for_turn(harness, 2)), max_steps=100)
     await harness.close()

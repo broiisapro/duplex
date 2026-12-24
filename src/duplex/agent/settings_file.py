@@ -66,6 +66,10 @@ DEFAULT_CONFIG_PATH: Final[Path] = Path(__file__).resolve().parents[3] / "config
 _DEFAULT_SESSION: Final = SessionConfig()
 
 
+#: The most audio or silence that may be added at either edge of a turn.
+MAX_EDGE_MS: Final = 1000
+
+
 class ConfigFileError(ValueError):
     """The agent configuration file is missing, malformed or invalid."""
 
@@ -76,6 +80,8 @@ class ASRSettings:
 
     partial_cadence_ms: int = 300
     max_turn_seconds: float = 15.0
+    preroll_ms: int = 300
+    tail_pad_ms: int = 300
 
     def __post_init__(self) -> None:
         if self.partial_cadence_ms <= 0:
@@ -84,6 +90,10 @@ class ASRSettings:
         if self.max_turn_seconds <= 0:
             msg = f"max_turn_seconds must be positive (got {self.max_turn_seconds})"
             raise ValueError(msg)
+        for name, value in (("preroll_ms", self.preroll_ms), ("tail_pad_ms", self.tail_pad_ms)):
+            if not 0 <= value <= MAX_EDGE_MS:
+                msg = f"{name} must be in [0, {MAX_EDGE_MS}] (got {value})"
+                raise ValueError(msg)
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,7 +250,7 @@ _SECTION_KEYS: Final[Mapping[str, frozenset[str]]] = {
         }
     ),
     "playback": frozenset({"lookahead_ms", "max_chunks"}),
-    "asr": frozenset({"partial_cadence_ms", "max_turn_seconds"}),
+    "asr": frozenset({"partial_cadence_ms", "max_turn_seconds", "preroll_ms", "tail_pad_ms"}),
     "llm": frozenset({"model", "max_tokens", "temperature", "top_p"}),
     "tts": frozenset({"voice", "clause_min_words", "first_chunk_max_words"}),
 }
@@ -353,7 +363,7 @@ def load_agent_config(
     asr = _build_asr(asr_values, resolved)
     llm = _build_llm(llm_values, resolved)
     tts = _build_tts(tts_values, resolved)
-    session = _build_session(session_typed, playback, tts, resolved)
+    session = _build_session(session_typed, playback, asr, tts, resolved)
 
     return AgentFileConfig(
         vad=vad,
@@ -474,7 +484,15 @@ def _build_playback(values: Mapping[str, Any], path: Path) -> PlaybackSettings:
 
 def _build_asr(values: Mapping[str, Any], path: Path) -> ASRSettings:
     typed = _typed_section(
-        "asr", values, {"partial_cadence_ms": int, "max_turn_seconds": float}, path
+        "asr",
+        values,
+        {
+            "partial_cadence_ms": int,
+            "max_turn_seconds": float,
+            "preroll_ms": int,
+            "tail_pad_ms": int,
+        },
+        path,
     )
     try:
         return ASRSettings(**typed)
@@ -514,6 +532,7 @@ def _build_tts(values: Mapping[str, Any], path: Path) -> TTSSettings:
 def _build_session(
     values: Mapping[str, Any],
     playback: PlaybackSettings,
+    asr: ASRSettings,
     tts: TTSSettings,
     path: Path,
 ) -> SessionConfig:
@@ -535,6 +554,7 @@ def _build_session(
         teardown_budget_ms=values.get("teardown_budget_ms", _DEFAULT_SESSION.teardown_budget_ms),
         playback_lookahead_ms=playback.lookahead_ms,
         chunk_queue_max=playback.max_chunks,
+        preroll_ms=asr.preroll_ms,
         voice=tts.voice,
         today_iso=today_iso or None,
     )
