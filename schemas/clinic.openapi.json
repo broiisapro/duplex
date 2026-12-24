@@ -1063,6 +1063,22 @@
               "description": "The caller's question.",
               "title": "Q"
             }
+          },
+          {
+            "description": "Language of the answers, not of the question.",
+            "in": "query",
+            "name": "lang",
+            "required": false,
+            "schema": {
+              "default": "en",
+              "description": "Language of the answers, not of the question.",
+              "enum": [
+                "en",
+                "fr"
+              ],
+              "title": "Lang",
+              "type": "string"
+            }
           }
         ],
         "responses": {

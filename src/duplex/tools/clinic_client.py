@@ -27,7 +27,7 @@ import httpx
 from duplex.core.types import ToolError
 from duplex.tools.answers import spoken_day, spoken_time
 from duplex.tools.french import in_english
-from duplex.tools.questions import asked_topics, faq_question, spoken_answer
+from duplex.tools.questions import asked_topics, faq_question, french_answer, spoken_answer
 from duplex.tools.read_outs import FrenchReadOuts, read_outs
 from duplex.tools.registry import TOOL_NAMES, tool_specs
 
@@ -402,15 +402,19 @@ class ClinicClient:
 
     async def _clinic_faq(self, args: dict[str, Any]) -> dict[str, Any]:
         query = _required_string(args, "clinic_faq", "q")
+        lang = {"lang": "fr"} if self._french else {}
+        say = french_answer if self._french else spoken_answer
         if topics := asked_topics(query):
             answers = []
             for topic in topics[:_MAX_FAQ_MATCHES_RETURNED]:
-                found = await self._request("GET", "/faq", params={"q": faq_question(topic)})
+                question = {"q": faq_question(topic), **lang}
+                found = await self._request("GET", "/faq", params=question)
                 if found.get("answer"):
-                    answers.append(spoken_answer(topic, str(found["answer"]), query))
+                    answers.append(say(topic, str(found["answer"]), query))
             if answers:
                 return {"query": query, "read_out": " ".join(answers), "next_step": _ANSWER_IT}
-        faq = await self._request("GET", "/faq", params={"q": query})
+        # The clinic's keywords are English; a French question has to name a known topic.
+        faq = {} if self._french else await self._request("GET", "/faq", params={"q": query})
         # "Can I bring my dog?" isn't answered by what to bring; that topic was ruled out above.
         matches = [m for m in faq.get("matches") or [] if m.get("id") != "what_to_bring"]
         if not matches or matches[0].get("score", 0.0) < _SURE_FAQ_SCORE:

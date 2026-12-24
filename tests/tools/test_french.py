@@ -13,6 +13,7 @@ from duplex.core.types import ToolError
 from duplex.tools.clinic_client import ClinicClient
 from duplex.tools.french import in_english, read_back
 from duplex.tools.policy import PolicyDecision, ToolPolicy, TurnContext
+from duplex.tools.questions import asked_topics, asks_only_about_the_clinic
 
 TODAY = date(2026, 10, 18)  # a Sunday; Tuesday is the 20th
 OLD = "Initial Assessment with Priya Chandrasekhar on Tuesday, November 3 at 2:00 PM"
@@ -259,3 +260,75 @@ async def test_free_times_are_offered_in_french(clinic: ClinicClient) -> None:
     assert taken["read_out"].startswith("Cette heure n'est pas libre. J'ai ")
     with pytest.raises(ToolError):
         await clinic.call("find_slots", {**search, "day": "un de ces jours"})
+
+
+@pytest.mark.parametrize(
+    ("asked", "topic"),
+    [
+        ("Quelles sont vos heures d'ouverture ?", "hours"),
+        ("Êtes-vous ouverts le samedi ?", "hours"),
+        ("À quelle heure est-ce que vous fermez ?", "hours"),
+        ("Où êtes-vous situés ?", "location"),
+        ("C'est quoi votre adresse ?", "location"),
+        ("Est-ce qu'il y a du stationnement ?", "parking"),
+        ("Combien coûte un massage sportif ?", "prices"),
+        ("Quels sont vos tarifs ?", "prices"),
+        ("Est-ce que vous acceptez les assurances ?", "direct_billing"),
+        ("Qu'est-ce que je dois apporter ?", "what_to_bring"),
+        ("Quelle est votre politique d'annulation ?", "cancellation_policy"),
+        ("Comment se passe la première visite ?", "first_visit"),
+        ("Est-ce accessible en fauteuil roulant ?", "accessibility"),
+        ("Qui travaille à la clinique ?", "practitioners"),
+        ("Quels services offrez-vous ?", "services"),
+        ("Est-ce que c'est une vraie clinique ?", "real_clinic"),
+        ("Comment est-ce que je peux payer ?", "payment"),
+        ("Quel est votre numéro de téléphone ? Votre numéro, s'il vous plaît.", "contact"),
+    ],
+)
+async def test_a_clinic_question_gets_the_clinics_french_answer(
+    clinic: ClinicClient, asked: str, topic: str
+) -> None:
+    assert asked_topics(asked) == (topic,)
+    assert asks_only_about_the_clinic(asked)
+    said = (await clinic.call("clinic_faq", {"q": asked}))["read_out"]
+    assert not {"the", "is", "are", "and", "you"} & set(said.lower().split())
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Je voudrais un massage sportif vendredi à dix heures.",
+        "Avez-vous une place mardi ?",
+        "Avez-vous quelque chose de libre demain matin ?",
+        "Oui, s'il vous plaît.",
+        "Non, plutôt mercredi.",
+        "Je dois annuler mon rendez-vous.",
+        "Pouvez-vous déplacer mon rendez-vous à jeudi ?",
+        "C'est pour mon épaule.",
+    ],
+)
+def test_a_request_for_an_appointment_is_no_clinic_question(said: str) -> None:
+    assert asked_topics(said) == ()
+    assert not asks_only_about_the_clinic(said)
+
+
+async def test_only_the_price_that_was_asked_for(clinic: ClinicClient) -> None:
+    one = await clinic.call("clinic_faq", {"q": "Combien coûte un massage sportif ?"})
+    assert one["read_out"] == "Massage sportif : 120 dollars, avant taxes."
+    both = await clinic.call("clinic_faq", {"q": "Combien coûte un massage ?"})
+    assert "120 dollars" in both["read_out"]
+    assert "105 dollars" in both["read_out"]
+    assert "145" not in both["read_out"]
+
+
+async def test_the_agent_says_when_the_clinic_has_no_answer(clinic: ClinicClient) -> None:
+    assert asks_only_about_the_clinic("Avez-vous une piscine ?")
+    found = await clinic.call("clinic_faq", {"q": "Avez-vous une piscine ?"})
+    assert found["read_out"] == "Désolée, je n'ai pas d'information à ce sujet."
+    assert found["answer"] is None
+
+
+def test_a_question_with_a_wish_is_left_to_the_model() -> None:
+    assert not asks_only_about_the_clinic(
+        "Avez-vous du stationnement ? Et je voudrais un rendez-vous mardi."
+    )

@@ -15,12 +15,22 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from datetime import date
 from typing import Final
 
 from duplex.asr.normalize import normalize_en
 from duplex.tools.answers import Change
 
-__all__ = ["agrees_in_french", "in_english", "read_back", "service_in_french", "time_in_french"]
+__all__ = [
+    "agrees_in_french",
+    "claim_in_english",
+    "day_in_french",
+    "in_english",
+    "plain_words",
+    "read_back",
+    "service_in_french",
+    "time_in_french",
+]
 
 #: English name: the French one with "un"/"une", and with "le"/"la"/"l'".
 _SERVICES: Final[dict[str, tuple[str, str]]] = {
@@ -67,6 +77,11 @@ def _plain(text: str) -> str:
     )
     plain = "".join(c for c in letters if not unicodedata.combining(c))
     return re.sub(r"[\s'\u2019\u00a0-]+", " ", plain).strip()
+
+
+def plain_words(text: str) -> str:
+    """Lower-case words without accents and punctuation."""
+    return re.sub(r"[^a-z0-9]+", " ", _plain(text)).strip()
 
 
 def _number_words() -> dict[str, int]:
@@ -198,6 +213,12 @@ def time_in_french(hour: int, minute: int) -> str:
     return f"{hour} heure{'s' if hour > 1 else ''}" + (f" {minute:02d}" if minute else "")
 
 
+def day_in_french(day: date) -> str:
+    """ "mardi 20 octobre"."""
+    month = list(_MONTHS.values())[day.month - 1]
+    return f"{list(_WEEKDAYS.values())[day.weekday()]} {'1er' if day.day == 1 else day.day} {month}"
+
+
 def service_in_french(name: str, *, definite: bool = False) -> str:
     """ "Sports Massage" as "un massage sportif", or "le massage sportif"."""
     known = _SERVICES.get(name)
@@ -282,7 +303,7 @@ def agrees_in_french(
     """
     if "?" in answer:
         return False
-    said = re.sub(r"[^a-z0-9]+", " ", _plain(answer)).strip()
+    said = plain_words(answer)
     # "avec plaisir" and "pas de problème" must go before "avec" and "pas" are read.
     rest, yes = _YES.subn(" ", said)
     if change.differs(normalize_en(in_english(rest, by_caller=True))):
@@ -300,3 +321,79 @@ def agrees_in_french(
         rest = re.sub(rf"\b(?:un |une )?(?:{name}|massage)\b", " ", rest)
     words = set(_AROUND.sub(" ", rest).split())
     return yes > 0 and words <= _FILLER | set(_plain(change.practitioner).split())
+
+
+_BOOKED: Final = r"(?:reserve|confirme|inscrit|note|planifie|enregistre)e?s?"
+_DONE: Final = r"(?:fait|regle|termine|complete|effectue)e?s?"
+_MOVED: Final = r"(?:deplace|change|reporte|modifie)e?s?"
+_ADVERBS: Final = r"(?: (?:maintenant|bien|deja|tout|donc))*"
+#: Only these forms, with their accents, can claim in French that something is done.
+_MAY_CLAIM: Final = re.compile(
+    r"\b(?:r[ée]serv[ée]|confirm[ée]|inscrit|not[ée]|planifi[ée]|enregistr[ée]|annul[ée]|d[ée]plac[ée]"
+    r"|chang[ée]|report[ée]|modifi[ée]|(?:c'est|est) (?:fait|r[ée]gl[ée]|termin[ée])|tout est (?:pr[êe]t|en ordre))"
+    r"(?:e?s?)\b(?!r)",
+    re.IGNORECASE,
+)
+_FRENCH_WORD: Final = re.compile(
+    r"\b(?:c est|est|ete|j ai|je|l ai|vous etes|votre|vos|le|la|rendez vous|avec|tout)\b"
+)
+_CLAIM_WORDS: Final[tuple[tuple[str, str], ...]] = (
+    # Not done, or not yet: "n'est pas encore réservé", "je n'ai pas pu annuler".
+    (
+        r"\bn (?:est|a|ai|avez|etes|ont|sont) (?:pas|plus|jamais)(?: encore)?(?: ete| pu)?\b",
+        "is not",
+    ),
+    (r"\b(?:pas|jamais) encore\b", "not"),
+    (r"\b(?:je vais|je peux|je pourrais|je voudrais|on va|nous allons)\b", "i will"),
+    (
+        r"\b(?:une fois|des|quand|lorsque|si|avant)\b(?= (?:que|vous|c est|ce sera|votre|le))",
+        "once you confirm",
+    ),
+    (rf"\b(?:je l|nous l|on l) (?:ai|avons|a){_ADVERBS} {_BOOKED}\b", "i've booked it"),
+    (
+        rf"\b(?:je l|nous l|on l) (?:ai|avons|a){_ADVERBS} (?:annulee?|cancel)\b",
+        "i've cancelled it",
+    ),
+    (rf"\b(?:je l|nous l|on l) (?:ai|avons|a){_ADVERBS} {_MOVED}\b", "i've moved it"),
+    (rf"\b(?:j ai|nous avons|on a){_ADVERBS} {_BOOKED}\b", "i've booked"),
+    (rf"\b(?:j ai|nous avons|on a){_ADVERBS} (?:annule|cancel)\b", "i've cancelled"),
+    (rf"\b(?:j ai|nous avons|on a){_ADVERBS} {_MOVED}\b", "i've moved"),
+    (rf"\bvous etes{_ADVERBS} {_BOOKED}\b", "you're booked"),
+    (rf"\bvous avez{_ADVERBS} (?:un|votre) rendez vous{_ADVERBS} {_BOOKED}\b", "you're booked"),
+    (rf"\bc est{_ADVERBS} {_BOOKED}\b", "it's booked"),
+    (rf"\bc est{_ADVERBS} (?:annulee?|cancel)\b", "it's cancelled"),
+    (rf"\bc est{_ADVERBS} {_MOVED}\b", "it's moved"),
+    (rf"\bc est{_ADVERBS} {_DONE}\b", "it's done"),
+    (r"\btout est (?:pret|en ordre|regle|fait|confirme|reserve)\b", "you're all set"),
+    (rf"\b(?:est|(?:a|ont)(?: bien)? ete|sont){_ADVERBS} {_BOOKED}\b", "is booked"),
+    (rf"\b(?:est|(?:a|ont)(?: bien)? ete|sont){_ADVERBS} (?:annulee?s?|cancel)\b", "is cancelled"),
+    (rf"\b(?:est|(?:a|ont)(?: bien)? ete|sont){_ADVERBS} {_MOVED}\b", "is moved"),
+    (rf"\b(?:est|a(?: bien)? ete){_ADVERBS} {_DONE}\b", "is done"),
+    (r"\b(?:votre|vos)\b", "your"),
+    (r"\b(?:nouveau |ancien )?rendez vous\b", "appointment"),
+    (r"\breservation\b", "booking"),
+    (r"\bannulation\b", "cancellation"),
+    (rf"^{_BOOKED}(?=[.!, ]|$)", "it's booked"),
+    (r"^(?:annulee?|cancel)(?=[.!]|$)", "it's cancelled"),
+    (
+        r"\b(?:le|la|l) (?=(?:appointment|booking|cancellation|initial|vestibular|sports|therapeutic|follow|acup))",
+        "the ",
+    ),
+)
+
+
+def claim_in_english(sentence: str) -> str:
+    """A French sentence that may say something is booked or cancelled, in English.
+
+    The guard against untrue claims then judges it like an English one. A sentence
+    without such a word, or one that isn't French, comes back unchanged.
+    """
+    plain = _plain(sentence)
+    if _MAY_CLAIM.search(sentence) is None or _FRENCH_WORD.search(plain) is None:
+        alone = re.fullmatch(rf"(?:{_BOOKED}|annulee?s?)[ .!]*", plain)
+        if alone is None or plain == sentence.lower().strip():
+            return sentence
+    said = in_english(sentence)
+    for pattern, english in _CLAIM_WORDS:
+        said = re.sub(pattern, english, said)
+    return said
