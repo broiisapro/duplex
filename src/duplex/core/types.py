@@ -169,13 +169,16 @@ class ASREvent:
     """An ASR partial or the single final of a user turn.
 
     ``t_mono_ns`` is the capture time of the last audio frame included in the
-    transcript; ``turn_id`` is the turn the text belongs to.
+    transcript; ``turn_id`` is the turn the text belongs to. ``language`` is
+    the spoken language of a final, such as ``"en"`` or ``"fr"``, and ``None``
+    when the engine does not report one.
     """
 
     kind: ASRKind
     text: str
     t_mono_ns: int
     turn_id: int
+    language: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

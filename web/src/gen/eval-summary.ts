@@ -5,6 +5,10 @@
  */
 export interface EvalSummary {
   /**
+   * SHA-256 of the agent's effective settings, 64 lowercase hex characters; null when the run did not record it.
+   */
+  agent_config_sha256?: string | null;
+  /**
    * Total run wall time, seconds.
    */
   duration_s?: number | null;
