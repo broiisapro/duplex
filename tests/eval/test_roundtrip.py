@@ -141,6 +141,20 @@ def test_a_turn_lasts_until_the_end_of_its_last_frame() -> None:
     assert turn.duration_ms == pytest.approx(1000.0)
 
 
+async def test_a_gap_inside_a_turn_shows_in_the_loud_audio(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Silence in place of 200 ms of voice leaves the turn's length as it was."""
+    record = _livekit_record()
+    record.frames[20:30] = [replace(frame, rms_dbfs=-90.0) for frame in record.frames[20:30]]
+    stats = replace(_stats(t0=1000.0), heard_ms_by_turn={0: 1000.0}, loud_ms_by_turn={0: 1000.0})
+    report = await _livekit_roundtrip(monkeypatch, tmp_path, record, stats)
+    assert report.duration_error == pytest.approx(0.0)
+    assert report.turns[0].sent_loud_ms == pytest.approx(1000.0)
+    assert report.turns[0].received_loud_ms == pytest.approx(800.0)
+    assert report.table()[-1].split()[-3:] == ["1000", "800", "-20.0%"]
+
+
 def test_a_turn_with_unplayed_text_is_interrupted() -> None:
     record = _livekit_record()
     assert not agent_turns_from_record(record, _tone(1000.0))[0].interrupted
@@ -393,7 +407,7 @@ async def test_livekit_real_roundtrip_compares_each_turn_with_what_was_played(
     short = await _livekit_roundtrip(monkeypatch, tmp_path, _livekit_record(), _stats(t0=1250.0))
     assert not short.passed
     assert short.failures[0].reason == "duration off by -20.0%"
-    assert short.table()[-1].split() == ["0", "1250", "1000", "-250", "-20.0%"]
+    assert short.table()[-1].split()[:5] == ["0", "1250", "1000", "-250", "-20.0%"]
 
 
 async def test_silence_around_the_voice_is_not_missing_audio(

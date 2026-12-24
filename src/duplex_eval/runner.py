@@ -204,6 +204,8 @@ class SessionRuntimeStats:
     played_ms_by_turn: dict[int, float] = field(default_factory=dict)
     #: The same without the silence before and after the voice.
     heard_ms_by_turn: dict[int, float] = field(default_factory=dict)
+    #: Only the audible frames, so without the pauses inside the turn either.
+    loud_ms_by_turn: dict[int, float] = field(default_factory=dict)
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> SessionRuntimeStats:
@@ -233,6 +235,11 @@ class SessionRuntimeStats:
                 int(turn["turn_id"]): float(turn["heard_ms"])
                 for turn in payload.get("turns") or []
                 if "heard_ms" in turn
+            },
+            loud_ms_by_turn={
+                int(turn["turn_id"]): float(turn["loud_ms"])
+                for turn in payload.get("turns") or []
+                if "loud_ms" in turn
             },
             loop_lag_p99_ms=float(payload.get("loop_lag_p99_ms", 0.0)),
             rss_mb=float(payload.get("rss_mb", 0.0)),

@@ -31,7 +31,7 @@ import asyncio
 import json
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
@@ -101,6 +101,9 @@ class TurnAudio:
     span_ms: float | None = None
     #: Part of the text was never played, because the caller spoke over it.
     interrupted: bool = False
+    #: Audible audio received, and the server's count of what it sent.
+    loud_ms: float | None = None
+    sent_loud_ms: float | None = None
 
     @property
     def duration_ms(self) -> float:
@@ -122,6 +125,10 @@ class TurnCheck:
     duration_error: float | None = None
     ok: bool = True
     reason: str | None = None
+    #: Audible audio without the pauses. A gap inside a turn shows only here,
+    #: since silence in place of voice doesn't change the turn's length.
+    received_loud_ms: float | None = None
+    sent_loud_ms: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,14 +153,21 @@ class RoundtripReport:
 
     def table(self) -> list[str]:
         """What was sent and heard, in ms, for every turn with a reference."""
-        rows = [f"{'turn':>4} {'sent':>8} {'heard':>8} {'diff':>7} {'error':>7}"]
+        rows = [
+            f"{'turn':>4} {'sent':>8} {'heard':>8} {'diff':>7} {'error':>7} "
+            f"{'loud sent':>10} {'heard':>6} {'error':>7}"
+        ]
         for turn in self.turns:
             if turn.expected_ms is None or turn.duration_error is None:
                 continue
             name = "-" if turn.turn_id is None else str(turn.turn_id)
+            sent, got = turn.sent_loud_ms, turn.received_loud_ms
+            loud = ""
+            if sent and got is not None:
+                loud = f"{sent:>10.0f} {got:>6.0f} {(got - sent) / sent:>+7.1%}"
             rows.append(
                 f"{name:>4} {turn.expected_ms:>8.0f} {turn.received_ms:>8.0f} "
-                f"{turn.received_ms - turn.expected_ms:>+7.0f} {turn.duration_error:>+7.1%}"
+                f"{turn.received_ms - turn.expected_ms:>+7.0f} {turn.duration_error:>+7.1%} {loud}"
             )
         return rows if len(rows) > 1 else []
 
@@ -309,6 +323,12 @@ def agent_turns_from_record(
                 start_ns=group_runs[0][2],
                 span_ms=(group_runs[-1][3] - group_runs[0][2]) / 1_000_000.0,
                 interrupted=any(payload.get("played") is False for payload in chunks),
+                loud_ms=sum(
+                    frame.n_samples * 1000.0 / frame.sample_rate
+                    for frame in frames
+                    if frame.rms_dbfs > silence_dbfs
+                    and any(s_ns <= frame.t_ns < e_ns for _s, _e, s_ns, e_ns in group_runs)
+                ),
             )
         )
     return turns
@@ -408,6 +428,8 @@ async def evaluate(
                 duration_error=error,
                 ok=not reasons,
                 reason="; ".join(reasons) or None,
+                received_loud_ms=turn.loud_ms,
+                sent_loud_ms=turn.sent_loud_ms,
             )
         )
         references.append(turn.text)
@@ -649,8 +671,10 @@ async def run_roundtrip(
                 (utterance.first_sample_ns for utterance in record.utterances),
                 default=None,
             )
+            sent_loud = stats.loud_ms_by_turn if stats is not None else {}
             for turn in call_turns:
-                turns.append(turn)
+                loud_ms = sent_loud.get(turn.turn_id) if turn.turn_id is not None else None
+                turns.append(replace(turn, sent_loud_ms=loud_ms))
                 opening = caller_speech_ns is not None and turn.start_ns < caller_speech_ns
                 if opening:
                     # The disclosure starts as soon as the server session
