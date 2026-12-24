@@ -46,6 +46,11 @@ function sendClientEvent(body: ClientEventBody): void {
   }
 }
 
+/** The box stays ticked from one call to the next, but each new call has to be told. */
+function sendStandingConsent(): void {
+  if (state.recording) sendClientEvent({ type: "consent.update", recording: true });
+}
+
 function describeFailure(error: unknown): string {
   if (error instanceof SessionCapacityError) {
     return error.message;
@@ -66,6 +71,7 @@ async function startSession(): Promise<void> {
     });
     window.__duplexMock = mockRoom;
     mockRoom.start();
+    sendStandingConsent();
     return;
   }
 
@@ -85,6 +91,7 @@ async function startSession(): Promise<void> {
       return;
     }
     connection = joining;
+    sendStandingConsent();
   } catch (error) {
     if (ticket !== sessionTicket) return;
     apply({ type: "failed", message: describeFailure(error) });

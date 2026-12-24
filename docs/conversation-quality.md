@@ -26,6 +26,47 @@ That isn't a fair measure of new sentences; 35 is.
 - **Old illnesses still end the call**, as before: "I had a stroke last year",
   "No, no chest pain, just the shoulder".
 
+## December 2026: live model, main at 07e496d
+
+24 December, 15:52 to 16:14, on the same Mac (Qwen3-4B, seed 1234). Speech recognition and
+the voice were fakes, as before. The Mac was very busy: load average 66 to 141.
+
+**36 of 36 calls passed.** Every scenario of the `ci` suite, 3 times each. The four other
+clinic questions of the `full` suite (`faq_direct_billing`, `faq_location`, `faq_prices`,
+`faq_what_to_bring`) passed 12 of 12. No call was repeated, and none ended with a wrong booking.
+
+| Run | Calls passed |
+|---|---|
+| Before the booking fixes | 15 of 36 |
+| First fixes | 25 |
+| All fixes, as in the section below | 31 |
+| Main plus #275 and #277 | 32 |
+| Main plus #275, #288 and #289 | 32 |
+| Main at 07e496d, nothing added | 36 |
+
+What changed since the section below:
+
+- **A yes that comes in two pieces counts.** A pause split "Wednesday at one works." from "Yes,
+  please.", and the check only saw a silent turn in between (`interrupt_changes_day`).
+- **An "mm-hm" doesn't cut the read-back off** any more (`backchannel_during_readback`).
+- **Days are read in the caller's words.** The model turned "next Wednesday" into a wrong date
+  (`booking_specific_time`, 0 of 3 in one run).
+- **Clinic questions are looked up before the model speaks**, and the clinic's answer is said word
+  for word. Without that, the model made up addresses and prices: 6 of 18.
+
+What 36 of 36 doesn't show:
+
+- **The model still forgets to book now and then.** The same 36 calls on GitHub's Macs, with main at
+  30d695b plus #331 and #347, gave 35 of 36 (runs 51663681041, 51663684532 and 51663688248). In the one
+  that failed, the caller said "Two o'clock would be perfect.", and the model answered "Yes." without
+  booking anything. The caller hung up without an appointment.
+- **`echo_leak_booking_flow` was easier than it looks**, here and in every run below. The test only
+  played the agent's greeting back into the call, not its later answers.
+- **The calls were slow.** The agent's first words came 3.3 s after the caller's last ones (median of 99
+  turns; 95th percentile 6.7 s), at this load.
+- Real callers don't speak in the scenarios' words. In 39 short text calls with other ways of agreeing,
+  37 did the right thing. "That one works." was asked again twice, on purpose: it doesn't say which one.
+
 ## December 2026: live model, with all booking fixes
 
 24 December, the same command and seed as in the baseline further down. The
