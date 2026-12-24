@@ -34,8 +34,10 @@ per-session stats (decision K44).
 from __future__ import annotations
 
 import asyncio
+import atexit
 import contextlib
 import logging
+import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Final
@@ -61,6 +63,25 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+#: How long the process waits for the SDK's last callbacks when it exits.
+_EXIT_GRACE_S: Final = 0.2
+
+
+def _let_sdk_callbacks_finish() -> None:
+    """Keep the interpreter alive until the SDK's native threads have left Python.
+
+    A native thread that wants the interpreter lock once Python has started to
+    shut down is ended on the spot. On Linux that unwinds through the SDK's Rust
+    frames, which aborts the process (exit code 134) after all work was done.
+    Exit hooks run last in, first out. The SDK adds its own, which stops new
+    callbacks, when it is first used and so after this module is imported. This
+    one therefore runs after it, with only running callbacks left to wait for.
+    """
+    time.sleep(_EXIT_GRACE_S)
+
+
+atexit.register(_let_sdk_callbacks_finish)
 
 #: Reliable data-channel topic carrying the agent's server events.
 EVENTS_TOPIC: Final = "duplex.events"
