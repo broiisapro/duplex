@@ -531,7 +531,7 @@ async def test_a_slow_model_is_in_time_on_a_slow_clock(tmp_path: Path) -> None:
     )
     assert result.lines()[0] == "SUITE ci: 1/1 PASS"
     # Nobody can take its times for the agent's.
-    assert result.summary.engines["clock"] == "1.5x slower"
+    assert result.summary.run_id == "ci-s1234-l1-1.5x-slower"
     assert any("slower than real time" in warning for warning in result.warnings)
 
 
