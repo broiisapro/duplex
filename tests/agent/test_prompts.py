@@ -267,3 +267,8 @@ def test_the_french_prompt_has_the_same_rules_and_french_examples() -> None:
 
 def test_other_languages_get_the_english_prompt() -> None:
     assert system_prompt(TODAY, language="de") == system_prompt(TODAY, language="en") == PROMPT
+
+
+def test_the_danger_question_is_one_short_question() -> None:
+    assert fixed_texts().danger_question == "Is anyone in danger right now?"
+    assert fixed_texts("fr").danger_question.endswith("en danger en ce moment ?")

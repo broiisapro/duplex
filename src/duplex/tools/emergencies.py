@@ -137,6 +137,21 @@ _PATTERNS: Final[tuple[str, ...]] = (
     r"\bcpr on\b|overdos(?:ing|ed)|stuck in (?:his|her|my) throat|(?:wont|doesnt|isnt) (?:quit|stop) bleeding"
     r"|doesnt look like (?:hes|shes) breathing|caught fire|(?:need|call|get) the police|kill me if"
     r"|swelling shut|swollen (?:closed|shut)|having the baby(?! (?:in|on|next|this|at))|seeing flashes|smashed under|trapped under",
+    # Pressure on the nerves at the end of the spine: numb where one sits, no control.
+    r"(?:numb\w*|cant feel|no feeling)\b.{0,40}\b(?:between my legs|groin|saddle|bum|seat|inner thighs|insides of my thighs"
+    r"|below (?:my|the) waist|genitals)|(?:between my legs|groin|bum|seat|thighs|below (?:my|the) waist)\b.{0,25}\bnumb"
+    rf"|{_CANT} (?:pee|urinate|go to the (?:toilet|bathroom)|empty my bladder)|(?:able|havent been) to go to the toilet"
+    r"|(?:wet|soiled|peed) myself",
+    r"cant (?:lift|feel|move) (?:either|both|any of) (?:my )?(?:foot|feet|leg|legs|arms?)|both (?:my )?legs have gone weak"
+    r"|cant (?:feel|move) my arms (?:or|and) (?:my )?legs",
+    r"(?:pool|puddle) of blood|blood (?:is )?coming (?:out of|from|through)|blood\b.{0,25}\bwont stop|lost a finger"
+    r"|cough\w* blood",
+    r"\barm (?:just |has |is |suddenly )*(?:went|gone|going) (?:numb|dead|heavy)|cant get my words|(?:gone|going|went) blind"
+    r"|went dark|(?:standing|sitting) on my chest|soaked in sweat|head (?:just )?exploded",
+    r"having (?:one|a seizure|a stroke|a heart attack) (?:right )?now|hes having one\b|keeps falling asleep on me"
+    r"|leg is bent the wrong way|sharp pain again|hurts to breathe and|(?:drank|ate) something from under the sink",
+    r"(?:locked|hiding)\b.{0,25}\b(?:with a gun|gun)|says (?:hes going to|hell) (?:use it|kill)|break(?:ing)? the door down"
+    r"|smoke in (?:the|my|our)|dont trust myself|pills in front of me|lips are gr[ea]y",
     # Someone who may take their own life.
     r"(?:want|wanna|ready|going) to die|wish i (?:was|were) dead|better off dead|no reason to live",
     r"dont want to (?:live|be alive|be here anymore|go on (?:living|like this|anymore)|wake up)|end(?:ing)? (?:my (?:own )?life|it all)",

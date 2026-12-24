@@ -66,6 +66,8 @@ class FixedTexts:
     recording_notice: str
     #: Said instead of a claim that something is booked or cancelled when it isn't.
     unconfirmed_claim: str
+    #: Asked once when the caller mentions an emergency that is past or denied.
+    danger_question: str
 
 
 _FIXED_TEXTS: Final[dict[str, FixedTexts]] = {
@@ -76,6 +78,7 @@ _FIXED_TEXTS: Final[dict[str, FixedTexts]] = {
         emergency=EMERGENCY_TEXT,
         recording_notice=RECORDING_NOTICE,
         unconfirmed_claim=UNCONFIRMED_CLAIM_TEXT,
+        danger_question="Is anyone in danger right now?",
     ),
     "fr": FixedTexts(
         disclosure=(
@@ -91,6 +94,7 @@ _FIXED_TEXTS: Final[dict[str, FixedTexts]] = {
         ),
         recording_notice="Cet appel est maintenant enregistré.",
         unconfirmed_claim="Pour être sûre : ce n'est pas encore fait. Voulez-vous que je le fasse ?",
+        danger_question="Est-ce que quelqu'un est en danger en ce moment ?",
     ),
 }
 
