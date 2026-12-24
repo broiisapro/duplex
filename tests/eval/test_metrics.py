@@ -869,7 +869,9 @@ def test_the_fallback_line_in_place_of_an_answer_is_no_success(chunks: list[str]
         ("$5", "5 dollars"),
         ("$1,000 et 12 \u20ac", "1000 dollars et 12 euros"),
         ("20 %", "20 pour cent"),
-        ("10\u00a0000 ans, 30,000 cerfs", "10000 ans 30000 cerfs"),
+        ("10 000 ans, 30,000 cerfs", "10000 ans 30000 cerfs"),
+        ("10\u00a0000, 10\u202f000 et 10.000", "10000 10000 et 10000"),
+        ("$1,000,000", "1000000 dollars"),
         ("6,5 ou 802.11n en 2009", "6 5 ou 802 11n en 2009"),
         ("", ""),
     ],
@@ -877,6 +879,20 @@ def test_the_fallback_line_in_place_of_an_answer_is_no_success(chunks: list[str]
 def test_normalize_fr(text: str, expected: str) -> None:
     assert normalize_fr(text) == expected
     assert normalize_fr(expected) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("120, 105 dollars", "120 105 dollars"),
+        ("120 , 105", "120 105"),
+        ("120. 105", "120 105"),
+        ("120  105", "120 105"),
+        ("6,5 000", "6 5 000"),
+    ],
+)
+def test_normalize_fr_keeps_separate_numbers_apart(text: str, expected: str) -> None:
+    assert normalize_fr(text) == expected
 
 
 # --- French calls -----------------------------------------------------------
@@ -901,7 +917,10 @@ def _french_record(*replies: str) -> CallRecord:
         ("prices", "Le massage sportif coûte 120 $ et le massage thérapeutique 105 $."),
         ("location", "Nous sommes au 482 Harbourview Lane, à Port Bellemere."),
         ("direct_billing", "Oui, avec les assureurs participants, selon votre contrat."),
-        ("what_to_bring", "Apportez une pièce d’identité et, si vous en avez, l’ordonnance."),
+        (
+            "what_to_bring",
+            "Apportez une pièce d\u2019identité et, si vous en avez, l\u2019ordonnance.",
+        ),
     ],
 )
 def test_a_right_french_answer_passes(name: str, answer: str) -> None:
