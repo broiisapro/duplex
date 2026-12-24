@@ -11,7 +11,7 @@ SCHEMA_BANNER = /* This file is produced by make schemas from schemas/*.json; do
 
 .DEFAULT_GOAL := setup
 
-.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency _eval-run schemas schemas-check
+.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency bench-s2s bench-lk-agents bench-speculative _eval-run schemas schemas-check
 
 # Install the Python workspace and the web app.
 setup:
@@ -140,6 +140,12 @@ eval-full:
 # 4 or less than 12 GB of memory is available, and stops when memory runs short.
 eval-concurrency:
 	@$(UV) run python scripts/calls_at_once.py --out "$${OUT:-evals/results/p1-conc}"
+
+# The same test callers call another agent, one call at a time, for `duplex-eval
+# compare`: Moshi, the LiveKit Agents version, and Duplex with early replies.
+# They need a quiet Mac and `make infra-up`, like `eval-concurrency`.
+bench-s2s bench-lk-agents bench-speculative:
+	@$(UV) run python scripts/comparisons.py $(@:bench-%=%)
 
 # The `ci` suite is the fake-engine gate; it owns its own infra and clinic.
 eval-ci: e2e-fake

@@ -782,6 +782,16 @@ def _server_config_sha256(health: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _names_from_server(assumed: dict[str, str], reported: dict[str, Any]) -> dict[str, str]:
+    """The engines the server says it runs, over the ones assumed from the options."""
+    names = {str(role): str(name) for role, name in reported.items()}
+    if "s2s" in names:
+        # One model from sound to sound does everything; there is no other.
+        only = names["s2s"]
+        return {"asr": only, "llm": only, "tts": only, "transport": assumed["transport"], **names}
+    return {**assumed, **names}
+
+
 async def server_health(client: httpx.AsyncClient, agent_url: str) -> dict[str, Any] | None:
     """The body of ``GET /api/health``; ``None`` when the server doesn't answer."""
     try:
@@ -1157,7 +1167,7 @@ async def run_suite(
         """Write everything about the levels that are finished."""
         engines = _engine_names(options)
         if isinstance(health_payload, dict) and isinstance(health_payload.get("engines"), dict):
-            engines.update({str(k): str(v) for k, v in health_payload["engines"].items()})
+            engines = _names_from_server(engines, health_payload["engines"])
         meta = RunMeta(
             run_id=f"{plan.name}-s{options.seed}-l{'-'.join(str(level) for level in stats)}",
             git_sha=_git_sha(),
