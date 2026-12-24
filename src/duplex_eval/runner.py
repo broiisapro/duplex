@@ -41,6 +41,7 @@ import itertools
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -707,6 +708,25 @@ def _engine_names(options: RunOptions) -> dict[str, str]:
     }
 
 
+def _local_config_sha256() -> str:
+    """The fingerprint of the agent settings this process would use."""
+    from duplex.agent.settings_file import ConfigFileError, load_agent_config
+
+    try:
+        return load_agent_config(env=os.environ).fingerprint()
+    except (ConfigFileError, OSError) as exc:
+        raise RunError(f"the agent settings can't be read: {exc}") from exc
+
+
+def _server_config_sha256(health: Mapping[str, Any]) -> str | None:
+    """The settings fingerprint in ``GET /api/health``, if there is a valid one."""
+    config = health.get("config")
+    value = config.get("sha256") if isinstance(config, dict) else None
+    if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value):
+        return value
+    return None
+
+
 async def _health(client: httpx.AsyncClient, agent_url: str) -> dict[str, Any] | None:
     try:
         response = await client.get(f"{agent_url}/api/health")
@@ -1017,10 +1037,11 @@ async def run_suite(
             "the server's calendar will not match the scenario expectations"
         )
     records: list[CallRecord] = []
-    level_by_session: dict[str, int] = {}
     stats: dict[int, LevelStats] = {}
     session_stats_by_id: dict[str, SessionRuntimeStats] = {}
     health_payload: dict[str, Any] | None = None
+    # Read before the first call, so an edit during the run can't change it.
+    agent_config_sha256 = _local_config_sha256() if options.transport == "loopback" else None
 
     if options.require_gpu_free:
         holder = gpu_lock_holder()
@@ -1064,6 +1085,12 @@ async def run_suite(
                     raise RunError(
                         f"no agent server at {agent_url} (GET /api/health failed); "
                         "start one with `duplex serve`"
+                    )
+                agent_config_sha256 = _server_config_sha256(health_payload)
+                if agent_config_sha256 is None:
+                    warnings.append(
+                        "the agent server doesn't report its settings (config.sha256 in "
+                        "GET /api/health); this run can't be told apart by them"
                     )
             load_start = _load_avg()
             for level in options.sessions:
@@ -1120,8 +1147,6 @@ async def run_suite(
                                 session_stats_by_id[result.record.session_id] = result.stats
                             if result.stats_error:
                                 level_stats_errors.append(result.stats_error)
-                for record in level_records:
-                    level_by_session[record.session_id] = level
                 level_health = health_payload
                 if options.transport == "livekit":
                     level_health = await _health(client, agent_url) or health_payload
@@ -1148,9 +1173,10 @@ async def run_suite(
         load_avg=[*load_start, *load_end],
         transport=options.transport,
         suite=plan.name,
+        agent_config_sha256=agent_config_sha256,
     )
-    summary = compute_summary(records, meta, list(plan.scenarios), levels=level_by_session)
-    _apply_level_stats(summary, records, stats, level_by_session, session_stats_by_id)
+    summary = compute_summary(records, meta, list(plan.scenarios))
+    _apply_level_stats(summary, records, stats, session_stats_by_id)
     out_dir = Path(options.out)
     paths = write_run(out_dir, summary, records)
     _write_run_files(out_dir, options, plan, stats, warnings, load_start, load_end)
@@ -1229,11 +1255,7 @@ async def _one_call(
 
 
 def _with_level(record: CallRecord, level: int) -> CallRecord:
-    """Attach the concurrency level the call ran at (wave-05 interface section 4).
-
-    ``CallRecord.level`` carries the concurrency level of the call; the
-    runner-side ``level_by_session`` table stays authoritative for the summary.
-    """
+    """Stamp the record with how many calls ran at once when it was made."""
     record.level = level
     return record
 
@@ -1342,7 +1364,6 @@ def _apply_level_stats(
     summary: Any,
     records: Sequence[CallRecord],
     stats: Mapping[int, LevelStats],
-    levels: Mapping[str, int],
     session_stats: Mapping[str, SessionRuntimeStats],
 ) -> None:
     """Copy per-session frame accounting into the summary's per-scenario rows.
@@ -1352,7 +1373,7 @@ def _apply_level_stats(
     summary still reports what was measured.
     """
     for record, result in zip(records, summary.per_scenario, strict=True):
-        level_stat = stats.get(levels.get(record.session_id, 1))
+        level_stat = stats.get(record.level or 1)
         own = session_stats.get(record.session_id)
         late = own.late_frame_rate if own is not None else None
         dropped = own.dropped_frame_rate if own is not None else None
