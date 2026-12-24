@@ -5,11 +5,15 @@ after a day. The soak makes one call after the other for half an hour. Once a
 minute, while no call is open, it reads the server's memory, open files and
 tasks, and the share of agent audio that was sent late since the last reading.
 
-A number counts as leaking when its fitted line rises by more than its limit
-over the whole run and still rises that fast in the second half. So one step up
-that stays, such as a cache that fills, is no leak. The first calls are left
-out, because the server opens files and buffers for them that it then keeps.
-The memory is the process's highest so far, so it never falls.
+The run is cut into thirds, and the lowest reading of each is compared. What
+counts is the smaller of the two rises, taken over the whole run. So files that
+are closed late, many at once, are no leak, and neither is one step up that
+stays, such as a cache that fills. The first calls are left out, because the
+server opens files and buffers for them that it then keeps. The memory is the
+process's highest so far, so it never falls.
+
+Half an hour is the length to judge by. In a much shorter run a third may be
+too short to hold a moment when the files were closed.
 """
 
 from __future__ import annotations
@@ -18,7 +22,6 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from statistics import linear_regression
 from typing import Any, Final, Protocol
 
 __all__ = [
@@ -117,8 +120,9 @@ class Trend:
     unit: str
     first: float
     last: float
-    per_hour: float
-    #: The fitted rise over the run, or twice that of the second half if less.
+    #: The lowest reading in each third of the run.
+    lows: tuple[float, float, float]
+    #: Three times the smaller rise between those lows.
     rise: float
     limit: float
 
@@ -141,7 +145,7 @@ class SoakResult:
     @property
     def trends(self) -> list[Trend]:
         """Every watched number's trend; empty with too few samples."""
-        if len(self.samples) < 4:
+        if len(self.samples) < 3:
             return []
         return [_trend(self.samples, *watched) for watched in WATCHED]
 
@@ -158,7 +162,8 @@ class SoakResult:
         lines = [f"SOAK: {self.calls} calls in {self.minutes:.0f} minutes"]
         lines.extend(
             f"  {t.name}: {t.first:.1f} -> {t.last:.1f}{t.unit and ' ' + t.unit}, "
-            f"{t.per_hour:+.2f} per hour (may rise {t.limit:g} in one run)"
+            f"lowest in each third {' / '.join(f'{low:.1f}' for low in t.lows)}, "
+            f"rise {t.rise:.1f} (limit {t.limit:g})"
             for t in self.trends
         )
         lines.extend(
@@ -179,19 +184,16 @@ class SoakResult:
 
 
 def _trend(samples: Sequence[Sample], name: str, attribute: str, unit: str, limit: float) -> Trend:
-    minutes = [sample.minute for sample in samples]
     values = [float(getattr(sample, attribute)) for sample in samples]
-    span = minutes[-1] - minutes[0]
-    half = len(samples) // 2
-    whole = linear_regression(minutes, values).slope
-    late = linear_regression(minutes[half:], values[half:]).slope
+    one, two = len(values) // 3, 2 * len(values) // 3
+    lows = (min(values[:one]), min(values[one:two]), min(values[two:]))
     return Trend(
         name=name,
         unit=unit,
         first=values[0],
         last=values[-1],
-        per_hour=whole * 60.0,
-        rise=min(whole, late) * span,
+        lows=lows,
+        rise=3.0 * min(lows[1] - lows[0], lows[2] - lows[1]),
         limit=limit,
     )
 

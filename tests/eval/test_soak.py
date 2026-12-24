@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 from duplex_eval.cli.soak import soak_command
 from duplex_eval.soak import (
     CallOutcome,
+    Sample,
     SoakError,
     SoakResult,
     judge_call,
@@ -117,6 +118,39 @@ async def test_a_planted_leak_is_caught_and_named(leak: dict[str, Any], name: st
     assert any(line.startswith(f"LEAK {name}:") for line in result.lines())
 
 
+def _files(kept_per_round: int, phase: int = 0) -> SoakResult:
+    """Three files a call, closed together once in 12 calls, but for some that are kept.
+
+    This is what the server did in the first half-hour soak, with three kept.
+    """
+    samples = []
+    for minute in range(3, 30):
+        calls = minute * 2
+        files = 30 + 3 * ((calls + phase) % 12) + kept_per_round * ((calls + phase) // 12)
+        samples.append(Sample(float(minute), calls, 230.0, files, 4, 0.0))
+    return SoakResult(minutes=30, calls=60, samples=samples)
+
+
+@pytest.mark.parametrize("phase", range(12))
+def test_files_that_are_closed_late_are_no_leak(phase: int) -> None:
+    result = _files(kept_per_round=0, phase=phase)
+    assert result.leaks == []
+    assert result.trends[1].rise == 0
+
+
+@pytest.mark.parametrize("phase", range(12))
+def test_files_that_are_kept_show_between_those_closed_late(phase: int) -> None:
+    assert [leak.name for leak in _files(kept_per_round=3, phase=phase).leaks] == ["open files"]
+
+
+def test_one_step_up_that_stays_is_no_leak() -> None:
+    samples = [
+        Sample(float(minute), minute * 2, 230.0 if minute < 14 else 290.0, 40, 4, 0.0)
+        for minute in range(3, 30)
+    ]
+    assert SoakResult(minutes=30, calls=60, samples=samples).leaks == []
+
+
 async def test_a_call_that_never_ends_is_a_leak() -> None:
     result = await soak(FakeServer(keeps_every=40))
     assert result.open_calls == 1
@@ -165,7 +199,7 @@ async def test_the_numbers_are_written_down(tmp_path: Path) -> None:
     assert data["calls"] == result.calls
     assert data["leaks"] == ["open files"]
     assert len(data["samples"]) == len(result.samples)
-    assert data["trends"]["open files"]["per_hour"] == pytest.approx(180, rel=0.1)
+    assert data["trends"]["open files"]["rise"] > data["trends"]["open files"]["limit"]
 
 
 def test_soak_without_a_server_says_how_to_start_one() -> None:
