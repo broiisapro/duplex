@@ -1,9 +1,8 @@
-"""Spoken prompt constants and the Harbourview Physio system prompt (K28).
+"""Spoken prompt constants and the Harbourview Physio system prompt.
 
-``DISCLOSURE_TEXT`` is the first utterance of every call (S10: AI disclosure,
-spoken before anything else) and is frozen by the cross-agent interface:
-agent-g's session speaks these strings verbatim and ``ToolPolicy`` enforces
-the read-back rule this prompt teaches. ``system_prompt(today_iso)`` renders
+``DISCLOSURE_TEXT`` is the first utterance of every call: the caller hears that
+this is an AI before anything else. The session speaks these strings word for
+word, and ``ToolPolicy`` enforces the read-back rule this prompt teaches. ``system_prompt(today_iso)`` renders
 the full system prompt for the local or remote LLM.
 
 The prompt deliberately names every tool from the registry in
@@ -25,7 +24,7 @@ __all__ = [
     "system_prompt",
 ]
 
-#: The exact first utterance of every call (cross-agent interface K28 §3).
+#: The exact first utterance of every call.
 DISCLOSURE_TEXT: Final[str] = (
     "Hi, you've reached the Harbourview Physio demo line. I'm an AI assistant "
     "for this fictional clinic. How can I help you today?"

@@ -1,4 +1,4 @@
-# Orchestration and agent worktrees (never committed)
+# Local working copies and notes (never committed)
 .orchestration/
 .worktrees/
 

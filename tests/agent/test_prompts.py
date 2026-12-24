@@ -1,4 +1,4 @@
-"""Prompt constants and the Harbourview Physio system prompt (K28 §3)."""
+"""Prompt constants and the Harbourview Physio system prompt."""
 
 from __future__ import annotations
 

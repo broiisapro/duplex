@@ -1,4 +1,4 @@
-"""ToolPolicy and the deterministic guardrail classifier (K28 §2; FR-1.17/1.18).
+"""ToolPolicy and the deterministic guardrail classifier (PRD FR-1.17/1.18).
 
 ``ToolPolicy`` is the confirmation gate for irreversible actions: a
 ``confirm_booking``/``confirm_cancellation`` call is allowed only when the

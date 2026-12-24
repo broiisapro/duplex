@@ -1,4 +1,4 @@
-"""Incremental parser for Qwen3's ``<tool_call>`` blocks (PRD FR-1.7; K21).
+"""Incremental parser for Qwen3's ``<tool_call>`` blocks (PRD FR-1.7).
 
 The 4B model emits tool calls as raw tags inside its token stream::
 
