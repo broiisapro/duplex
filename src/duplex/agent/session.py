@@ -246,7 +246,7 @@ class AgentSession:
             first_chunk_max_words=config.first_chunk_max_words,
         )
         self._chunk_slots = asyncio.Semaphore(config.chunk_queue_max)
-        self._backchannels = BackchannelClassifier()
+        self._backchannels = BackchannelClassifier(config.backchannel_max_s)
         self.metrics = EventQueueMetrics()
 
         self._outbox: asyncio.Queue[ServerEvent | None] = asyncio.Queue(maxsize=OUTBOX_CAPACITY)

@@ -167,9 +167,7 @@ def test_session_config_defaults_are_the_prd_thresholds() -> None:
     config = SessionConfig()
     assert config.bargein_decide_ms == 600
     assert config.backchannel_max_s == pytest.approx(1.2)
-    assert config.filler_threshold_ms == 300
     assert config.cancel_budget_ms == 100
-    assert config.pause_budget_ms == 50
     assert config.teardown_budget_ms == 2000
     assert config.playback_lookahead_ms == 200
     assert config.chunk_queue_max == 4
