@@ -312,6 +312,9 @@ class LiveKitTransport:
         if room is not None:
             with contextlib.suppress(Exception):
                 await room.disconnect()
+        # Last, because the room still uses it. The session can stay in memory for
+        # a while after the call, and the track would keep three files open.
+        self._track = None
 
     # -- inbound -------------------------------------------------------------
 

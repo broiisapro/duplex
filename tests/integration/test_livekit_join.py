@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import math
 import os
 import time
@@ -31,6 +32,7 @@ from duplex.config_ports import port_base_from_env, resolve_ports
 from duplex.core.clock import MonotonicClock
 from duplex.core.events import ClientHelloEvent, SessionReadyEvent, server_event_from_json
 from duplex.core.types import AudioFrame
+from duplex.telemetry.runtime_stats import open_file_count
 from duplex.transport.livekit_rt import EVENTS_TOPIC, LiveKitTransport
 
 pytestmark = pytest.mark.livekit
@@ -455,3 +457,32 @@ async def test_caller_disconnect_ends_incoming_audio(require_livekit: None) -> N
     finally:
         await transport.close()
         await caller.close()
+
+
+async def test_a_closed_transport_keeps_no_files_open(require_livekit: None) -> None:
+    """A finished session lives on until the garbage collector runs; its files must not."""
+    closed: list[LiveKitTransport] = []
+
+    async def calls(count: int) -> None:
+        for _ in range(count):
+            room_name = unique_room("files")
+            transport = LiveKitTransport(
+                livekit_url(),
+                mint_token(f"agent-{room_name}", room_name),
+                identity=f"agent-{room_name}",
+                clock=MonotonicClock(),
+            )
+            await transport.start()
+            await transport.close()
+            closed.append(transport)
+
+    gc.disable()
+    try:
+        await calls(3)  # the native library keeps some files for itself
+        await asyncio.sleep(1.0)
+        before = open_file_count()
+        await calls(6)
+        # It closes a call's files in the background, a moment after the call.
+        await wait_until(lambda: open_file_count() <= before, limit_s=5.0)
+    finally:
+        gc.enable()
