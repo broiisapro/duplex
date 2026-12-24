@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -169,6 +170,9 @@ async def test_concurrency_levels_are_reported_per_level(
     assert levels[1]["calls"] == 2
     assert levels[2]["calls"] == 4
     assert any("not reported" in note for note in levels[1]["notes"])
+    assert all(len(levels[n]["load_avg"]) == 2 for n in (1, 2))  # before and after
+    report = (out / "report.md").read_text(encoding="utf-8")
+    assert "| Level | Calls | Completed |" in report
     # Per-scenario SessionStats.n carries the level for the check command.
     assert {row.sessions.n for row in result.summary.per_scenario} == {1, 2}
 
@@ -465,6 +469,34 @@ def test_gpu_lock_holder_reports_a_held_lock(tmp_path: Path) -> None:
         child.terminate()
         child.wait(timeout=5)
     assert gpu_lock_holder(path) is None
+
+
+def test_a_level_reports_each_models_wait_and_the_calls_that_completed() -> None:
+    def record(session_id: str, ended_reason: str) -> CallRecord:
+        return CallRecord(
+            scenario_id="x",
+            session_id=session_id,
+            caller_voice="am_adam",
+            ended_reason=ended_reason,
+        )
+
+    stats = compute_level_stats(
+        2,
+        [record("s0", "agent_end_call"), record("s1", "timeout")],
+        {},
+        session_stats=[
+            SessionRuntimeStats(session_id="s0", host_queue_wait_p95_ms={"asr": 5.0, "llm": 30.0}),
+            SessionRuntimeStats(session_id="s1", host_queue_wait_p95_ms={"asr": 9.0, "tts": 7.0}),
+        ],
+    )
+    assert stats.completed == 1
+    assert stats.wait_p95_ms_by_model == {"asr": 9.0, "llm": 30.0, "tts": 7.0}
+    assert stats.as_dict()["wait_p95_ms_by_model"] == {"asr": 9.0, "llm": 30.0, "tts": 7.0}
+    lines = runner_module.runtime_table({2: replace(stats, load_avg=(3.25, 17.5))})
+    assert lines[0].startswith("| Level | Calls | Completed |")
+    assert lines[2].split(" | ")[:3] == ["| 2", "2", "1"]
+    assert "asr 9 ms, llm 30 ms, tts 7 ms" in lines[2]
+    assert "3.2 -> 17.5" in lines[2]
 
 
 def test_cli_refuses_to_start_when_the_gpu_lock_is_held(
