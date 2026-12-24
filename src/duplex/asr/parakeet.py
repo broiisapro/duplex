@@ -57,8 +57,10 @@ _MODEL_NAME: Final = "parakeet"
 #: A partial is due after this many ms of new audio.
 DEFAULT_PARTIAL_CADENCE_MS: Final = 300
 #: The final decodes at most this much of the turn. With 15 s, callers who talked
-#: for longer lost how they began: 28 % word errors on clips over 15 s, 2 % below.
-DEFAULT_MAX_TURN_SECONDS: Final = 60.0
+#: for longer lost how they began: 28 % word errors on clips over 15 s, now 2 %.
+#: On a slow CI Mac 45 s took up to 2.6 s and 60 s up to 6.6 s, which is longer
+#: than a session waits for a final.
+DEFAULT_MAX_TURN_SECONDS: Final = 45.0
 #: A partial decodes at most this much, because one is due every 300 ms.
 PARTIAL_WINDOW_SECONDS: Final = 15.0
 #: Silence decoded before and after a turn. 200 ms in front was enough for every
