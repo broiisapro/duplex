@@ -368,13 +368,15 @@ class FakeASR:
     Each turn finalizes to the next scripted transcript (empty once the script
     is exhausted). Partials appear every ``partial_cadence_ms`` of pushed audio
     and grow through the transcript in three steps. ``finalize_latency_ms``
-    runs on the injected clock, so tests stay deterministic.
+    runs on the injected clock, so tests stay deterministic. ``languages`` holds
+    the language of each transcript; a turn without one reports none.
     """
 
     def __init__(
         self,
         transcripts: Sequence[str] = ("",),
         *,
+        languages: Sequence[str | None] = (),
         partial_cadence_ms: int = 300,
         finalize_latency_ms: int = 0,
         clock: Clock | None = None,
@@ -383,6 +385,7 @@ class FakeASR:
             msg = f"partial_cadence_ms must be positive (got {partial_cadence_ms})"
             raise ValueError(msg)
         self._transcripts = list(transcripts)
+        self._languages = list(languages)
         self._cadence_ns = partial_cadence_ms * 1_000_000
         self._finalize_latency_ns = finalize_latency_ms * 1_000_000
         self._clock = clock or MonotonicClock()
@@ -397,6 +400,9 @@ class FakeASR:
         if 0 <= turn_id < len(self._transcripts):
             return self._transcripts[turn_id]
         return ""
+
+    def language_for(self, turn_id: int) -> str | None:
+        return self._languages[turn_id] if turn_id < len(self._languages) else None
 
 
 class FakeASRStream:
@@ -458,6 +464,7 @@ class FakeASRStream:
             text=text,
             t_mono_ns=self._last_frame_ns,
             turn_id=self._turn_id,
+            language=self._asr.language_for(self._turn_id) if text else None,
         )
         await self._events.put(final)
         self._turn_id += 1

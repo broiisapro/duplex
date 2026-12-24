@@ -47,6 +47,9 @@ class _LocalPolicy:
     def reset(self) -> None:
         return None
 
+    def agreed(self, ctx: Any) -> str | None:
+        return None
+
     @property
     def confirmed(self) -> tuple[ConfirmedChange, ...]:
         return ()

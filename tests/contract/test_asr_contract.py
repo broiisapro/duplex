@@ -349,3 +349,21 @@ async def test_fake_finalize_latency_runs_on_the_injected_clock() -> None:
     await clock.settle()
     final = await asyncio.wait_for(task, timeout=1.0)
     assert final.text == "hi"
+
+
+async def test_fake_finals_carry_the_scripted_language() -> None:
+    engine = FakeASR(["bonjour", "hello", "yes", "oui"], languages=["fr", "en", None])
+    stream = engine.open("s1")
+    finals = []
+    for turn in range(4):
+        for frame in silence_frames(1, start_ns=turn):
+            await stream.push(frame)
+        finals.append(await stream.finalize())
+    assert [(final.text, final.language) for final in finals] == [
+        ("bonjour", "fr"),
+        ("hello", "en"),
+        ("yes", None),
+        ("oui", None),
+    ]
+    assert (await stream.finalize()).language is None
+    await stream.aclose()

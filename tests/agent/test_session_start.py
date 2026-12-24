@@ -4,7 +4,7 @@ The server creates the session before the caller joins, and a LiveKit data
 message to a room with no caller is dropped. So the session must not send
 ``session.ready`` or speak the disclosure into an empty room: it opens on the
 caller's first inbound frame or ``client.hello``, replays ``session.ready`` on
-every hello, and ends with ``caller_never_joined`` after five seconds.
+every hello, and ends with ``caller_never_joined`` after 20 seconds.
 """
 
 from __future__ import annotations
@@ -119,12 +119,26 @@ async def test_caller_never_joined_ends_the_session(
     assert harness.session.state == "listening"
 
 
+async def test_a_caller_with_a_slow_connection_is_still_greeted(
+    make_harness: Callable[..., Any],
+) -> None:
+    """LiveKit's browser client takes up to 15 s to connect before it gives up."""
+    harness = make_harness(transcripts=["hello"], scripts=SCRIPTS)
+    await harness.start(join=False)
+    for _ in range(15_000 // 20):
+        await harness.pump()
+    harness.inject_silence()
+    await harness.run_until(lambda: bool(harness.events_of("agent.text")))
+    assert harness.events_of("session.end") == []
+    await harness.close()
+
+
 async def test_a_hello_before_the_timeout_cancels_the_end(
     make_harness: Callable[..., Any],
 ) -> None:
     harness = make_harness(transcripts=["hello"], scripts=SCRIPTS)
     await harness.start(join=False)
-    for _ in range(CALLER_JOIN_TIMEOUT_MS // 20 - 20):  # 4.6 s of silence
+    for _ in range(CALLER_JOIN_TIMEOUT_MS // 20 - 20):  # just before the end
         await harness.pump()
     assert harness.events_of("session.end") == []
 
