@@ -161,6 +161,7 @@ def run_stack(
     *,
     engines: Literal["real", "fake"],
     seed: int = DEFAULT_SEED,
+    phone: bool = False,
     echo: Callable[..., None] = typer.echo,
     supervisor: ProcessSupervisor | None = None,
 ) -> int:
@@ -187,6 +188,7 @@ def run_stack(
                 "serve",
                 "--engines",
                 engines,
+                *(["--phone"] if phone else []),
             ],
             env=env,
             cwd=REPO_ROOT,
@@ -249,7 +251,7 @@ def run_stack(
         runner.stop()
 
 
-def _dev(*, engines: Literal["real", "fake"], seed: int = DEFAULT_SEED) -> int:
+def _dev(*, engines: Literal["real", "fake"], seed: int = DEFAULT_SEED, phone: bool = False) -> int:
     """Check the prerequisites, then run the stack (the testable body)."""
     from duplex.core.config import load_settings
 
@@ -263,7 +265,7 @@ def _dev(*, engines: Literal["real", "fake"], seed: int = DEFAULT_SEED) -> int:
     if not web_deps_ready():
         typer.echo("duplex dev: web dependencies are missing; run `make setup` first", err=True)
         return 1
-    return run_stack(settings, engines=engines, seed=seed)
+    return run_stack(settings, engines=engines, seed=seed, phone=phone)
 
 
 def dev_command(
@@ -271,6 +273,9 @@ def dev_command(
         "real", "--engines", help="Engine profile: 'real' (MLX/ONNX) or 'fake'."
     ),
     seed: int = typer.Option(DEFAULT_SEED, "--seed", help="Clinic data seed."),
+    phone: bool = typer.Option(
+        False, "--phone", help="Also answer phone calls (docs/telephony.md)."
+    ),
 ) -> None:
     """Start the local development stack (agent, clinic, web)."""
-    raise typer.Exit(_dev(engines=_profile(engines), seed=seed))
+    raise typer.Exit(_dev(engines=_profile(engines), seed=seed, phone=phone))
