@@ -27,6 +27,7 @@ from duplex.core.types import AudioFrame
 from duplex.transport.counters import TurnFrames
 from duplex.transport.livekit_rt import (
     EVENTS_TOPIC,
+    PLAYBACK_LOOKAHEAD_NS,
     LiveKitTransport,
     core_frame_from_sdk,
     sdk_frame_from_core,
@@ -214,6 +215,17 @@ async def test_frames_per_turn_leave_out_what_a_clear_removed() -> None:
     clock.advance(60)
     transport.clear_playback()  # frames 0 to 3 of turn 2 have reached their play time
     assert transport.turn_frames() == (TurnFrames(1, 4), TurnFrames(2, 4))
+
+
+async def test_played_frames_are_not_kept_for_the_rest_of_the_call() -> None:
+    """A long answer leaves only the frames that can still be cleared behind."""
+    transport, _source, clock = transport_with_source()
+    for _ in range(3_000):  # one minute of speech
+        await transport.play(outbound(turn_id=1))
+        clock.advance(20)
+    assert len(transport._outbound) <= PLAYBACK_LOOKAHEAD_NS // 20_000_000
+    assert transport.turn_frames() == (TurnFrames(1, 3_000),)
+    assert transport.playback_stats().played_samples == 3_000 * OUTBOUND_SAMPLES
 
 
 @pytest.mark.parametrize("ended_by", ["clear", "close"])
