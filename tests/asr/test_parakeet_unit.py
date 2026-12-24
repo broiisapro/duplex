@@ -252,6 +252,22 @@ async def test_chunk_queue_is_bounded_and_drops_the_oldest() -> None:
     assert [int(chunk[0] * 32768) for chunk in queued if chunk is not None] == [2, 3, 4, 5]
 
 
+async def test_audio_that_piled_up_is_decoded_in_one_step() -> None:
+    engine = StubParakeetASR()
+    stream = engine.open("s1")
+    for index in range(1, 4):
+        stream._enqueue_chunk(np.full(1600, index, dtype=np.int16))
+
+    first = stream._chunks.get_nowait()
+    assert first is not None
+    merged = stream._take_waiting(first)
+
+    assert [int(merged[at] * 32768) for at in (0, 1600, 3200)] == [1, 2, 3]
+    assert len(merged) == 4800
+    assert stream._chunks.empty()
+    await stream.aclose()
+
+
 async def test_open_records_the_session_id() -> None:
     engine = StubParakeetASR()
     engine.open("session-42")
