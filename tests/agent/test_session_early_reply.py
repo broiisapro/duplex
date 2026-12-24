@@ -17,7 +17,7 @@ from duplex.agent.config import SessionConfig
 from duplex.agent.ports import NullTracer, TurnMetricsData
 from duplex.agent.prompts import EMERGENCY_TEXT, NO_REPLY_TEXT
 from duplex.agent.session import EARLY_REPLIES_PER_TURN
-from duplex.agent.speculative import same_words
+from duplex.agent.speculative import MAX_WAITING_EVENTS, EarlyReply, same_words
 from duplex.core.cancel import CancelToken
 from duplex.core.types import (
     ASREvent,
@@ -355,6 +355,49 @@ async def test_a_stuck_early_reply_holds_nothing_up(
         for _ in range(60):
             harness.clock.advance(100)
             await asyncio.sleep(0)
+
+
+async def test_a_model_that_never_ends_has_to_wait() -> None:
+    """Its words don't pile up, and it ends when it is dropped."""
+    told: list[int] = []
+
+    class Endless:
+        name = "endless"
+
+        async def stream(
+            self, messages: list[Message], tools: list[ToolSpec], cancel: CancelToken
+        ) -> AsyncIterator[LLMEvent]:
+            while True:
+                told.append(1)
+                yield TextDelta("and ")
+
+    early = EarlyReply(Endless(), [], ASKED, [])
+    for _ in range(3 * MAX_WAITING_EVENTS):
+        await asyncio.sleep(0)
+    assert len(told) == MAX_WAITING_EVENTS + 1
+    waiting = asyncio.ensure_future(anext(early.events()))
+    await waiting
+    early.drop()
+    early.drop()
+    await asyncio.wait({early.task}, timeout=1)
+    assert early.task.cancelled()
+
+
+async def test_dropping_wakes_a_turn_that_waits_for_words(make_harness: Callable[..., Any]) -> None:
+    harness = build(make_harness)
+    harness.llm.hang = True
+    early = EarlyReply(harness.llm, [], ASKED, [])
+
+    async def read() -> list[LLMEvent]:
+        return [event async for event in early.events()]
+
+    waiting = asyncio.create_task(read())
+    await asyncio.sleep(0)
+    early.drop()
+    assert await asyncio.wait_for(waiting, timeout=1) == []
+    harness.llm.hang = False
+    harness.clock.advance(1000)
+    await asyncio.wait({early.task}, timeout=1)
 
 
 async def test_an_old_partial_is_not_mistaken_for_the_new_turn(
