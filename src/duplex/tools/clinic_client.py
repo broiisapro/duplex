@@ -111,6 +111,8 @@ class ClinicClient:
         self._timeout = httpx.Timeout(timeout_s)
         self._owns_client = client is None
         self._today = today
+        #: One sentence per service id with its price; the same for every caller.
+        self._about_services: dict[str, str] | None = None
         self._handlers = {
             "get_services": self._get_services,
             "find_slots": self._find_slots,
@@ -201,6 +203,15 @@ class ClinicClient:
         return {"services": services, "practitioners": practitioners}
 
     async def _find_slots(self, args: dict[str, Any]) -> dict[str, Any]:
+        found = await self._search(args)
+        if self._about_services is None:
+            with contextlib.suppress(ToolError):  # the free times matter more
+                services = await self._request("GET", "/services")
+                self._about_services = {str(item["id"]): _about(item) for item in services}
+        about = (self._about_services or {}).get(str(args["service"]).strip())
+        return {**found, "about_service": about} if about else found
+
+    async def _search(self, args: dict[str, Any]) -> dict[str, Any]:
         service = _required_string(args, "find_slots", "service")
         day = _required_string(args, "find_slots", "day")
         practitioner = _optional_string(args, "practitioner")
@@ -373,6 +384,13 @@ def _validated_time(value: str, key: str) -> str:
         msg = f"{key} must be one time, such as 'half past ten' or '15:30', got {value!r}"
         raise ToolError("invalid_arguments", msg)
     return time
+
+
+def _about(service: Mapping[str, Any]) -> str:
+    """The length and price of a service, as the agent can say them."""
+    dollars, cents = divmod(int(service["price_cents"]), 100)
+    price = f"{dollars} dollars" + (f" and {cents} cents" if cents else "")
+    return f"{service['name']} takes {service['duration_min']} minutes and costs {price}."
 
 
 def _spoken_clock(slot: Mapping[str, Any]) -> str:

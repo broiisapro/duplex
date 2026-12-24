@@ -5,13 +5,14 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from datetime import date
+from typing import Any
 
 import httpx
 import pytest
 
 from clinic.app import create_app
 from duplex.core.types import ToolError
-from duplex.tools.clinic_client import ClinicClient, _mask_phone, _two_of
+from duplex.tools.clinic_client import ClinicClient, _about, _mask_phone, _two_of
 
 TODAY = date(2026, 10, 18)  # a Sunday; Tuesday is the 20th
 BASE = "http://clinic.test"
@@ -427,3 +428,42 @@ async def test_a_new_booking_says_how_to_move_or_cancel_it(clinic: ClinicClient)
     booked = await clinic.call("confirm_booking", {"proposal_id": found["proposal_id"]})
     assert f"moving_booking_id {booked['booking_id']}" in booked["next_step"]
     assert f"propose_cancellation with booking_id {booked['booking_id']}" in booked["next_step"]
+
+
+@pytest.mark.parametrize("args", [{}, {"time": "one"}, {"time": "noon"}, {"day": "sunday"}])
+async def test_a_search_brings_the_real_price(clinic: ClinicClient, args: dict[str, str]) -> None:
+    """Asked for the price after a search, the local model made one up."""
+    found = await clinic.call("find_slots", {"service": "acupuncture", "day": "tuesday", **args})
+    assert found["about_service"] == "Acupuncture takes 45 minutes and costs 95 dollars."
+
+
+async def test_the_price_list_is_read_once(
+    november: ClinicClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        for _ in range(2):
+            await november.call("find_slots", {"service": "acupuncture", "day": "tuesday"})
+    asked = [record.getMessage() for record in caplog.records]
+    assert sum("/services" in message for message in asked) == 1
+
+
+def test_a_price_with_cents_is_spoken_in_full() -> None:
+    assert _about({"name": "Massage", "duration_min": 30, "price_cents": 7250}) == (
+        "Massage takes 30 minutes and costs 72 dollars and 50 cents."
+    )
+
+
+async def test_a_search_works_without_the_price_list(
+    clinic: ClinicClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = clinic._request
+
+    async def no_services(method: str, path: str, **kwargs: Any) -> Any:
+        if path == "/services":
+            raise ToolError("clinic_unreachable", "down")
+        return await request(method, path, **kwargs)
+
+    monkeypatch.setattr(clinic, "_request", no_services)
+    found = await clinic.call("find_slots", {"service": "acupuncture", "day": "tuesday"})
+    assert found["slots"]
+    assert "about_service" not in found

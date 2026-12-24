@@ -195,3 +195,8 @@ def test_system_prompt_holds_no_facts_the_model_could_repeat() -> None:
 def test_system_prompt_shows_a_move() -> None:
     examples = PROMPT[PROMPT.index("# Examples") :]
     assert '"moving_booking_id": the booking_id' in " ".join(examples.split())
+
+
+def test_system_prompt_takes_the_price_from_the_search() -> None:
+    assert "about_service" in PROMPT
+    assert "get_services" in PROMPT[PROMPT.index("# Facts") : PROMPT.index("# Tools")]
