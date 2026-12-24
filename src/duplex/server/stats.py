@@ -57,6 +57,8 @@ class RuntimeHealth(TypedDict):
     """The ``runtime`` block of ``GET /api/health``."""
 
     rss_mb: float
+    open_files: int
+    tasks: int
     loop_lag_p99_ms: float
     sessions_active: int
 
@@ -74,6 +76,8 @@ class SessionRuntimeStats:
     host_queue_wait_p95_ms: dict[str, float]
     loop_lag_p99_ms: float
     rss_mb: float
+    open_files: int = 0
+    tasks: int = 0
     turns: tuple[TurnFrames, ...] = ()
 
     @property
@@ -96,6 +100,8 @@ class SessionRuntimeStats:
             "host_queue_wait_p95_ms": dict(self.host_queue_wait_p95_ms),
             "loop_lag_p99_ms": self.loop_lag_p99_ms,
             "rss_mb": self.rss_mb,
+            "open_files": self.open_files,
+            "tasks": self.tasks,
             "turns": [
                 {
                     "turn_id": turn.turn_id,
@@ -144,6 +150,8 @@ class RuntimeStats:
         )
         return {
             "rss_mb": snap["rss_mb"],
+            "open_files": snap["open_files"],
+            "tasks": snap["tasks"],
             "loop_lag_p99_ms": snap["loop_lag_ms"]["p99"],
             "sessions_active": sessions_active,
         }
@@ -172,6 +180,8 @@ class RuntimeStats:
             host_queue_wait_p95_ms={role: _wait_ms(modelhost.get(role)) for role in HOST_ROLES},
             loop_lag_p99_ms=snap["loop_lag_ms"]["p99"],
             rss_mb=snap["rss_mb"],
+            open_files=snap["open_files"],
+            tasks=snap["tasks"],
             turns=_turn_frames(transport),
         )
 

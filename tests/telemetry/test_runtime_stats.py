@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import socket
+
 from duplex.core.clock import FakeClock
 from duplex.models.host import HostStats, ModelHost
 from duplex.telemetry.loop_lag import LoopLagMonitor, LoopLagStats
-from duplex.telemetry.runtime_stats import process_rss_mb, snapshot
+from duplex.telemetry.runtime_stats import open_file_count, process_rss_mb, snapshot, task_count
 
 
 class FakeHost:
@@ -24,7 +27,14 @@ def test_snapshot_has_the_documented_shape_and_values() -> None:
         open_sessions=2,
     )
 
-    assert set(result) == {"loop_lag_ms", "rss_mb", "open_sessions", "modelhost"}
+    assert set(result) == {
+        "loop_lag_ms",
+        "rss_mb",
+        "open_files",
+        "tasks",
+        "open_sessions",
+        "modelhost",
+    }
     assert result["loop_lag_ms"] == {"p50": 1.0, "p99": 9.0, "max": 9.0}
     assert result["open_sessions"] == 2
     assert result["modelhost"] == {
@@ -50,6 +60,30 @@ def test_process_rss_is_positive_megabytes() -> None:
     rss = process_rss_mb()
     assert rss > 1.0
     assert rss < 1_000_000.0
+
+
+def test_open_files_go_up_and_down_with_a_socket() -> None:
+    before = open_file_count()
+    assert before > 0
+    pair = socket.socketpair()
+    assert open_file_count() == before + 2
+    for end in pair:
+        end.close()
+    assert open_file_count() == before
+
+
+async def test_a_task_that_never_ends_is_counted() -> None:
+    before = task_count()
+    assert before == 1  # this test itself
+    forgotten = asyncio.create_task(asyncio.Event().wait())
+    assert task_count() == before + 1
+    forgotten.cancel()
+    await asyncio.gather(forgotten, return_exceptions=True)
+    assert task_count() == before
+
+
+def test_without_a_running_loop_there_are_no_tasks() -> None:
+    assert task_count() == 0
 
 
 async def test_real_model_host_is_read_without_starting_its_thread() -> None:
