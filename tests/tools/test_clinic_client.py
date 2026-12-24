@@ -320,3 +320,20 @@ async def test_a_time_nobody_can_read_is_an_error(november: ClinicClient) -> Non
         await november.call(
             "find_slots", {"service": "initial_assessment", "day": "wednesday", "time": "soon"}
         )
+
+
+@pytest.mark.parametrize(
+    ("part", "first"),
+    [
+        ("morning", "08:30"),
+        ("afternoon", "13:00"),
+        ("the afternoon", "13:00"),
+        ("two in the afternoon", "14:00"),
+    ],
+)
+async def test_after_takes_a_part_of_the_day(november: ClinicClient, part: str, first: str) -> None:
+    assert (await hours(november, after=part))[0] == first
+
+
+async def test_nothing_is_free_in_the_evening(november: ClinicClient) -> None:
+    assert await hours(november, after="evening") == []

@@ -72,8 +72,8 @@ TOOL_SPECS: Final[tuple[ToolSpec, ...]] = (
                 "after": {
                     "type": "string",
                     "description": (
-                        "Optional earliest start time, HH:MM (24-hour). For 'afternoon' "
-                        "use 12:00. Not for an exact time."
+                        "Optional: 'morning', 'afternoon' or 'evening', or the earliest "
+                        "start time. Not for an exact time."
                     ),
                 },
             },

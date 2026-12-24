@@ -67,6 +67,8 @@ _WEEKDAYS: Final[dict[str, int]] = {
 
 _PHONE_RE: Final[re.Pattern[str]] = re.compile(r"\+?\(?\d[\d\s().-]{7,}\d")
 _MAX_SLOTS_RETURNED: Final[int] = 10
+#: Where a part of the day starts, for "after".
+_PARTS_OF_THE_DAY: Final = {"morning": "08:00", "afternoon": "12:00", "evening": "17:00"}
 _MAX_NEARBY_SLOTS: Final[int] = 2
 #: What the model should do with the slots it found. It says ``read_out``: left to
 #: itself, it reads the whole day out or repeats the times of the prompt's examples.
@@ -336,6 +338,8 @@ def _optional_string(args: Mapping[str, Any], key: str) -> str | None:
 def _validated_time(value: str, key: str) -> str:
     """``value`` as HH:MM; takes a clock time or the caller's own words."""
     time = spoken_time(value)
+    if time is None and key == "after":
+        time = _PARTS_OF_THE_DAY.get(value.lower().split()[-1])
     if time is None:
         msg = f"{key} must be one time, such as 'half past ten' or '15:30', got {value!r}"
         raise ToolError("invalid_arguments", msg)
