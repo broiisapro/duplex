@@ -14,6 +14,8 @@ was used to improve them. The second was opened once, with the patterns frozen.
 |---|---|---|
 | 80 emergencies, recognised | 11 | 35 |
 | 100 everyday sentences, call goes on | 96 | 95 |
+| 50 emergencies in French, recognised | 1 | 24 |
+| 60 everyday sentences in French, call goes on | 60 | 59 |
 
 15 more of those 80 were added afterwards, so the same list would now show 50.
 That isn't a fair measure of new sentences; 35 is.
