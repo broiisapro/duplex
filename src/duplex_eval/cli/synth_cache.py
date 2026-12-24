@@ -1,8 +1,8 @@
 """``duplex-eval synth-cache``: export a suite's caller utterances as FLAC.
 
 Linux CI has no Kokoro model, so the eval suite's caller audio is synthesized
-once on the development Mac and committed under ``evals/fixtures/audio/ci/``
-with a manifest. :class:`duplex_eval.synth.CallerSynth` consumes that export
+once on a Mac and committed under ``evals/fixtures/audio/ci/`` with a manifest;
+``full/`` next to it holds the clips of the other scenarios. :class:`duplex_eval.synth.CallerSynth` consumes that export
 transparently (cache -> export -> TTS). The manifest maps the same cache key
 the synth uses -- text, voice, pinned Kokoro revision, sample rate, seed -- to
 a FLAC file and its exact speech bounds.
@@ -15,6 +15,7 @@ scenario loader lands, the same command accepts the loader's suite names.
 from __future__ import annotations
 
 import json
+from collections.abc import Container
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
@@ -166,6 +167,15 @@ def default_export_dir(suite: str | Path) -> Path:
     return DEFAULT_EXPORT if name == "ci" else REPO_ROOT / "evals" / "fixtures" / "audio" / name
 
 
+def _committed_keys(export_dir: Path) -> set[str]:
+    """The keys of the ci clips, which no other export has to hold again."""
+    from duplex_eval.synth import load_manifest
+
+    if export_dir.resolve() == DEFAULT_EXPORT:
+        return set()
+    return set(load_manifest(DEFAULT_EXPORT)["clips"])
+
+
 def suite_utterances(scenarios: list[Scenario]) -> list[tuple[str, int, str, str]]:
     """Unique ``(scenario_id, turn_index, text, voice)`` caller utterances.
 
@@ -196,14 +206,19 @@ async def export_suite(
     synth: CallerSynthesizer,
     *,
     max_bytes: int = int(DEFAULT_MAX_MIB * MIB),
+    leave_out: Container[str] = (),
 ) -> ExportResult:
-    """Synthesize every utterance of ``suite`` and write FLAC + manifest."""
+    """Synthesize every utterance of ``suite`` and write FLAC + manifest.
+
+    ``leave_out`` holds the cache keys of clips that another export has already.
+    """
     scenarios = load_suite_scenarios(suite)
     items = suite_utterances(scenarios)
     rendered: list[tuple[str, int, str, Any]] = []
     for scenario_id, turn_index, text, voice in items:
         clip = await synth.synthesize(text, voice)
-        rendered.append((scenario_id, turn_index, text, clip))
+        if clip.cache_key not in leave_out:
+            rendered.append((scenario_id, turn_index, text, clip))
     return _write_export(
         rendered,
         out_dir,
@@ -328,7 +343,15 @@ def synth_cache_command(
             export_dir=export_dir,
             use_export=False,
         )
-        result = asyncio.run(export_suite(suite, export_dir, synth, max_bytes=int(max_mib * MIB)))
+        result = asyncio.run(
+            export_suite(
+                suite,
+                export_dir,
+                synth,
+                max_bytes=int(max_mib * MIB),
+                leave_out=_committed_keys(export_dir),
+            )
+        )
     typer.echo(
         f"SYNTH-CACHE: {result.n_clips} clips, {result.total_mib:.2f} MiB -> {result.directory}"
     )

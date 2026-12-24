@@ -39,6 +39,13 @@
       "speech_start_ms": 730.0,
       "speech_end_ms": 1220.0
     },
+    "french.wav": {
+      "text": "Bonjour, je voudrais prendre un rendez-vous mardi apr\u00e8s-midi, s'il vous pla\u00eet.",
+      "voice": "ff_siwis",
+      "sample_rate": 16000,
+      "speech_start_ms": 900.0,
+      "speech_end_ms": 4660.0
+    },
     "noise_only.wav": {
       "text": "",
       "voice": null,
