@@ -383,7 +383,8 @@ class LiveKitTransport:
 
     def _on_participant_disconnected(self, participant: rtc.RemoteParticipant) -> None:
         """The caller left the room (the SDK does not emit track_unsubscribed for it)."""
-        logger.info("livekit: %s left the room", participant.identity)
+        # Not who: a phone caller's identity can be traced back to their number.
+        logger.info("livekit: the caller left the room")
         self._finish_inbound()
 
     def _finish_inbound(self) -> None:

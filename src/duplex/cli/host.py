@@ -41,12 +41,8 @@ async def _host(
 
     from duplex.cli.serve import session_manager
     from duplex.core.clock import MonotonicClock
-    from duplex.server.public_host import (
-        CALLS_AT_ONCE,
-        LiveKitRooms,
-        PublicHost,
-        worker_heartbeat,
-    )
+    from duplex.server.public_host import CALLS_AT_ONCE, PublicHost, worker_heartbeat
+    from duplex.server.room_host import LiveKitRooms
     from duplex.server.tokens import LiveKitCredentials
 
     credentials = LiveKitCredentials.from_settings(settings, env=dict(env))

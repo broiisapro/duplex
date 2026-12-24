@@ -177,16 +177,55 @@ async def _serve(
     port: int,
     clinic_url: str | None = None,
     config_path: Path | None = None,
+    phone: bool = False,
 ) -> None:
     """Run the API over the engines until it is stopped."""
     from duplex.server.app import run
 
+    if phone:
+        await _set_up_phone(settings)
     async with session_manager(
         "duplex serve", settings, profile, clinic_url=clinic_url, config_path=config_path
     ) as manager:
         names = ", ".join(f"{role}={name}" for role, name in manager.engines.names.items())
         typer.echo(f"duplex serve: http://{host}:{port} (engines: {names})")
-        await run(manager, settings, host=host, port=port)
+        async with _phone_calls(manager, settings) if phone else contextlib.nullcontext():
+            await run(manager, settings, host=host, port=port)
+
+
+async def _set_up_phone(settings: Settings) -> None:
+    from duplex.server.phone import NoPhoneService, set_up_phone
+    from duplex.server.tokens import LiveKitCredentials
+
+    try:
+        await set_up_phone(LiveKitCredentials.from_settings(settings))
+    except NoPhoneService as error:
+        typer.echo(
+            f"duplex serve: LiveKit has no phone service ({error})\n"
+            "duplex serve: start it with infra/compose.sip.yml, or leave out --phone",
+            err=True,
+        )
+        raise typer.Exit(1) from error
+
+
+@contextlib.asynccontextmanager
+async def _phone_calls(manager: SessionManager, settings: Settings) -> AsyncIterator[None]:
+    """Answer phone calls while the API runs."""
+    from duplex.core.clock import MonotonicClock
+    from duplex.server.phone import PHONE_NAME, phone_host
+    from duplex.server.room_host import LiveKitRooms
+    from duplex.server.tokens import LiveKitCredentials
+
+    async with LiveKitRooms(LiveKitCredentials.from_settings(settings)) as rooms:
+        host = phone_host(manager, rooms, MonotonicClock(), say=typer.echo)
+        answering = asyncio.create_task(host.run(), name="duplex-phone")
+        typer.echo(f"duplex serve: answering calls to sip:{PHONE_NAME}@<address>")
+        try:
+            yield
+        finally:
+            answering.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await answering
 
 
 def serve_command(
@@ -209,6 +248,9 @@ def serve_command(
         "--config",
         help="TOML overlay on config/agent.toml for a tuning run; DUPLEX_AGENT_CONFIG is the same.",
     ),
+    phone: bool = typer.Option(
+        False, "--phone", help="Also answer phone calls (needs infra/compose.sip.yml)."
+    ),
 ) -> None:
     """Serve the agent API (LiveKit transport, external callers)."""
     from duplex.core.config import load_settings
@@ -226,5 +268,6 @@ def serve_command(
                 resolved,
                 clinic_url,
                 Path(config) if config else None,
+                phone,
             )
         )
