@@ -1,0 +1,73 @@
+# Phone calls into LiveKit, on top of compose.yml:
+#
+#   docker compose -f infra/compose.yml -f infra/compose.sip.yml up -d --wait
+#
+# A softphone calls sip:clinic@<address>. There is no phone number and no
+# provider. The ports are on 127.0.0.1 unless SIP_ADDRESS is this computer's
+# address in the local network, which a real phone on the same Wi-Fi needs.
+# `duplex serve --phone` answers the calls.
+
+services:
+  redis:
+    # LiveKit and the phone service talk to each other through it.
+    image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  livekit:
+    environment:
+      REDIS_HOST: redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    # The phone service shares this container's network, so its ports are here.
+    ports:
+      - "${SIP_ADDRESS:-127.0.0.1}:${SIP_PORT:-5060}:${SIP_PORT:-5060}/udp"
+      - "${SIP_ADDRESS:-127.0.0.1}:${SIP_RTP_PORTS:-10000-10019}:${SIP_RTP_PORTS:-10000-10019}/udp"
+
+  sip:
+    image: livekit/sip:v1.19.0@sha256:4398c3794cfb0c62fd118ffa8fec42f386bf906106e656da011e0961223cb8b8
+    restart: unless-stopped
+    cpus: "${DUPLEX_INFRA_CPUS:-0}"
+    # LiveKit offers its sound on 127.0.0.1 only (livekit.yaml).
+    network_mode: "service:livekit"
+    # Its lines hold the caller's number, errors too (one per hang-up), so Docker
+    # doesn't keep them. To look for a fault, take this out for a while.
+    logging:
+      driver: none
+    depends_on:
+      livekit:
+        condition: service_healthy
+    environment:
+      SIP_CONFIG_BODY: |
+        api_key: devkey
+        api_secret: secret
+        ws_url: ws://127.0.0.1:${LIVEKIT_SIGNAL_PORT:-7880}
+        redis:
+          address: redis:6379
+        sip_port: ${SIP_PORT:-5060}
+        rtp_port: ${SIP_RTP_PORTS:-10000-10019}
+        nat_1_to_1_ip: ${SIP_ADDRESS:-127.0.0.1}
+        # Docker hides the phone's address: answer where its sound comes from.
+        symmetric_rtp: true
+        health_port: 8085
+        logging:
+          level: error
+    healthcheck:
+      # The image has neither wget nor curl.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8085 &&
+          printf 'GET / HTTP/1.0\r\n\r\n' >&3 && head -n 1 <&3 | grep -q ' 200 '
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
