@@ -1,4 +1,4 @@
-"""Deterministic detection of "it is done" claims in agent speech (K35).
+"""Deterministic detection of "it is done" claims in agent speech.
 
 The 4B model sometimes announces a booking or cancellation it never performed
 ("your appointment is confirmed" with no ``confirm_booking`` call). The tool

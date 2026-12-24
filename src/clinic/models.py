@@ -98,7 +98,7 @@ class Proposal(BaseModel):
     """A pending (expiring) read-back for a booking or cancellation.
 
     ``summary`` is the exact text the agent is expected to speak before the
-    matching confirm call is accepted by ``ToolPolicy`` (wave 03). A proposal
+    matching confirm call is accepted by ``ToolPolicy``. A proposal
     is valid while ``now < expires_at``; the store keeps confirmed proposals
     forever so a second confirm returns the same result (idempotency).
     """
@@ -179,8 +179,8 @@ class ClinicData(BaseModel):
 
 
 # --- API payload models -----------------------------------------------------
-# These are shared with the FastAPI app (clinic.app) and the tool client in
-# wave 03, so they are part of the committed OpenAPI contract.
+# These are shared with the FastAPI app (clinic.app) and the agent's tool
+# client, so they are part of the committed OpenAPI contract.
 
 
 class HealthResponse(BaseModel):
