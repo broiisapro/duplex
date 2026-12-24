@@ -32,6 +32,7 @@ import json
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
@@ -63,6 +64,7 @@ __all__ = [
     "report_line",
     "run_roundtrip",
     "word_error_rate",
+    "wrong_words",
 ]
 
 #: WER gate (PRD roundtrip check).
@@ -155,6 +157,14 @@ class RoundtripReport:
             )
         return rows if len(rows) > 1 else []
 
+    def word_lines(self) -> list[str]:
+        """The wrong words of every turn that has any."""
+        return [
+            f"turn {turn.turn_id}: {'; '.join(words)}"
+            for turn in self.turns
+            if (words := wrong_words(turn.reference, turn.hypothesis))
+        ]
+
 
 def word_error_rate(reference: str, hypothesis: str) -> float:
     """Word error rate after :func:`normalize_en`; 0 for two empty strings."""
@@ -168,6 +178,22 @@ def word_error_rate(reference: str, hypothesis: str) -> float:
         return float(jiwer.wer(ref, hyp))
     except ValueError:  # pragma: no cover - jiwer edge case
         return 1.0
+
+
+def wrong_words(reference: str, hypothesis: str) -> list[str]:
+    """The differences behind :func:`word_error_rate`, as readable phrases."""
+    said = normalize_en(reference).split()
+    got = normalize_en(hypothesis).split()
+    found: list[str] = []
+    for tag, a, b, c, d in SequenceMatcher(None, said, got, autojunk=False).get_opcodes():
+        before, after = " ".join(said[a:b]), " ".join(got[c:d])
+        if tag == "replace":
+            found.append(f"'{before}' heard as '{after}'")
+        elif tag == "delete":
+            found.append(f"'{before}' not heard")
+        elif tag == "insert":
+            found.append(f"'{after}' heard, never said")
+    return found
 
 
 def duration_error(expected_ms: float, received_samples: int, sample_rate: int) -> float:

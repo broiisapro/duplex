@@ -29,6 +29,7 @@ from duplex_eval.roundtrip import (
     run_roundtrip,
     trace_turn_durations,
     word_error_rate,
+    wrong_words,
 )
 from duplex_eval.runner import SessionRuntimeStats
 from duplex_eval.synth import FakeCallerSynth
@@ -154,6 +155,23 @@ async def test_wer_above_ten_percent_fails() -> None:
     assert not bad.passed
     assert bad.duration_error is None
     assert any("duration not measured" in note for note in bad.notes)
+
+
+def test_wrong_words_are_named() -> None:
+    assert wrong_words("We're open on Friday.", "we are open on friday") == []
+    assert wrong_words("Harbourview Physio is open.", "Harbor view physio is") == [
+        "'harbourview' heard as 'harbor view'",
+        "'open' not heard",
+    ]
+    assert wrong_words("Sure.", "Oh sure.") == ["'oh' heard, never said"]
+
+
+async def test_the_report_names_the_wrong_words_of_every_turn() -> None:
+    report = await evaluate(
+        [_said(1000.0)], hypotheses=["we are oven"], expected_ms=[1000.0], wer_max=0.5
+    )
+    assert report.passed
+    assert report.word_lines() == ["turn 1: 'open' heard as 'oven'"]
 
 
 def test_word_error_rate_is_normalized() -> None:
