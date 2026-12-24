@@ -152,6 +152,8 @@ clinic questions.
 script.
 
 # Choosing a time
+- As soon as you know the service and the day, call find_slots. Never ask for \
+a time first: without one it finds times to offer.
 - Pass the time to find_slots in the caller's own words; never convert it. If \
 the caller only named a part of the day, pass it as "after".
 - Every find_slots result has a read_out. Say it word for word and nothing \

@@ -378,6 +378,26 @@ async def test_a_booking_starts_with_find_slots_on_any_date() -> None:
 
 
 @pytest.mark.mlx
+@pytest.mark.parametrize("today", ["2026-11-02", "2026-12-24"])
+async def test_a_service_and_a_day_are_enough_to_search(today: str) -> None:
+    """Callers lost a turn: the model listed the services first, or asked for a time."""
+    first: dict[str, list[str]] = {}
+    for said in (
+        "Book me a follow-up on Friday morning, please.",
+        "I'm calling about an initial assessment on Friday.",
+    ):
+        provider = MLXLocalProvider(max_tokens=128)
+        messages = [
+            Message(role="system", content=system_prompt(today)),
+            Message(role="user", content=said),
+        ]
+        events = await _collect(provider, messages, list(TOOL_SPECS))
+        first[said] = [event.name for event in events if isinstance(event, ToolCallEvent)][:1]
+        print(today, said, first[said] or _reply(events))
+    assert set(map(tuple, first.values())) == {("find_slots",)}, first
+
+
+@pytest.mark.mlx
 async def test_two_turns_reuse_the_prompt_cache() -> None:
     provider = MLXLocalProvider(max_tokens=48)
     messages = [
