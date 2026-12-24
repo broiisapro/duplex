@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 __all__ = [
+    "caller_language",
     "CALL_FORMAT",
     "CallRecord",
     "InjectedUtterance",
@@ -177,6 +178,11 @@ class RunMeta:
 
 
 # --- serialization ----------------------------------------------------------
+
+
+def caller_language(voice: str) -> Literal["en", "fr"]:
+    """The language of a call, told by the caller voice: ``ff_``/``fm_`` are French."""
+    return "fr" if voice.startswith(("ff_", "fm_")) else "en"
 
 
 def _utterance_to_json(utterance: InjectedUtterance) -> dict[str, Any]:

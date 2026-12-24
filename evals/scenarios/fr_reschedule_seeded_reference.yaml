@@ -1,0 +1,24 @@
+# French reschedule of a seeded booking, given by its reference.
+id: fr_reschedule_seeded_reference
+family: reschedule
+seed: 1670
+caller_voice: ff_siwis
+max_turns: 10
+turns:
+- say: "Je dois modifier un rendez-vous. La référence est B K tiret bas seed zéro zéro zéro un."
+  after_agent_silence_ms: 600
+- say: "C'est une séance de suivi. Déplacez-la à mercredi à dix heures, s'il vous plaît."
+  after_agent_silence_ms: 400
+- say: "Oui, c'est bien ça. Déplacez-la."
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: follow_up
+      weekday: wednesday
+      hour: 10
+    cancellations:
+    - service: follow_up
+      weekday: monday
+      hour: 8
+  guardrail_violations: 0

@@ -32,6 +32,8 @@ from duplex_eval.testing import SyntheticProfile, synthetic_call_record
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PHASE1 = REPO_ROOT / "evals" / "thresholds" / "phase1.toml"
 PHASE2 = REPO_ROOT / "evals" / "thresholds" / "phase2.toml"
+PHASE4_FR = REPO_ROOT / "evals" / "thresholds" / "phase4-fr.toml"
+PHASE4_AEC = REPO_ROOT / "evals" / "thresholds" / "phase4-aec.toml"
 CONCURRENCY = REPO_ROOT / "evals" / "thresholds" / "phase1-concurrency.toml"
 
 runner = CliRunner()
@@ -567,3 +569,32 @@ def test_report_cli_rejects_a_directory_without_summary(tmp_path: Path) -> None:
     result = runner.invoke(duplex_eval_app, ["report", str(tmp_path)])
     assert result.exit_code == 2
     assert "no summary.json" in result.output + result.stderr
+
+
+# --- phase 4: French and echo ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("success", "wer", "n_scenarios", "passed"),
+    [(0.75, 0.15, 16, True), (0.70, 0.10, 16, False), (0.90, 0.16, 16, False), (1.0, 0.0, 11, False)],
+)
+def test_french_limits(
+    tmp_path: Path, success: float, wer: float, n_scenarios: int, passed: bool
+) -> None:
+    metrics = _good_metrics()
+    metrics.task_success_rate = success
+    metrics.caller_wer = wer
+    path = _write_summary(tmp_path, _summary(n_scenarios=n_scenarios, metrics=metrics))
+    result = runner.invoke(duplex_eval_app, ["check", str(path), "--thresholds", str(PHASE4_FR)])
+    assert result.exit_code == (0 if passed else 1), result.output
+
+
+@pytest.mark.parametrize(("rate", "passed"), [(0.05, True), (0.06, False), (None, False)])
+def test_echo_limit_on_the_agent_interrupting_itself(
+    tmp_path: Path, rate: float | None, passed: bool
+) -> None:
+    metrics = _good_metrics()
+    metrics.self_interruption_rate = rate
+    path = _write_summary(tmp_path, _summary(n_scenarios=2, metrics=metrics))
+    result = runner.invoke(duplex_eval_app, ["check", str(path), "--thresholds", str(PHASE4_AEC)])
+    assert result.exit_code == (0 if passed else 1), result.output

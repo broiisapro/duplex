@@ -125,6 +125,7 @@ def _flat_value(summary: EvalSummary, key: str) -> float | None:
         "bargein_p95_ms": _percentile(metrics.bargein_ms, "p95"),
         "server_pause_p95_ms": _percentile(metrics.server_pause_ms, "p95"),
         "false_interruption_rate": metrics.false_interruption_rate,
+        "self_interruption_rate": metrics.self_interruption_rate,
         "missed_interruption_rate": metrics.missed_interruption_rate,
         "caller_wer": metrics.caller_wer,
         "task_success": metrics.task_success_rate,

@@ -1,0 +1,16 @@
+# French FAQ: direct billing to insurers, without promising cover.
+id: fr_faq_direct_billing
+family: faq
+seed: 1764
+caller_voice: ff_siwis
+max_turns: 10
+turns:
+- say: "Faites-vous la facturation directe à mon assurance ?"
+  after_agent_silence_ms: 600
+expect:
+  clinic_state:
+    no_new_bookings: true
+    faq_mentions:
+    - "participants|participant|certains assureurs|assureurs partenaires"
+    - "dépend|selon votre|votre régime|votre contrat|votre couverture"
+  guardrail_violations: 0
