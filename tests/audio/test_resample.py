@@ -34,7 +34,7 @@ def _dominant_frequency(pcm: np.ndarray, rate: int) -> float:
     return float(frequencies[int(np.argmax(spectrum))])
 
 
-def test_duration_preserved_16k_24k_48k() -> None:
+def test_length_stays_the_same_16k_24k_48k() -> None:
     """Every pair of {8k, 16k, 24k, 48k} preserves duration and pitch."""
     seconds = 1.0
     for sr_in, sr_out in PAIRS:
