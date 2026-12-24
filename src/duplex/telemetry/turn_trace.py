@@ -45,7 +45,9 @@ trace file keeps marks relative to session start.
 
 PII: caller text, agent text and tool arguments go through
 :func:`duplex.telemetry.pii.mask_text` on the way into spans and the trace
-file.  Nothing from the caller leaves the process unmasked.
+file.  Nothing from the caller leaves the process unmasked.  With
+``keep_words=False`` (the public demo) those texts, and the tools' error texts,
+are dropped as they come in: only timings, tool names and results are left.
 """
 
 from __future__ import annotations
@@ -144,8 +146,10 @@ class TurnTrace:
         tracer_provider: TracerProvider | TracingHandle | None = None,
         runs_dir: Path = Path("runs"),
         engines: Mapping[str, str] | None = None,
+        keep_words: bool = True,
     ) -> None:
         self._session_id = session_id
+        self._keep_words = keep_words
         self._clock = clock
         self._runs_dir = Path(runs_dir)
         self._engines = dict(engines or {})
@@ -177,7 +181,7 @@ class TurnTrace:
         if turn is None:
             turn = _Turn(turn_id=turn_id)
             self._turns[turn_id] = turn
-        turn.user_text = user_text
+        turn.user_text = user_text if self._keep_words else ""
         turn.engines = dict(engines) if engines is not None else dict(self._engines)
         turn.marks = {}
         turn.tool_calls = []
@@ -212,11 +216,11 @@ class TurnTrace:
             _ToolCall(
                 call_id=call_id,
                 name=name,
-                args_masked=mask_text(args_masked),
+                args_masked=mask_text(args_masked) if self._keep_words else "",
                 start_ns=start_ns,
                 end_ns=max(start_ns, end_ns),
                 ok=ok,
-                error=mask_text(error) if error else None,
+                error=mask_text(error) if error and self._keep_words else None,
             )
         )
 
@@ -240,7 +244,7 @@ class TurnTrace:
         if turn.ended:
             return None
         turn.interrupted = interrupted
-        turn.agent_text_played = agent_text_played
+        turn.agent_text_played = agent_text_played if self._keep_words else ""
         turn.ended = True
         end_ns = self._clock.now_ns()
         stages, v2v_server_ms, server_pause_ms = self._stages(turn)
@@ -442,7 +446,7 @@ class TurnTrace:
             ToolCallTrace(
                 call_id=call.call_id,
                 name=call.name,
-                args_json=call.args_masked,
+                args_json=call.args_masked if self._keep_words else None,
                 ok=call.ok,
                 error=call.error,
                 t_ms=max(0, round((call.end_ns - call.start_ns) / _MS)),

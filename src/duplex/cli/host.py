@@ -1,9 +1,9 @@
 """``duplex host --public``: answer the calls of the public demo on this computer.
 
-It makes outgoing connections only and uses the local models only. It saves no
-sound, but it keeps the usual trace of every call, with the words of both sides,
-in ``runs/<call>/trace.v1.json``. Phone numbers and email addresses are masked
-there, names are not.
+It makes outgoing connections only and uses the local models only. It saves
+neither the sound nor the words of a call. The trace of each call, in
+``runs/<call>/trace.v1.json``, holds only timings, tool names and whether the
+tools worked.
 
 LiveKit's address and keys, the Worker's address and the heartbeat secret come
 from the environment, best from a file of their own, so that the local commands
@@ -58,6 +58,7 @@ async def _host(
             max_sessions=CALLS_AT_ONCE,
             credentials=credentials,
             recording_root=None,
+            keep_words=False,
         ) as manager,
         LiveKitRooms(credentials) as rooms,
         httpx.AsyncClient(timeout=10) as client,
@@ -89,6 +90,12 @@ def host_command(
         typer.echo(
             f"host: DUPLEX_LLM_PROVIDER is {settings.llm_provider!r}, but public calls are "
             "answered by the local model only; unset it",
+            err=True,
+        )
+        raise typer.Exit(2)
+    if os.environ.get("DUPLEX_LLM_RECORD", "").strip():
+        typer.echo(
+            "host: DUPLEX_LLM_RECORD would save what callers say; unset it",
             err=True,
         )
         raise typer.Exit(2)

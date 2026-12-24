@@ -258,3 +258,41 @@ def _as_tracer(tracer: Tracer) -> Tracer:
 def test_turn_trace_conforms_to_the_extended_tracer_port(tmp_path: Path) -> None:
     trace, _, _ = make(tmp_path, export=False)
     assert _as_tracer(trace) is trace
+
+
+def test_without_words_only_timings_and_tool_results_are_left(tmp_path: Path) -> None:
+    clock = FakeClock(start_ns=0)
+    handle = setup_tracing(Settings(port_base=17_000), exporter="memory")
+    trace = TurnTrace(
+        "s-0001", clock, tracer_provider=handle, runs_dir=tmp_path / "runs", keep_words=False
+    )
+    trace.begin_turn(1, user_text="My name is Dana Whitfield")
+    trace.mark("speech_end", 1)
+    clock.advance(300)
+    trace.mark("eot", 1)
+    trace.tool_call(
+        1,
+        call_id="c1",
+        name="propose_booking",
+        args_masked='{"reason": "Whitfield family"}',
+        start_ns=0,
+        end_ns=20 * MS,
+        ok=False,
+        error="no slot for Whitfield",
+    )
+    trace.end_turn(1, interrupted=False, agent_text_played="Hello Dana")
+    trace.close(session_end_reason="user_hangup")
+
+    text = (tmp_path / "runs" / "s-0001" / "trace.v1.json").read_text()
+    spans = [
+        {"span": span.name, **attrs(span)} for span in handle.memory_exporter.get_finished_spans()
+    ]
+    for words in ("Dana", "Whitfield"):
+        assert words not in text
+        assert words not in repr(spans)
+    [turn] = read_trace(tmp_path).turns
+    assert (turn.user_text, turn.agent_text_played) == ("", "")
+    [call] = turn.tool_calls
+    assert (call.name, call.ok, call.t_ms, call.args_json) == ("propose_booking", False, 20, None)
+    assert turn.t.eot == 300 * MS
+    assert "tool.call" in [span["span"] for span in spans]
