@@ -229,6 +229,14 @@ class EvalSummary(BaseModel):
     )
     run_id: str = Field(description="Run identifier, e.g. 'p1-20261018-101500'.")
     git_sha: str = Field(description="Full git SHA of the agent revision under test.")
+    agent_config_sha256: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        description=(
+            "SHA-256 of the agent's effective settings, 64 lowercase hex characters; "
+            "null when the run did not record it."
+        ),
+    )
     engines: EvalEngines = Field(description="Engines used by role.")
     suite: str = Field(description="Suite name, e.g. 'full' | 'ci' | 'concurrency'.")
     seed: int = Field(default=1234, ge=0, description="Run-level seed.")

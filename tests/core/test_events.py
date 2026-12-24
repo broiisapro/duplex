@@ -281,3 +281,56 @@ def test_union_aliases_validate_every_sample() -> None:
         assert ServerEventAdapter.validate_json(server_event.model_dump_json()) == server_event
     for client_event in CLIENT_SAMPLES:
         assert ClientEventAdapter.validate_json(client_event.model_dump_json()) == client_event
+
+
+# --- early-reply fields -------------------------------------------------------
+
+_EARLY_REPLY_VALUES = {
+    "speculative_started": True,
+    "speculative_used": False,
+    "wasted_tokens": 7,
+}
+
+
+def _turn_metrics(**extra: object) -> TurnMetricsEvent:
+    return TurnMetricsEvent.model_validate(
+        {
+            "session_id": "s",
+            "seq": 0,
+            "turn_id": 0,
+            "interrupted": False,
+            "stages_ms": {},
+            **extra,
+        }
+    )
+
+
+def test_turn_metrics_leaves_unset_early_reply_fields_off_the_wire() -> None:
+    raw = json.loads(_turn_metrics().model_dump_json())
+    assert not set(_EARLY_REPLY_VALUES) & set(raw)
+
+
+@pytest.mark.parametrize(("name", "value"), sorted(_EARLY_REPLY_VALUES.items()))
+def test_turn_metrics_carries_each_early_reply_field_on_its_own(name: str, value: object) -> None:
+    raw = json.loads(_turn_metrics(**{name: value}).model_dump_json())
+    assert raw[name] == value
+    assert set(_EARLY_REPLY_VALUES) & set(raw) == {name}
+    parsed = server_event_from_json(json.dumps(raw))
+    assert isinstance(parsed, TurnMetricsEvent)
+    assert getattr(parsed, name) == value
+
+
+def test_turn_metrics_keeps_false_and_zero_early_reply_values() -> None:
+    raw = json.loads(
+        _turn_metrics(
+            speculative_started=False, speculative_used=False, wasted_tokens=0
+        ).model_dump_json()
+    )
+    assert raw["speculative_started"] is False
+    assert raw["speculative_used"] is False
+    assert raw["wasted_tokens"] == 0
+
+
+def test_turn_metrics_rejects_a_negative_token_count() -> None:
+    with pytest.raises(ValidationError):
+        _turn_metrics(wasted_tokens=-1)
