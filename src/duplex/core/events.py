@@ -137,6 +137,11 @@ class TurnMetricsEvent(EventBase):
     ``clear_playback()`` latency of the barge-in that paused or ended this turn
     (the latest one), omitted when no barge-in touched the turn.  Both are
     measured on the server clock only.
+
+    The last three fields describe an early reply, one started before the end
+    of the turn was decided: whether one was started, whether it became the
+    answer, and how many generated tokens were thrown away.  Each is omitted
+    when it was not recorded; ``False`` and ``0`` are real values and are sent.
     """
 
     type: Literal["turn.metrics"] = "turn.metrics"
@@ -145,6 +150,9 @@ class TurnMetricsEvent(EventBase):
     stages_ms: StagesMs
     server_pause_ms: float | None = Field(default=None, exclude_if=_is_none)
     v2v_server_ms: float | None = Field(default=None, exclude_if=_is_none)
+    speculative_started: bool | None = Field(default=None, exclude_if=_is_none)
+    speculative_used: bool | None = Field(default=None, exclude_if=_is_none)
+    wasted_tokens: int | None = Field(default=None, ge=0, exclude_if=_is_none)
 
 
 class GuardrailEvent(EventBase):
