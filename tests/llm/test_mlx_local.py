@@ -275,14 +275,18 @@ async def test_find_slots_tool_call_from_a_real_prompt() -> None:
         ("Hi, I'd like an initial assessment on Tuesday. What times are free?", "find_slots"),
         ("I'd like to book an initial assessment for next Tuesday afternoon.", "find_slots"),
         ("Do you have a sports massage on Friday morning?", "find_slots"),
-        ("How much is a sports massage?", "get_services"),
-        ("What services do you have?", "get_services"),
+        ("How much is a sports massage?", "clinic_faq"),
+        ("What services do you have?", "clinic_faq"),
     ],
 )
 async def test_the_services_are_only_looked_up_when_the_caller_asks_about_them(
     said: str, first_tool: str
 ) -> None:
-    """Looking them up before every search costs the caller a whole extra reply."""
+    """Looking them up before every search costs the caller a whole extra reply.
+
+    Questions about prices and services go to the clinic's own answers, without
+    the model (see ``duplex.llm.lookup``).
+    """
     provider = MLXLocalProvider(max_tokens=128)
     messages = [
         Message(role="system", content=system_prompt("2026-10-18")),
