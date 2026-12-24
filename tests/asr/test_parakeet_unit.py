@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from collections.abc import Callable
 
 import numpy as np
 import pytest
@@ -27,8 +29,10 @@ class StubParakeetASR(ParakeetASR):
         self.decoded_chunks: list[int] = []
         self.decoded_batches: list[np.ndarray] = []
         self.decoders_created = 0
+        self.decoder_delay_s = 0.0
 
     def _new_decoder_blocking(self, model: object) -> object:
+        time.sleep(self.decoder_delay_s)
         self.decoders_created += 1
         return object()
 
@@ -72,16 +76,24 @@ async def test_partials_follow_the_300ms_cadence() -> None:
     await asyncio.wait_for(task, timeout=1.0)
 
 
-async def settle_until(predicate: object, *, iterations: int = 200) -> None:
-    """Run the event loop until ``predicate()`` is true (no wall-clock waits)."""
-    for _ in range(iterations):
-        if predicate():  # type: ignore[operator]
-            return
-        await asyncio.sleep(0)
+async def settle_until(predicate: Callable[[], bool], *, timeout_s: float = 10.0) -> None:
+    """Wait until ``predicate()`` is true.
+
+    The decoder runs on a real thread, so a number of event loop turns says
+    nothing about whether it has finished.
+    """
+    deadline = time.monotonic() + timeout_s
+    while not predicate():
+        assert time.monotonic() < deadline, f"not true after {timeout_s} s"
+        await asyncio.sleep(0.001)
 
 
-async def test_finalize_returns_one_final_and_resets_for_the_next_turn() -> None:
+@pytest.mark.parametrize("decoder_delay_s", [0.0, 0.05], ids=["fast", "slow-model-thread"])
+async def test_finalize_returns_one_final_and_resets_for_the_next_turn(
+    decoder_delay_s: float,
+) -> None:
     engine = StubParakeetASR()
+    engine.decoder_delay_s = decoder_delay_s
     stream = engine.open("s1")
     task, received = await start_consumer(stream)
 
