@@ -64,6 +64,7 @@ from duplex.agent.prompts import (
     DISCLOSURE_TEXT,
     EMERGENCY_TEXT,
     FILLER_TEXT,
+    NO_REPLY_TEXT,
     RECORDING_NOTICE,
     system_prompt,
 )
@@ -265,6 +266,10 @@ class AgentSession:
         self._tts_marked: set[int] = set()
         #: Whether a confirm_* tool succeeded in the current agent turn (K35).
         self._confirmed_in_turn = False
+        #: Whether the current agent turn has said more than the filler.
+        self._answered_in_turn = False
+        #: Whether the model has called a tool in the current agent turn.
+        self._tool_called_in_turn = False
         #: Session-scoped counters the eval metrics consume.
         self.turns_committed = 0
         self.llm_calls = 0
@@ -813,6 +818,8 @@ class AgentSession:
         """Open ``turn_id``: a fresh token, history turn and worker task."""
         self._end_call_requested = end_call_after
         self._confirmed_in_turn = False
+        self._answered_in_turn = False
+        self._tool_called_in_turn = False
         self._turn_cancel = CancelToken()
         self._next_chunk_index = 0
         self._chunker.reset()
@@ -841,7 +848,7 @@ class AgentSession:
                 if fixed_text is not None:
                     await self._spawn_chunk(turn_id, fixed_text, group)
                 else:
-                    await self._generate(turn_id, group)
+                    await self._answer(turn_id, group)
         except* asyncio.CancelledError:
             pass  # a hard-cancelled turn is cleaned up by its interrupter
         except* Exception as errors:  # pragma: no cover - engine failures
@@ -860,6 +867,33 @@ class AgentSession:
                     await self.close("agent_end_call")
             if self._turn_task is asyncio.current_task():
                 self._turn_task = None
+
+    async def _answer(self, turn_id: int, group: asyncio.TaskGroup) -> None:
+        """Generate the reply, and say so when a failure left none.
+
+        After an error or a tool call the caller is waiting for an answer, so a
+        turn that said nothing but the filler ends with ``NO_REPLY_TEXT``. A
+        model that returns nothing at all, without either, still ends the turn
+        quietly.
+
+        A model error is handled here, inside the turn's task group: raised
+        through it, it would also cancel the sentences already being spoken.
+        """
+        failed = False
+        try:
+            await self._generate(turn_id, group)
+        except Exception:
+            failed = True
+            logger.exception("session %s: turn %d: the model failed", self.session_id, turn_id)
+        if (
+            not (failed or self._tool_called_in_turn)
+            or self._answered_in_turn
+            or self._end_call_requested
+            or self._require_cancel().is_set
+            or self._closing_event.is_set()
+        ):
+            return
+        await self._spawn_chunk(turn_id, NO_REPLY_TEXT, group)
 
     async def _generate(self, turn_id: int, group: asyncio.TaskGroup) -> None:
         """Stream the LLM, chunk it and hand every chunk to synthesis."""
@@ -902,6 +936,8 @@ class AgentSession:
     async def _spawn_chunk(self, turn_id: int, text: str, group: asyncio.TaskGroup) -> None:
         """Record the chunk text and start its synthesis task (queue bound four)."""
         text = self._guard_completion_claim(turn_id, text)
+        if text != FILLER_TEXT:
+            self._answered_in_turn = True
         self._history.append_assistant_text(text)
         index = self._next_chunk_index
         self._next_chunk_index += 1
@@ -979,6 +1015,7 @@ class AgentSession:
         self, turn_id: int, event: ToolCallEvent, group: asyncio.TaskGroup
     ) -> None:
         """Policy-gate, announce, run and record one tool call (FR-1.16-1.18)."""
+        self._tool_called_in_turn = True
         args = parse_tool_args(event.args_json)
         call = ToolCall(id=event.id, name=event.name, args_json=event.args_json)
         self._history.record_tool_call(call)
