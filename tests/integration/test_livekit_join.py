@@ -375,6 +375,50 @@ async def test_clear_playback_stops_the_callers_audio_within_300ms(
         await caller.close()
 
 
+def loud_ms(pcm: np.ndarray, sample_rate: int = 24000) -> float:
+    """How long the tone is audible in ``pcm``, measured in 5 ms steps."""
+    step = sample_rate // 200
+    blocks = pcm[: len(pcm) // step * step].reshape(-1, step).astype(np.int32)
+    return float(np.count_nonzero(np.abs(blocks).max(axis=1) > LOUD_PEAK) * 5.0)
+
+
+async def test_played_ms_matches_the_audio_the_caller_received(require_livekit: None) -> None:
+    """One full turn and one interrupted turn, against the caller's own recording."""
+    room_name = unique_room("played")
+    transport = LiveKitTransport(
+        livekit_url(),
+        mint_token(f"agent-{room_name}", room_name),
+        identity=f"agent-{room_name}",
+        clock=MonotonicClock(),
+    )
+    await transport.start()
+    caller = Caller(room_name)
+    try:
+        await caller.connect()
+        await wait_until(lambda: bool(caller.received), limit_s=5.0)
+        await _play_tone(transport, 3.0, turn_id=1)
+        await asyncio.sleep(0.6)  # let the first turn play out
+
+        player = asyncio.create_task(_play_tone(transport, 4.0, turn_id=2))
+        await asyncio.sleep(2.0)
+        transport.clear_playback()
+        player.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await player
+        await asyncio.sleep(0.6)
+
+        turns = transport.turn_frames()
+        played_ms = sum(turn.played_ms for turn in turns)
+        received_ms = loud_ms(np.concatenate([pcm for _t, pcm in caller.received]))
+        print(f"livekit: {turns}, played {played_ms:.0f} ms, received {received_ms:.0f} ms")
+        assert [turn.turn_id for turn in turns] == [1, 2]
+        assert turns[0].played_ms == 3000.0
+        assert played_ms == pytest.approx(received_ms, rel=0.02)
+    finally:
+        await transport.close()
+        await caller.close()
+
+
 async def test_caller_disconnect_ends_incoming_audio(require_livekit: None) -> None:
     """When the caller leaves, ``incoming_audio`` ends promptly (no track event)."""
     room_name = unique_room("leave")
