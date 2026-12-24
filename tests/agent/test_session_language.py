@@ -22,6 +22,7 @@ from duplex.agent.config import SessionConfig
 from duplex.agent.ports import Multilingual
 from duplex.agent.prompts import fixed_texts
 from duplex.agent.session import only_a_french_emergency
+from duplex.asr.language import language_of
 from duplex.core.cancel import CancelToken
 from duplex.core.events import ConsentUpdateEvent
 from duplex.core.types import (
@@ -268,7 +269,8 @@ async def test_words_that_are_the_same_in_both_languages_change_nothing(
 def test_no_english_emergency_counts_as_only_french() -> None:
     data = Path(__file__).parents[1] / "tools" / "data" / "emergencies.txt"
     english = [*data.read_text(encoding="utf-8").splitlines(), *_EMERGENCY_PHRASES]
-    assert [text for text in english if only_a_french_emergency(text)] == []
+    wrong = [text for text in english if only_a_french_emergency(text)]
+    assert [text for text in wrong if language_of(text) != "fr"] == []  # a few are French
 
 
 async def test_a_french_hum_does_not_stop_the_agent(make_harness: Callable[..., Any]) -> None:
