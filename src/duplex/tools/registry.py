@@ -65,15 +65,15 @@ TOOL_SPECS: Final[tuple[ToolSpec, ...]] = (
                 "time": {
                     "type": "string",
                     "description": (
-                        "The exact start time the caller asked for, HH:MM (24-hour). "
-                        "Three o'clock is 15:00."
+                        "The start time the caller asked for, in the caller's own words, "
+                        "such as 'half past three'. Do not convert it."
                     ),
                 },
                 "after": {
                     "type": "string",
                     "description": (
-                        "Optional earliest start time, HH:MM (24-hour). For 'afternoon' "
-                        "use 12:00. Not for an exact time."
+                        "Optional: 'morning', 'afternoon' or 'evening', or the earliest "
+                        "start time. Not for an exact time."
                     ),
                 },
                 "moving_booking_id": {

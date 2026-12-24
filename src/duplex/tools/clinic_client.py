@@ -24,6 +24,7 @@ from typing import Any, Final
 import httpx
 
 from duplex.core.types import ToolError
+from duplex.tools.answers import spoken_time
 from duplex.tools.registry import TOOL_NAMES, tool_specs
 
 __all__ = ["TOOL_ROUTES", "ClinicClient"]
@@ -64,25 +65,25 @@ _WEEKDAYS: Final[dict[str, int]] = {
     "sun": 6,
 }
 
-_TIME_RE: Final[re.Pattern[str]] = re.compile(
-    r"^([01]?\d|2[0-3])(?::([0-5]\d))?\s*(?:([ap])\.?m\.?)?$", re.IGNORECASE
-)
-#: The clinic opens at eight: an earlier hour without "am" is an afternoon one.
-_FIRST_MORNING_HOUR: Final[int] = 7
 _PHONE_RE: Final[re.Pattern[str]] = re.compile(r"\+?\(?\d[\d\s().-]{7,}\d")
 _MAX_SLOTS_RETURNED: Final[int] = 10
+#: Where a part of the day starts, for "after".
+_PARTS_OF_THE_DAY: Final = {"morning": "08:00", "afternoon": "12:00", "evening": "17:00"}
 _MAX_NEARBY_SLOTS: Final[int] = 2
-#: What the model should do with the slots it found.
-_NOTHING_FREE: Final = "Nothing is free then. Say so and offer to look at another day."
-_OFFER_TWO: Final = "Offer at most two of these times in one sentence and ask which one suits."
+#: What the model should do with the slots it found. It says ``read_out``: left to
+#: itself, it reads the whole day out or repeats the times of the prompt's examples.
+_NOTHING_FREE: Final = {
+    "read_out": "There's nothing free then. Shall I look at another day?",
+    "next_step": "Say read_out word for word.",
+}
+_OFFER_TWO: Final = (
+    "Say read_out word for word. When the caller picks a time, call find_slots again with it."
+)
 _READ_IT_BACK: Final = (
-    "The first slot is already proposed, but not booked. Read the summary out word for word "
-    "and ask for a yes. After a clear yes, call confirm_booking with this proposal_id."
+    "The first slot is already proposed, but not booked. Say read_out word for word. After a "
+    "clear yes, call confirm_booking with this proposal_id."
 )
-_MOVE_LATER: Final = (
-    "{offer} When the caller picks one, call find_slots again with that time and "
-    "moving_booking_id {booking_id}."
-)
+_MOVE_LATER: Final = "Pass moving_booking_id {booking_id} again."
 _READ_THE_MOVE: Final = (
     "Both changes are proposed, but nothing has changed yet. Say read_out word for word. After "
     "a clear yes, call confirm_booking with proposal_id {new}, then confirm_cancellation with "
@@ -219,7 +220,7 @@ class ClinicClient:
         if wanted:
             found = _slots_at(slots, wanted)
         if not found["slots"]:
-            return {**found, "next_step": _NOTHING_FREE}
+            return {**found, **_NOTHING_FREE}
         if found.get("requested_time_free", bool(after)):
             # Left to itself, the local model reads the slot out without proposing it,
             # and the caller's yes then has nothing to confirm.
@@ -230,11 +231,12 @@ class ClinicClient:
             if proposal is not None and moving:
                 return {**found, **await self._propose_move(proposal, moving)}
             if proposal is not None:
-                return {**found, **proposal, "next_step": _READ_IT_BACK}
+                read_out = f"That's {proposal['summary']}. Shall I book it?"
+                return {**found, **proposal, "read_out": read_out, "next_step": _READ_IT_BACK}
+        offer = _offer(found["slots"], taken=bool(wanted))
         if moving:
-            later = _MOVE_LATER.format(offer=_OFFER_TWO, booking_id=moving)
-            return {**found, "next_step": later}
-        return {**found, "next_step": _OFFER_TWO}
+            offer["next_step"] += " " + _MOVE_LATER.format(booking_id=moving)
+        return {**found, **offer}
 
     async def _propose_move(self, proposal: dict[str, Any], booking_id: str) -> dict[str, Any]:
         """Both halves of a move, so that one read-back and one yes cover them."""
@@ -359,17 +361,30 @@ def _optional_string(args: Mapping[str, Any], key: str) -> str | None:
 
 
 def _validated_time(value: str, key: str) -> str:
-    """``value`` as HH:MM; also takes "1 PM", and reads 01:00 as one in the afternoon."""
-    match = _TIME_RE.match(value.strip())
-    if match is None or (match[2] is None and match[3] is None):
-        msg = f"{key} must be a 24-hour time like '13:00', got {value!r}"
+    """``value`` as HH:MM; takes a clock time or the caller's own words."""
+    time = spoken_time(value)
+    if time is None and key == "after":
+        time = _PARTS_OF_THE_DAY.get(value.lower().split()[-1])
+    if time is None:
+        msg = f"{key} must be one time, such as 'half past ten' or '15:30', got {value!r}"
         raise ToolError("invalid_arguments", msg)
-    hour, minute, half = int(match[1]), match[2] or "00", (match[3] or "").lower()
-    if half == "a":
-        hour %= 12
-    elif hour < 12 and (half == "p" or 0 < hour < _FIRST_MORNING_HOUR):
-        hour += 12
-    return f"{hour:02d}:{minute}"
+    return time
+
+
+def _spoken_clock(slot: Mapping[str, Any]) -> str:
+    """A slot's start the way the clinic's summaries write it ("2:00 PM")."""
+    hour, minute = int(str(slot["start"])[11:13]), str(slot["start"])[14:16]
+    return f"{hour % 12 or 12}:{minute} {'AM' if hour < 12 else 'PM'}"
+
+
+def _offer(slots: list[dict[str, Any]], *, taken: bool) -> dict[str, str]:
+    """The sentence that offers at most two of ``slots``, and what comes next."""
+    times = list(dict.fromkeys(_spoken_clock(slot) for slot in slots))[:_MAX_NEARBY_SLOTS]
+    sorry = "That time isn't free. " if taken else ""
+    return {
+        "read_out": f"{sorry}I have {' or '.join(times)}. Which suits you?",
+        "next_step": _OFFER_TWO,
+    }
 
 
 def _slots_at(slots: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
