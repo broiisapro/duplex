@@ -582,6 +582,52 @@ def test_wanting_to_keep_an_appointment_never_cancels_or_moves_it(answer: str) -
     assert ask("cancel", MOVE, answer).code == "not_affirmative"
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "That's fine the way it is.",
+        "It's fine, I can come.",
+        "Sure, I'll attend.",
+        "Okay, it's good like that.",
+        "Sure, I still want it.",
+        "Yes, I can make it.",
+        "Yes, I need that appointment.",
+        "Okay, see you then.",
+    ],
+)
+def test_a_yes_with_anything_else_in_it_never_cancels_or_moves(answer: str) -> None:
+    assert ask("cancel", CANCEL_OLD, answer).code == "not_affirmative"
+    assert ask("new", MOVE, answer).code == "not_affirmative"
+    assert ask("cancel", MOVE, answer).code == "not_affirmative"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Yes.",
+        "Yeah, sure.",
+        "Yes, that's right, thank you.",
+        "Okay, go ahead.",
+        "That's fine, thanks.",
+        "Yes, please do.",
+        "That would be great, thank you very much.",
+        "Of course, please.",
+    ],
+)
+def test_a_plain_yes_cancels_and_moves(answer: str) -> None:
+    assert ask("cancel", CANCEL_OLD, answer).allowed
+    assert ask("new", MOVE, answer).allowed
+    assert ask("cancel", MOVE, answer).allowed
+
+
+@pytest.mark.parametrize(
+    "answer", ["Yes, Wednesday at one is perfect.", "Yes, one o'clock with Dana works for me."]
+)
+def test_a_yes_to_a_move_may_name_the_new_appointment(answer: str) -> None:
+    assert ask("new", MOVE, answer).allowed
+    assert ask("cancel", MOVE, answer).allowed
+
+
 def test_keeping_a_slot_is_fine_when_a_booking_was_read_back() -> None:
     assert ask("old", BOOK_OLD, "Yes, I'll keep that one.").allowed
 
