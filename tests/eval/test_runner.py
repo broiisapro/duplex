@@ -271,6 +271,19 @@ async def test_fetch_session_stats_reads_the_interface_shape() -> None:
     assert stats.rss_mb == pytest.approx(512.0)
 
 
+def test_session_stats_carry_the_audio_played_per_turn() -> None:
+    payload = {
+        "session_id": "s1",
+        "turns": [
+            {"turn_id": 0, "frames_out": 50, "played_ms": 1000.0},
+            {"turn_id": 2, "frames_out": 5, "played_ms": 100.0},
+        ],
+    }
+    assert SessionRuntimeStats.from_payload(payload).played_ms_by_turn == {0: 1000.0, 2: 100.0}
+    # A server from before this field existed.
+    assert SessionRuntimeStats.from_payload({"session_id": "s1"}).played_ms_by_turn == {}
+
+
 async def test_fetch_session_stats_404_is_a_reported_gap() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, json={"error": "not_found"})
