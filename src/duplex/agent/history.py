@@ -160,7 +160,9 @@ class History:
         """
         events = self._require_open()
         committed = self._render(events, played_text=played_text, interrupted=interrupted)
-        self._messages.extend(committed)
+        # A call that never got its result (cut off, or the tool crashed) still
+        # needs a tool message, or the next request is malformed.
+        self._messages.extend(_append_missing_tool_results(committed))
         self._last_played_text = played_text
         self._events = None
         self._version += 1
@@ -211,9 +213,7 @@ class History:
             flush()
         if not interrupted:
             return messages
-        # A tool call without a recorded result (interrupted mid-call) still
-        # needs its tool message, or the next request is malformed.
-        return _flag_last_assistant(_append_missing_tool_results(messages))
+        return _flag_last_assistant(messages)
 
 
 def _consume(played: str, piece: str) -> tuple[str, str, bool]:

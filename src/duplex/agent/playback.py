@@ -118,6 +118,7 @@ class _Chunk:
         "frames_iter",
         "held_permits",
         "index",
+        "part_of_reply",
         "produced_ended",
         "realized_samples",
         "schedule",
@@ -132,7 +133,10 @@ class _Chunk:
         index: int,
         text: str,
         frames: AsyncIterator[AudioFrame],
+        *,
+        part_of_reply: bool = True,
     ) -> None:
+        self.part_of_reply = part_of_reply
         self.turn_id = turn_id
         self.index = index
         self.text = text
@@ -166,6 +170,8 @@ class Playback:
         *,
         max_chunks: int = DEFAULT_MAX_CHUNKS,
         on_first_frame: Callable[[int], None] | None = None,
+        on_frame: Callable[[AudioFrame], None] | None = None,
+        on_clear: Callable[[], None] | None = None,
     ) -> None:
         if lookahead_ms <= 0:
             msg = f"lookahead_ms must be positive (got {lookahead_ms})"
@@ -192,6 +198,10 @@ class Playback:
         self._closing = False
         self._runner: asyncio.Task[None] | None = None
         self._on_first_frame = on_first_frame
+        #: Told about each frame before the transport gets it, and about every
+        #: time the frames the transport still holds are thrown away.
+        self._on_frame = on_frame
+        self._on_clear = on_clear
         self._completed_samples = 0
         self._completed_words = 0
         #: Counters exposed for tests and the session's metrics.
@@ -230,17 +240,20 @@ class Playback:
         chunk_index: int,
         text: str,
         frames: AsyncIterator[AudioFrame],
+        *,
+        part_of_reply: bool = True,
     ) -> ChunkResult:
         """Register one TTS chunk and wait until its audio is played.
 
         Blocks while ``max_chunks`` other chunks are registered (bounded
         LLM-to-TTS queue). Returns early (``cancelled=True``) when the turn was
         cancelled or playback is closing; a chunk cancelled mid-flight returns
-        after the frames already produced were dropped.
+        after the frames already produced were dropped. ``part_of_reply=False``
+        plays the chunk in line but leaves it out of :meth:`played_text`.
         """
         self._ensure_runner()
         await self._slots.acquire()
-        chunk = _Chunk(turn_id, chunk_index, text, frames)
+        chunk = _Chunk(turn_id, chunk_index, text, frames, part_of_reply=part_of_reply)
         try:
             if self._closing or turn_id in self._cancelled_turns:
                 chunk.cancelled = True
@@ -269,7 +282,7 @@ class Playback:
         self._paused = True
         self.pauses += 1
         self._buffer_end_ns = self._clock.now_ns()
-        self._transport.clear_playback()
+        self._clear_transport()
         current = self._current
         if current is not None:
             for index in range(current.first_unrealized, len(current.schedule)):
@@ -299,7 +312,7 @@ class Playback:
             if not chunk.complete:
                 chunk.cancelled = True
                 chunk.finished.set()
-        self._transport.clear_playback()
+        self._clear_transport()
         self._buffer_end_ns = self._clock.now_ns()
         self._notify()
 
@@ -313,7 +326,7 @@ class Playback:
         pieces: list[str] = []
         for chunk in chunks:
             words = chunk.text.split()
-            if not words:
+            if not words or not chunk.part_of_reply:
                 continue
             if chunk.complete and not chunk.cancelled:
                 pieces.extend(words)
@@ -397,6 +410,11 @@ class Playback:
             self._runner = asyncio.get_running_loop().create_task(
                 self._run(), name="duplex-playback"
             )
+
+    def _clear_transport(self) -> None:
+        self._transport.clear_playback()
+        if self._on_clear is not None:
+            self._on_clear()
 
     def _notify(self) -> None:
         """Wake every waiter; the event is replaced so no wake-up is lost."""
@@ -527,6 +545,8 @@ class Playback:
                 self._started_turns.add(chunk.turn_id)
                 if self._on_first_frame is not None:
                     self._on_first_frame(chunk.turn_id)
+            if self._on_frame is not None:
+                self._on_frame(frame)
             await self._transport.play(frame)
             self.frames_forwarded += 1
             slot_ns = None

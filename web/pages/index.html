@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Duplex — a voice agent you can interrupt</title>
+    <!-- The static build's start page: it loads nothing else. -->
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      body {
+        margin: 0;
+        background: #0b1020;
+        color: #e7ecf5;
+        line-height: 1.6;
+      }
+      main {
+        max-width: 40rem;
+        margin: 0 auto;
+        padding: 3rem 1.25rem;
+      }
+      h1 {
+        margin: 0;
+        font-size: 2rem;
+        letter-spacing: 0.02em;
+      }
+      a {
+        color: #8fb0ff;
+      }
+      .clinic-note,
+      .fine-print {
+        color: #9fb0cc;
+      }
+      .clinic-note {
+        margin-top: 0;
+      }
+      .primary {
+        display: inline-block;
+        padding: 0.6rem 1.1rem;
+        border: 1px solid #4c7dff;
+        border-radius: 0.5rem;
+        background: #1c2f5e;
+        color: #e7ecf5;
+        text-decoration: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Duplex</h1>
+      <p class="clinic-note">Harbourview Physio (fictional demo clinic)</p>
+      <p>
+        A voice agent you can interrupt. Speech recognition, a language model with tools and speech
+        synthesis run on one Mac, and the caller talks to it over WebRTC. It books appointments at a
+        made-up clinic.
+      </p>
+      <p>
+        The trace explorer shows a session turn by turn: what was said, and when each step happened.
+      </p>
+      <p><a class="primary" href="./trace.html">Open the trace explorer</a></p>
+      <p class="fine-print">
+        The session called “sample” is test data, not a real call.
+        <a href="https://github.com/broiisapro/duplex">Source code on GitHub</a>
+      </p>
+    </main>
+  </body>
+</html>

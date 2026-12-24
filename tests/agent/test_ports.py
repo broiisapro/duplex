@@ -28,7 +28,7 @@ from duplex.agent.ports import (
 from duplex.core.clock import FakeClock
 from duplex.core.types import AudioFrame, SpeechEnd, SpeechStart
 from duplex.testing.fakes import FakeTurnDetector
-from duplex.tools.policy import PolicyDecision, ToolPolicy, TurnContext
+from duplex.tools.policy import ConfirmedChange, PolicyDecision, ToolPolicy, TurnContext
 from duplex.turn.endpointer import EndOfTurn, Endpointer
 
 
@@ -48,6 +48,10 @@ class _LocalPolicy:
 
     def reset(self) -> None:
         return None
+
+    @property
+    def confirmed(self) -> tuple[ConfirmedChange, ...]:
+        return ()
 
 
 class _TurnContext:
@@ -161,7 +165,7 @@ def test_real_tool_policy_conforms_to_the_ports() -> None:
 
 def test_session_config_defaults_are_the_prd_thresholds() -> None:
     config = SessionConfig()
-    assert config.bargein_decide_ms == 400
+    assert config.bargein_decide_ms == 600
     assert config.backchannel_max_s == pytest.approx(1.2)
     assert config.filler_threshold_ms == 300
     assert config.cancel_budget_ms == 100

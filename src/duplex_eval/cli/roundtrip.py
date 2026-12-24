@@ -73,6 +73,10 @@ def roundtrip_command(
     typer.echo(report.line())
     for turn in report.failures:
         typer.echo(f"  turn {turn.turn_id}: {turn.reason}", err=True)
+    for words in report.word_lines():
+        typer.echo(f"  {words}")
+    for row in report.table():
+        typer.echo(f"  {row}")
     for note in report.notes:
         typer.echo(f"  note: {note}")
     raise typer.Exit(0 if report.passed else 1)

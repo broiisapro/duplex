@@ -24,9 +24,9 @@ import duplex_eval.runner as runner_module
 from duplex.core.types import Done, TextDelta
 from duplex.models.gpu_lock import GpuLock
 from duplex.schemas.scenario import Scenario
-from duplex.testing.fakes import FakeASR, ScriptedProvider
+from duplex.testing.fakes import ScriptedProvider
 from duplex_eval.cli import app as duplex_eval_app
-from duplex_eval.loopback_caller import LoopbackEngines, fake_engines_for
+from duplex_eval.loopback_caller import LineASR, LoopbackEngines, fake_engines_for
 from duplex_eval.runner import (
     DEFAULT_EXPORT_DIR,
     RunError,
@@ -123,15 +123,8 @@ async def test_live_engines_are_real_except_for_the_script(tmp_path: Path) -> No
         assert first.vad is not second.vad
         assert first.asr is not second.asr
         assert first.llm is not second.llm
-        # A backchannel never becomes a turn, so it must not use up a transcript.
-        assert isinstance(first.asr, FakeASR)
-        spoken = [
-            turn.say
-            for turn in scenario.turns
-            if turn.say.strip() and turn.backchannel_at_agent_audio_ms is None
-        ]
-        assert len(spoken) < len(scenario.turns)
-        assert [first.asr.transcript_for(i) for i in range(len(spoken))] == spoken
+        # The words follow the lines the caller plays, not a list of turns.
+        assert isinstance(first.asr, LineASR)
         # The agent's own settings apply, with the suite's calendar.
         file = load_agent_config()
         assert first.endpointer_config == file.endpointer

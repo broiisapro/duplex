@@ -6,10 +6,12 @@ import re
 
 import pytest
 
+from duplex.agent.claims import is_completion_claim
 from duplex.agent.prompts import (
     DISCLOSURE_TEXT,
     EMERGENCY_TEXT,
     FILLER_TEXT,
+    NO_REPLY_TEXT,
     RECORDING_NOTICE,
     system_prompt,
 )
@@ -41,6 +43,13 @@ def test_disclosure_text_is_exact() -> None:
 def test_filler_and_recording_notice_are_exact() -> None:
     assert FILLER_TEXT == "One moment, let me check."
     assert RECORDING_NOTICE == "This call is now being recorded."
+
+
+def test_no_reply_text_asks_again_and_claims_nothing() -> None:
+    assert NO_REPLY_TEXT.endswith("?")
+    assert len(NO_REPLY_TEXT.split()) <= 12
+    assert not re.search(r"\b(book|confirm|cancel|appointment)", NO_REPLY_TEXT.lower())
+    assert not is_completion_claim(NO_REPLY_TEXT)
 
 
 def test_emergency_text_sends_the_caller_to_emergency_services() -> None:
@@ -142,3 +151,61 @@ def test_system_prompt_has_few_shot_examples_of_the_tool_flow() -> None:
     assert "confirm_booking(" in PROMPT
     assert "find_slots(" in PROMPT
     assert "end_call({}" in PROMPT
+
+
+def test_system_prompt_proposes_the_time_the_caller_named() -> None:
+    assert "caller's own words" in PROMPT
+    assert "requested_time_free" in PROMPT
+    assert "read_out" in PROMPT
+
+
+def test_system_prompt_teaches_moving_a_booking() -> None:
+    move = PROMPT[PROMPT.index("# Moving") :]
+    steps = ["find_slots", "moving_booking_id", "confirm_booking", "confirm_cancellation"]
+    assert [move.index(step) for step in steps] == sorted(move.index(step) for step in steps)
+
+
+def test_system_prompt_uses_the_reference_from_this_call() -> None:
+    assert "Never ask for the reference of a booking you made in this call" in PROMPT
+
+
+def test_system_prompt_sends_clinic_facts_to_the_faq_tool() -> None:
+    assert "always call clinic_faq" in PROMPT
+
+
+def test_system_prompt_holds_no_scenario_answers() -> None:
+    """The examples use another service, day and time than the evaluation calls."""
+    for scenario_line in ("Wednesday at one", "Tuesday at two", "two o'clock works"):
+        assert scenario_line.lower() not in PROMPT.lower()
+
+
+def test_system_prompt_holds_no_ids_the_model_could_copy() -> None:
+    """The model once passed an example's booking id to a tool as if it were real."""
+    assert re.search(r"\b(?:bk|prop)_[0-9a-f]{4,}|\bslot_[a-z]+_", PROMPT) is None
+
+
+def test_system_prompt_says_a_search_can_return_a_proposal() -> None:
+    choosing = PROMPT[PROMPT.index("# Choosing a time") : PROMPT.index("# Booking and")]
+    assert "proposal_id" in choosing
+    assert "already proposed" in choosing
+
+
+def test_system_prompt_puts_the_confirm_before_the_good_news() -> None:
+    assert "call the confirm tool first, before you say a word" in " ".join(PROMPT.split())
+    assert "Never speak for the caller" in PROMPT
+
+
+def test_system_prompt_holds_no_facts_the_model_could_repeat() -> None:
+    """The model quoted an example price and example free times as if they were real."""
+    assert "dollars" not in PROMPT
+    assert re.search(r"I have (?:\d|a quarter|half|noon|one|two|ten)", PROMPT) is None
+
+
+def test_system_prompt_shows_a_move() -> None:
+    examples = PROMPT[PROMPT.index("# Examples") :]
+    assert '"moving_booking_id": the booking_id' in " ".join(examples.split())
+
+
+def test_system_prompt_takes_the_price_from_the_search() -> None:
+    assert "about_service" in PROMPT
+    assert "get_services" in PROMPT[PROMPT.index("# Facts") : PROMPT.index("# Tools")]

@@ -17,7 +17,7 @@ import numpy as np
 from duplex.agent.playback import LATE_FRAME_NS, Playback
 from duplex.core.clock import FakeClock
 from duplex.core.types import AudioFrame
-from duplex.transport.counters import OutboundLedger, TransportFrameCounters
+from duplex.transport.counters import OutboundLedger, TransportFrameCounters, TurnFrames
 from duplex.transport.loopback import LoopbackTransport, loopback_pair
 
 OUTBOUND_SAMPLES = 480
@@ -72,7 +72,8 @@ def test_the_ledger_counts_every_category_separately() -> None:
         ledger.accepted()
     ledger.dropped()
     ledger.dropped(2)
-    ledger.cleared(4)
+    for _ in range(4):
+        ledger.refused_by_clear()
     assert ledger.snapshot() == TransportFrameCounters(
         accepted_frames=3, dropped_frames=3, cleared_frames=4
     )
@@ -136,6 +137,87 @@ async def test_a_frame_after_close_is_dropped() -> None:
     await transport.close()
     await transport.play(outbound(turn_id=1))
     assert transport.frame_counters() == TransportFrameCounters(dropped_frames=1)
+
+
+# -- audio played per turn ---------------------------------------------------
+
+
+def test_the_ledger_keeps_turns_apart_and_in_order() -> None:
+    ledger = OutboundLedger()
+    ledger.accepted(turn_id=2)
+    ledger.accepted(turn_id=1)
+    ledger.accepted(turn_id=2)
+    ledger.accepted()  # a frame that belongs to no turn
+    ledger.removed(1, intentional=True)
+    assert ledger.turns() == (TurnFrames(turn_id=1, frames_out=0), TurnFrames(2, 2))
+    assert ledger.turns()[1].played_ms == 40.0
+    assert ledger.snapshot() == TransportFrameCounters(accepted_frames=4, cleared_frames=1)
+
+
+def test_heard_ms_runs_from_the_first_to_the_last_audible_frame() -> None:
+    ledger = OutboundLedger()
+    for audible in (False, False, True, False, True, True, False):
+        ledger.accepted(turn_id=1, audible=audible)
+    for _ in range(3):
+        ledger.accepted(turn_id=2, audible=False)
+    first, second = ledger.turns()
+    # The quiet frame between two audible ones is heard as a pause, but isn't loud.
+    assert (first.played_ms, first.heard_ms, first.loud_ms) == (140.0, 80.0, 60.0)
+    assert (second.played_ms, second.heard_ms, second.loud_ms) == (60.0, 0.0, 0.0)
+
+    for _ in range(3):  # a clear takes the newest frames back, two of them audible
+        ledger.removed(1, intentional=True)
+    first = ledger.turns()[0]
+    assert (first.played_ms, first.heard_ms, first.loud_ms) == (80.0, 20.0, 20.0)
+
+
+async def test_the_silence_around_a_voice_is_played_but_not_heard() -> None:
+    clock = FakeClock()
+    transport, _caller = loopback_pair(clock)
+    await transport.start()
+    for amplitude in (0, 0, 8000, 8000, 0, 8000, 100, 0):  # 100 is about -50 dBFS
+        await transport.play(outbound(turn_id=1, amplitude=amplitude))
+    clock.advance(200)
+    (turn,) = transport.turn_frames()
+    assert (turn.played_ms, turn.heard_ms, turn.loud_ms) == (160.0, 80.0, 60.0)
+
+
+async def test_two_turns_one_interrupted_give_exact_counts() -> None:
+    clock = FakeClock()
+    transport, _caller = loopback_pair(clock)
+    await transport.start()
+    playback = playback_over(transport, clock)
+
+    first = asyncio.create_task(playback.submit(1, 0, "one two three", frames_of(15)))
+    await pump(clock)
+    await finish(clock, first)
+
+    second = asyncio.create_task(playback.submit(2, 0, "four five six", frames_of(50)))
+    await pump(clock)
+    # The second turn starts when the first one's last frame ends, 20 ms from
+    # now, so its first 12 frames reach their play time. The next ones are queued.
+    for _ in range(12):
+        clock.advance(20)
+        await pump(clock, rounds=10)
+    playback.cancel(2)
+    await asyncio.wait_for(second, timeout=5.0)
+
+    assert transport.turn_frames() == (TurnFrames(1, 15), TurnFrames(2, 12))
+    assert [turn.played_ms for turn in transport.turn_frames()] == [300.0, 240.0]
+    counters = transport.frame_counters()
+    assert counters.accepted_frames - counters.cleared_frames == 27
+    assert counters.cleared_frames > 0
+    await playback.aclose()
+
+
+async def test_audio_cut_off_by_the_end_of_the_call_was_not_played() -> None:
+    clock = FakeClock()
+    transport, _caller = loopback_pair(clock)
+    await transport.start()
+    for _ in range(5):
+        await transport.play(outbound(turn_id=1))
+    await transport.close()
+    assert transport.turn_frames() == (TurnFrames(1, 1),)
 
 
 # -- the pacer's late frames -------------------------------------------------

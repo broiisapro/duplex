@@ -58,7 +58,7 @@ def test_duplex_agent_config_is_an_overlay_on_the_committed_file(tmp_path: Path)
     assert config.overlay == overlay
     assert config.playback.lookahead_ms == 160
     assert config.session.playback_lookahead_ms == 160
-    assert config.session.bargein_decide_ms == 400  # still the committed value
+    assert config.session.bargein_decide_ms == 600  # still the committed value
 
 
 def test_an_explicit_overlay_wins_over_the_environment(tmp_path: Path) -> None:
@@ -158,10 +158,17 @@ def test_effective_values_expose_every_documented_tunable() -> None:
     assert values["endpointer"]["eot_silence_ms"] == 200
     assert values["endpointer"]["p_complete_threshold"] == 0.5
     assert values["endpointer"]["max_silence_ms"] == 1500
-    assert values["session"]["bargein_decide_ms"] == 400
+    assert values["session"]["bargein_decide_ms"] == 600
+    assert values["session"]["bargein_words_after_ms"] == 400
     assert values["session"]["backchannel_max_s"] == pytest.approx(1.2)
     assert values["playback"] == {"lookahead_ms": 200, "max_chunks": 4}
-    assert values["asr"] == {"partial_cadence_ms": 300, "max_turn_seconds": 15.0}
+    assert values["audio"] == {"server_aec": False}
+    assert values["asr"] == {
+        "partial_cadence_ms": 300,
+        "max_turn_seconds": 15.0,
+        "preroll_ms": 300,
+        "tail_pad_ms": 300,
+    }
     assert values["tts"] == {
         "voice": "af_heart",
         "clause_min_words": 4,

@@ -21,12 +21,17 @@ Third-party models used (downloaded at runtime, not vendored):
   https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3
   Licence: CC-BY-4.0
 
-- Kokoro-82M (text-to-speech)
+- Kokoro-82M and its preset voices (text-to-speech), in its MLX conversion
   https://huggingface.co/hexgrad/Kokoro-82M
+  https://huggingface.co/mlx-community/Kokoro-82M-bf16
   Licence: Apache-2.0
 
 - Qwen3-4B-Instruct-2507 (language model)
   https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit
+  Licence: Apache-2.0
+
+- Qwen3-1.7B (optional smaller language model)
+  https://huggingface.co/mlx-community/Qwen3-1.7B-4bit
   Licence: Apache-2.0
 
 - Smart Turn v3.2 (end-of-turn detection)
@@ -37,8 +42,9 @@ Third-party models used (downloaded at runtime, not vendored):
   https://github.com/snakers4/silero-vad
   Licence: MIT
 
-- Whisper large-v3-turbo (optional speech recognition)
+- Whisper large-v3-turbo (optional speech recognition), in its MLX conversion
   https://huggingface.co/openai/whisper-large-v3-turbo
+  https://huggingface.co/mlx-community/whisper-large-v3-turbo
   Licence: MIT
 
 - spaCy English pipeline en_core_web_sm (tokenization for Kokoro's G2P; ships as a
@@ -52,3 +58,27 @@ Third-party data used (downloaded at runtime, not vendored):
 
 - LibriSpeech test-clean (speech recognition benchmark data) — https://www.openslr.org/12 — Licence: CC-BY-4.0 (Vassil Panayotov et al., ICASSP 2015)
 
+--------------------------------------------------------------------------------
+
+Files in this repository that were made with third-party models:
+
+- fixtures/audio/*.wav and evals/fixtures/audio/ci/*.flac: speech synthesised
+  with Kokoro-82M preset voices by this project's own scripts;
+  noise_only.wav is seeded pink noise.
+
+The traces in fixtures/traces, the sample run in evals/fixtures/runs and the
+language-model replies in evals/fixtures/llm are test data for this project.
+
+--------------------------------------------------------------------------------
+
+Libraries bundled into the built web page:
+
+- LiveKit JavaScript client SDK
+  https://github.com/livekit/client-sdk-js
+  Licence: Apache-2.0
+
+Libraries under the GNU General Public License v3, installed by the package
+manager for Kokoro's text-to-phoneme step and not part of this repository:
+
+- phonemizer-fork (https://pypi.org/project/phonemizer-fork/)
+- eSpeak NG, through espeakng-loader (https://github.com/espeak-ng/espeak-ng)

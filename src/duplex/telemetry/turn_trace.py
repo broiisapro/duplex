@@ -323,15 +323,19 @@ class TurnTrace:
         root = self._tracer.start_span(
             "turn",
             start_time=self._epoch_ns(root_start),
-            attributes=mask_attrs(
-                {
-                    "session_id": self._session_id,
-                    "turn_id": turn.turn_id,
-                    "engines": _engines_text(turn.engines),
-                    "interrupted": turn.interrupted,
-                    **{f"engine.{role}": name for role, name in turn.engines.items()},
-                }
-            ),
+            attributes={
+                # Not masked: the server makes this id, and one with ten digits
+                # in a row would be taken for a phone number and lost.
+                "session_id": self._session_id,
+                **mask_attrs(
+                    {
+                        "turn_id": turn.turn_id,
+                        "engines": _engines_text(turn.engines),
+                        "interrupted": turn.interrupted,
+                        **{f"engine.{role}": name for role, name in turn.engines.items()},
+                    }
+                ),
+            },
         )
         try:
             with trace.use_span(root, end_on_exit=False):

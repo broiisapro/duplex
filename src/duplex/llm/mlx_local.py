@@ -35,6 +35,7 @@ import contextlib
 import functools
 import json
 import logging
+import re
 import threading
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
@@ -215,7 +216,6 @@ class MLXLocalProvider:
         self._queue_capacity = queue_capacity
         self._prompt_cache: Any = None
         self._cache_tokens: list[int] = []
-        self._call_counter = 1
         self._last_prefill_tokens = 0
         self._last_common_prefix = 0
         self._stream_lock = asyncio.Lock()
@@ -272,13 +272,14 @@ class MLXLocalProvider:
     ) -> AsyncIterator[LLMEvent]:
         host = self._resolve_host()
         loop = asyncio.get_running_loop()
+        first_id = _next_call_number(messages)
         attempt = 0
         yielded = 0
         emitted_tool_call = False
         emitted_text = False
         while True:
             attempt += 1
-            parser = ToolCallParser(first_id=self._call_counter)
+            parser = ToolCallParser(first_id=first_id, tool_names=[tool.name for tool in tools])
             bridge = _TokenBridge(loop, self._queue_capacity)
             runner = functools.partial(
                 self._generate,
@@ -315,7 +316,6 @@ class MLXLocalProvider:
                         if _is_cancelled(cancel):
                             return
                         if isinstance(event, ToolCallEvent):
-                            self._call_counter = parser.next_id
                             emitted_tool_call = True
                         elif isinstance(event, TextDelta):
                             emitted_text = True
@@ -331,7 +331,6 @@ class MLXLocalProvider:
                             if _is_cancelled(cancel):
                                 return
                             if isinstance(event, ToolCallEvent):
-                                self._call_counter = parser.next_id
                                 emitted_tool_call = True
                             elif isinstance(event, TextDelta):
                                 emitted_text = True
@@ -473,6 +472,21 @@ def _common_prefix_len(left: Sequence[int], right: Sequence[int]) -> int:
             break
         common += 1
     return common
+
+
+def _next_call_number(messages: list[Message]) -> int:
+    """One more than the highest ``call_<n>`` in the conversation so far.
+
+    Counting from the request, and not in the provider, gives the same request
+    the same ids whatever ran before it. Recordings depend on that.
+    """
+    numbers = (
+        int(call.id.removeprefix("call_"))
+        for message in messages
+        for call in message.tool_calls
+        if re.fullmatch(r"call_[0-9]+", call.id)
+    )
+    return max(numbers, default=0) + 1
 
 
 def _to_chat_message(message: Message) -> dict[str, Any]:

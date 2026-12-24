@@ -1,0 +1,271 @@
+"""Whether a caller's answer is a yes to exactly the change that was read back.
+
+:func:`duplex.turn.affirm.classify_affirmation` reads an answer on its own. It
+can't know what was asked, which goes wrong in two ways:
+
+* "Yes, cancel it please." agrees to a cancellation, but "cancel" usually marks
+  a change of mind, so it isn't a yes. When a cancellation (or a move) was read
+  back, a clause that only repeats it is left out before the rest is judged.
+  The rest must still be a clear yes: "Cancel it." alone is not.
+* "Four thirty works. Yes." sounds like a yes, but not to two o'clock. An answer
+  that names another service, date, day, time or practitioner never counts, and
+  neither does one that asks for "next week" or "the other one".
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Final
+
+from duplex.asr.normalize import normalize_en
+from duplex.turn.affirm import Affirmation, classify_affirmation
+
+__all__ = ["Change", "agrees", "spoken_time"]
+
+type _Time = tuple[str, str, str]  # hour, minute and "am", "pm" or "" when not said
+
+_WEEKDAY: Final = r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+_HOUR: Final = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+_ONES: Final = r"(?:one|two|three|four|five|six|seven|eight|nine)"
+_MINUTE: Final = (
+    rf"(?:oh {_ONES}|(?:twenty|thirty|forty|fifty) {_ONES}|fifteen|twenty|thirty|forty|fifty"
+    r"|ten|eleven|twelve|thirteen|fourteen|sixteen|seventeen|eighteen|nineteen)"
+)
+_SUITS: Final = r"(?:works|sounds|would|is (?:fine|good|great|perfect|okay))\b"
+#: Spoken times. A bare hour counts only after "at" or before "works" and the
+#: like, so neither "that's the one" nor "the first one works" is one o'clock.
+_TIMES: Final = tuple(
+    re.compile(pattern)
+    for pattern in (
+        rf"\b(?P<past>half|quarter) (?P<side>past|to) (?P<hour>{_HOUR})\b",
+        rf"\b(?P<hour>{_HOUR}) (?P<minute>{_MINUTE})(?: (?P<half>am|pm)\b)?",
+        rf"\b(?P<hour>{_HOUR})(?: o'clock)? (?P<half>am|pm)\b",
+        rf"\b(?P<hour>{_HOUR}) o'clock\b",
+        rf"\bat (?P<hour>{_HOUR})\b",
+        rf"(?:^|\b(?:yes|yeah|okay|sure) )(?P<hour>{_HOUR}) {_SUITS}",
+        rf"\b(?P<hour>(?!one\b){_HOUR}) {_SUITS}",
+    )
+)
+_HOURS: Final = _HOUR[3:-1].split("|")
+_NUMBERS: Final = {
+    word: number
+    for number, word in enumerate(
+        [
+            *_HOURS,
+            *["thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"],
+        ],
+        1,
+    )
+} | {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50}
+_FIRST_MORNING_HOUR: Final = 7
+_MONTH: Final = (
+    r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
+)
+_NTH: Final = r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)"
+_DAY_OF_MONTH: Final = (
+    rf"(?:(?:twenty|thirty) {_NTH}|{_NTH}|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth"
+    r"|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|thirtieth)"
+)
+#: Spoken dates. A day without its month counts only after "on" or a weekday, or
+#: when it can't be the place in a list: "the first one works" is no date.
+_DATES: Final = tuple(
+    re.compile(pattern)
+    for pattern in (
+        rf"\b(?P<month>{_MONTH}) (?:the )?(?P<day>{_DAY_OF_MONTH})\b",
+        rf"\b(?:the )?(?P<day>{_DAY_OF_MONTH}) of (?P<month>{_MONTH})\b",
+        rf"\b(?:on|{_WEEKDAY}) the (?P<day>{_DAY_OF_MONTH})\b",
+        rf"\bthe (?P<day>(?!(?:first|second|third)\b){_DAY_OF_MONTH})\b",
+    )
+)
+_FIRST_EVENING_HOUR: Final = 5
+#: What callers call the clinic's services.
+_SERVICES: Final = re.compile(
+    r"\b(?:(?:(?:initial|vestibular) )?assessment|(?:(?:sports|therapeutic) )?massage"
+    r"|follow up|acupuncture)\b"
+)
+#: Asking for something else without naming a day or a time.
+_SOMETHING_ELSE: Final = re.compile(
+    r"\b(?:(?:next|following) week|week after|tomorrow|earlier|sooner"
+    r"|other (?:one|day|time|slot|week)|forget (?:it|that|about))\b"
+)
+#: "with me" is about the caller, not about a practitioner.
+_NOT_A_NAME: Final = frozenset(
+    {"me", "that", "this", "it", "you", "us", "the", "my", "a", "an", "pleasure"}
+)
+
+_LEAD: Final = r"(?P<yes>(?:yes|yeah|yep|sure|okay|correct|right) )?(?:please )?(?:go ahead and )?"
+_TAIL: Final = r"(?: (?:please|thanks|thank you|for me|now))*"
+_OBJECT: Final = r"(?:it|that|this|(?:the|my|that|this) (?:appointment|booking))"
+_CANCEL_ECHO: Final = re.compile(rf"{_LEAD}cancel {_OBJECT}{_TAIL}")
+_MOVE_ECHO: Final = re.compile(
+    rf"{_LEAD}(?:move|change|switch|reschedule) {_OBJECT}"
+    rf"(?: from (?P<origin>.+?)(?= to ))?(?: to (?P<target>.+?))?{_TAIL}"
+)
+#: What may be left of "to Wednesday at one" once its day and time are gone.
+_TARGET_WORDS: Final = frozenset({"on", "at", "next", "this"})
+
+
+@dataclass(frozen=True, slots=True)
+class Change:
+    """The day, time and practitioner of one appointment, as normalised words.
+
+    ``date`` is its month and day ("november third"). It and ``service`` are ""
+    when they aren't known.
+    """
+
+    weekday: str
+    time: str
+    practitioner: str
+    date: str = ""
+    service: str = ""
+
+    def differs(self, said: str) -> bool:
+        """Whether ``said`` names something about the appointment that isn't this one."""
+        if any(day != self.weekday for day in re.findall(rf"\b{_WEEKDAY}\b", said)):
+            return True
+        own = next(_times(self.time), None)
+        if any(own is None or not _same_time(time, own) for time in _times(said)):
+            return True
+        if self.service and any(name not in self.service for name in _SERVICES.findall(said)):
+            return True
+        if _another_date(self.date, said) or (own is not None and _in_another_part(own, said)):
+            return True
+        names = {*self.practitioner.split(), *_NOT_A_NAME}
+        return any(name not in names for name in re.findall(r"\bwith (?:dr )?(\w+)", said))
+
+    def named_in(self, said: str) -> bool:
+        """Whether ``said`` names this day, time and practitioner, and no other."""
+        return (
+            re.search(rf"\b{self.weekday}\b", said) is not None
+            and re.search(rf"\b{re.escape(self.practitioner)}\b", said) is not None
+            and next(_times(said), None) is not None
+            and not self.differs(said)
+        )
+
+
+def agrees(answer: str, change: Change, *, cancels: bool, moves_from: Change | None) -> bool:
+    """Whether ``answer`` is a clear yes to ``change``.
+
+    ``cancels`` says that a cancellation, and nothing else, was read back. For a
+    move, ``change`` is the new appointment and ``moves_from`` the old one.
+    """
+    kept: list[str] = []
+    repeated = False
+    for clause in _clauses(answer):
+        echo = None
+        if moves_from is not None:
+            echo = _MOVE_ECHO.fullmatch(clause)
+            if echo is not None and not _is_this_move(echo, change, moves_from):
+                return False
+        elif cancels:
+            echo = _CANCEL_ECHO.fullmatch(clause)
+        if echo is not None:
+            repeated = True
+            if echo["yes"]:
+                kept.append(echo["yes"].strip())
+            continue
+        if change.differs(clause) or _SOMETHING_ELSE.search(clause):
+            return False
+        kept.append(clause)
+    if repeated:
+        # Judge what's left without the repeated change, and never accept a question.
+        return "?" not in answer and _is_yes(", ".join(kept))
+    return _is_yes(answer)
+
+
+def spoken_time(text: str) -> str | None:
+    """One spoken time as HH:MM ("half past ten"), or ``None`` if there isn't exactly one.
+
+    Without "am", "pm" or a part of the day, an hour before seven is in the
+    afternoon: the clinic opens at eight.
+    """
+    said = normalize_en(text)
+    if re.fullmatch(r"(?:at )?(?:noon|midday)", said):
+        return "12:00"
+    times = set(_times(said if said.startswith("at ") else f"at {said}"))
+    if len(times) != 1:
+        return None
+    word, minute, half = times.pop()
+    if not half and re.search(r"\bin the morning$", said):
+        half = "am"
+    elif not half and re.search(r"\b(?:in the (?:afternoon|evening)|at night)$", said):
+        half = "pm"
+    hour = _HOURS.index(word) + 1
+    if half:
+        hour = hour % 12 + (12 if half == "pm" else 0)
+    elif hour < _FIRST_MORNING_HOUR:
+        hour += 12
+    return f"{hour:02d}:{_minutes(minute):02d}"
+
+
+def _minutes(words: str) -> int:
+    """ "forty five" as 45; "oh five" and "" work too."""
+    return sum(_NUMBERS.get(word, 0) for word in words.split())
+
+
+def _is_yes(text: str) -> bool:
+    return classify_affirmation(text) is Affirmation.YES
+
+
+def _is_this_move(echo: re.Match[str], new: Change, old: Change) -> bool:
+    if echo["origin"] and old.differs(f"on {echo['origin']}"):
+        return False
+    target = echo["target"]
+    if not target:
+        return True
+    if new.differs(f"at {target}" if target in _HOURS else f"on {target}"):
+        return False
+    rest = re.sub(rf"\b{_WEEKDAY}\b", " ", target)
+    for pattern in (*_DATES, *_TIMES):
+        rest = pattern.sub(" ", rest)
+    return set(rest.split()) <= _TARGET_WORDS | set(new.practitioner.split()) | {"with"}
+
+
+def _clauses(text: str) -> list[str]:
+    """The answer's clauses, normalised; "2 p.m." and "2:30" stay whole."""
+    whole = re.sub(r"\b([ap])\.\s?m\b\.?", r"\1m", text, flags=re.IGNORECASE)
+    parts = (normalize_en(part) for part in re.split(r"[.,;!?]+", whole))
+    return [part for part in parts if part]
+
+
+def _times(text: str) -> Iterator[_Time]:
+    """Every spoken time in normalised ``text``."""
+    rest = text
+    for pattern in _TIMES:
+        for match in pattern.finditer(rest):
+            groups = match.groupdict()
+            hour, minute = match["hour"], groups.get("minute") or ""
+            if groups.get("past"):
+                minute = {"half": "thirty", "quarter": "fifteen"}[match["past"]]
+                if match["side"] == "to":
+                    hour = _HOURS[_HOURS.index(hour) - 1]
+                    minute = "forty five"
+            yield hour, minute, groups.get("half") or ""
+        rest = pattern.sub(" . ", rest)
+
+
+def _another_date(own: str, said: str) -> bool:
+    """Whether ``said`` names a date that isn't ``own``; never when that isn't known."""
+    month, _, day = own.partition(" ")
+    return bool(own) and any(
+        match["day"] != day or match.groupdict().get("month", month) != month
+        for pattern in _DATES
+        for match in pattern.finditer(said)
+    )
+
+
+def _in_another_part(own: _Time, said: str) -> bool:
+    """Whether ``said`` names a part of the day that ``own`` isn't in."""
+    hour, _, half = own
+    evening = half == "pm" and _FIRST_EVENING_HOUR <= _HOURS.index(hour) + 1 < len(_HOURS)
+    return (
+        (half == "pm" and re.search(r"\bmorning\b", said) is not None)
+        or (half == "am" and re.search(r"\bafternoon\b", said) is not None)
+        or (not evening and re.search(r"\b(?:evening|tonight)\b", said) is not None)
+    )
+
+
+def _same_time(said: _Time, own: _Time) -> bool:
+    return said[:2] == own[:2] and said[2] in ("", own[2])

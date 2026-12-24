@@ -1,4 +1,4 @@
-"""Silero VAD v6.2.3 over ONNX (PRD FR-1.5; decision K23).
+"""Silero VAD v6.2.3 over ONNX (PRD FR-1.5).
 
 The model file is pinned in ``config/models.lock.toml`` and resolved through
 the registry (``duplex models path silero-vad``). Each inference call takes a
@@ -37,7 +37,7 @@ __all__ = [
     "load_silero_session",
 ]
 
-#: Silero v6.2.3 window, context and state shapes (decision K23).
+#: Silero v6.2.3 window, context and state shapes.
 WINDOW_SAMPLES: Final = 512
 CONTEXT_SAMPLES: Final = 64
 STATE_SHAPE: Final = (2, 1, 128)

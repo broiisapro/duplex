@@ -24,8 +24,10 @@ from duplex.core.events import (
     SessionEndEvent,
 )
 from duplex.core.types import AudioFrame
+from duplex.transport.counters import TurnFrames
 from duplex.transport.livekit_rt import (
     EVENTS_TOPIC,
+    PLAYBACK_LOOKAHEAD_NS,
     LiveKitTransport,
     core_frame_from_sdk,
     sdk_frame_from_core,
@@ -200,6 +202,61 @@ async def test_a_play_waiting_for_lookahead_is_dropped_after_clear() -> None:
     # and the nine captured-but-unplayed frames are counted as dropped.
     assert len(source.frames) == 10
     assert transport.playback_stats().dropped_samples == 10 * OUTBOUND_SAMPLES
+    assert transport.playback_stats().queued_samples == 0
+
+
+async def test_frames_per_turn_leave_out_what_a_clear_removed() -> None:
+    transport, _source, clock = transport_with_source()
+    for amplitude in (0, 8000, 8000, 0):
+        await transport.play(outbound(turn_id=1, amplitude=amplitude))
+    clock.advance(80)
+    for index in range(10):
+        await transport.play(outbound(turn_id=2, amplitude=8000 if index else 0))
+    clock.advance(60)
+    transport.clear_playback()  # frames 0 to 3 of turn 2 have reached their play time
+    assert transport.turn_frames() == (TurnFrames(1, 4, 2, 2), TurnFrames(2, 4, 3, 3))
+
+
+async def test_played_frames_are_not_kept_for_the_rest_of_the_call() -> None:
+    """A long answer leaves only the frames that can still be cleared behind."""
+    transport, _source, clock = transport_with_source()
+    for _ in range(3_000):  # one minute of speech
+        await transport.play(outbound(turn_id=1))
+        clock.advance(20)
+    assert len(transport._outbound) <= PLAYBACK_LOOKAHEAD_NS // 20_000_000
+    assert transport.turn_frames() == (TurnFrames(1, 3_000),)
+    assert transport.playback_stats().played_samples == 3_000 * OUTBOUND_SAMPLES
+
+
+@pytest.mark.parametrize("ended_by", ["clear", "close"])
+async def test_a_frame_still_in_the_sdk_queue_when_it_is_emptied_was_not_played(
+    ended_by: str,
+) -> None:
+    """The SDK holds ``capture_frame`` back while its queue is full."""
+    transport, source, _clock = transport_with_source()
+    await transport.play(outbound(turn_id=1))
+    held = asyncio.Event()
+
+    async def capture_when_released(frame: rtc.AudioFrame) -> None:
+        source.frames.append(frame)
+        await held.wait()
+
+    source.capture_frame = capture_when_released  # type: ignore[method-assign]
+    task = asyncio.create_task(transport.play(outbound(turn_id=1)))
+    await asyncio.sleep(0)
+    assert len(source.frames) == 2
+    if ended_by == "clear":
+        transport.clear_playback()
+    else:
+        await transport.close()
+    held.set()
+    await asyncio.wait_for(task, timeout=1.0)
+
+    assert transport.turn_frames() == (TurnFrames(1, 1),)
+    counters = transport.frame_counters()
+    assert counters.accepted_frames == 2
+    assert counters.cleared_frames == (1 if ended_by == "clear" else 0)
+    assert counters.dropped_frames == (0 if ended_by == "clear" else 1)
     assert transport.playback_stats().queued_samples == 0
 
 
