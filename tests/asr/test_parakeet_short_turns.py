@@ -19,6 +19,7 @@ import soundfile as sf
 
 from duplex.asr.normalize import normalize_en
 from duplex.asr.parakeet import ParakeetASR
+from duplex.audio import phone_quality
 from duplex.core.types import ASREvent
 from duplex.testing.fixtures import drain, frames_from_pcm
 
@@ -74,3 +75,12 @@ async def test_speech_cut_at_both_ends_is_transcribed(engine: ParakeetASR) -> No
         if word not in normalize_en(final.text).split():
             missed[name, start_ms, after_ms] = final.text
     assert missed == {}
+
+
+async def test_phone_quality_speech_gives_the_same_words(engine: ParakeetASR) -> None:
+    """A phone line carries nothing above 4 kHz, and rounds what it does carry."""
+    for name in ("book_tuesday", "hours", "complete"):
+        clip = cut(name, start_ms=0, after_ms=300)
+        normal = await transcribe(engine, clip)
+        phone = await transcribe(engine, phone_quality(clip, 16000))
+        assert normalize_en(phone.text) == normalize_en(normal.text) != ""
