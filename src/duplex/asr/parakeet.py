@@ -21,6 +21,11 @@ every ``partial_cadence_ms`` of pushed audio (each carries ``turn_id``), exactly
 one final per ``finalize()``, then a reset for the next turn; turns are capped
 at ``max_turn_seconds`` (longer turns keep the most recent audio, logged).
 
+The batch decode gets silence before and after the turn. A live turn starts in
+the middle of a sound, because voice detection needs a moment to notice speech,
+and the model then drops words or returns no text at all. The silence in front
+is what fixes that; silence at the end alone does not.
+
 ``parakeet_mlx``/``mlx`` are imported lazily so the module imports on any
 platform; only the ``mlx``-marked tests load the model.
 """
@@ -56,6 +61,10 @@ DEFAULT_CHUNK_MS: Final = 100
 DEFAULT_PARTIAL_CADENCE_MS: Final = 300
 #: The batch finalize decodes at most this much of the turn (PRD/decision K19).
 DEFAULT_MAX_TURN_SECONDS: Final = 15.0
+#: Silence decoded before and after a turn. 200 ms in front was enough for every
+#: clip tried and 100 ms was not.
+DEFAULT_LEAD_PAD_MS: Final = 300
+DEFAULT_TAIL_PAD_MS: Final = 300
 #: Samples per second of inbound audio.
 _SAMPLE_RATE: Final = 16000
 #: Bounded queues: decoded-ahead audio chunks and outbound events.
@@ -84,11 +93,16 @@ class ParakeetASR:
         chunk_ms: int = DEFAULT_CHUNK_MS,
         partial_cadence_ms: int = DEFAULT_PARTIAL_CADENCE_MS,
         max_turn_seconds: float = DEFAULT_MAX_TURN_SECONDS,
+        lead_pad_ms: int = DEFAULT_LEAD_PAD_MS,
+        tail_pad_ms: int = DEFAULT_TAIL_PAD_MS,
         clock: Clock | None = None,
         host: ModelHost[Any] | None = None,
     ) -> None:
         if chunk_ms <= 0 or partial_cadence_ms <= 0:
             msg = "chunk_ms and partial_cadence_ms must be positive"
+            raise ValueError(msg)
+        if lead_pad_ms < 0 or tail_pad_ms < 0:
+            msg = "lead_pad_ms and tail_pad_ms must not be negative"
             raise ValueError(msg)
         if registry is None:
             from duplex.models.registry import registry_from_env
@@ -99,6 +113,8 @@ class ParakeetASR:
         self._chunk_samples = _SAMPLE_RATE * chunk_ms // 1000
         self._cadence_ns = partial_cadence_ms * 1_000_000
         self._max_turn_samples = int(max_turn_seconds * _SAMPLE_RATE)
+        self._lead_pad = np.zeros(_SAMPLE_RATE * lead_pad_ms // 1000, dtype=np.int16)
+        self._tail_pad = np.zeros(_SAMPLE_RATE * tail_pad_ms // 1000, dtype=np.int16)
         self._clock = clock or MonotonicClock()
         self._attention = _AttentionState()
         self._host: ModelHost[Any] = (
@@ -226,13 +242,19 @@ class _ParakeetStream:
         return self._events_iter()
 
     async def finalize(self) -> ASREvent:
-        """Batch-decode the turn's audio, emit the one final, then reset."""
+        """Batch-decode the turn's audio, emit the one final, then reset.
+
+        The final carries the time of the last frame pushed; the silence added
+        around the audio doesn't count.
+        """
         # Queued streaming chunks of this turn are superseded by the batch
         # decode; drop what has not started so it does not delay the final.
         self._drain_chunks()
-        pcm = np.concatenate(self._turn_arrays) if self._turn_arrays else np.empty(0, np.int16)
         text = ""
-        if pcm.size:
+        if self._turn_arrays:
+            pcm = np.concatenate(
+                [self._engine._lead_pad, *self._turn_arrays, self._engine._tail_pad]
+            )
             text = await self._engine._submit(
                 lambda model: self._engine._transcribe_blocking(model, pcm)
             )

@@ -22,6 +22,7 @@ from duplex.asr.whisper import WhisperASR
 from duplex.core.clock import Clock, FakeClock
 from duplex.core.protocols import ASRStream, StreamingASR
 from duplex.core.types import ASREvent, AudioFrame, Priority
+from duplex.models.registry import registry_from_env
 from duplex.testing.fakes import FakeASR
 from duplex.testing.fixtures import silence_frames
 
@@ -41,6 +42,9 @@ class ASRCase:
     make: Callable[[Clock], StreamingASR]
     expects: Mapping[str, Any] = field(default_factory=dict)
     marks: tuple[Any, ...] = ()
+    #: Skip the case when this model isn't installed: it is only in the ``full``
+    #: profile, and ``duplex models pull --profile local`` is enough for the rest.
+    optional_model: str | None = None
 
 
 IMPLEMENTATIONS: list[ASRCase] = [
@@ -75,6 +79,7 @@ IMPLEMENTATIONS: list[ASRCase] = [
             "records_opens": True,
         },
         marks=(pytest.mark.mlx,),
+        optional_model="whisper-turbo",
     ),
 ]
 
@@ -89,6 +94,8 @@ def case(request: pytest.FixtureRequest) -> ASRCase:
 
 @pytest.fixture
 async def harness(case: ASRCase) -> AsyncIterator[tuple[FakeClock, StreamingASR]]:
+    if case.optional_model is not None and not model_installed(case.optional_model):
+        pytest.skip(f"{case.optional_model} is not installed: duplex models pull --profile full")
     clock = FakeClock()
     engine = case.make(clock)
     await warm_up_model(engine)
@@ -98,6 +105,10 @@ async def harness(case: ASRCase) -> AsyncIterator[tuple[FakeClock, StreamingASR]
         closer = getattr(engine, "aclose", None)
         if closer is not None:
             await closer()
+
+
+def model_installed(name: str) -> bool:
+    return registry_from_env().model_path(name).is_dir()
 
 
 async def warm_up_model(engine: StreamingASR) -> None:

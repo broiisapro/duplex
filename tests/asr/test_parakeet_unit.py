@@ -17,7 +17,7 @@ import pytest
 from duplex.asr.parakeet import ParakeetASR
 from duplex.core.types import ASREvent, AudioFrame
 from duplex.models.host import ModelHost
-from duplex.testing.fixtures import drain, silence_frames
+from duplex.testing.fixtures import drain, frames_from_pcm, silence_frames
 
 
 class StubParakeetASR(ParakeetASR):
@@ -147,10 +147,55 @@ async def test_finalize_without_audio_returns_an_empty_final() -> None:
     await asyncio.wait_for(task, timeout=1.0)
 
 
+async def test_finalize_decodes_the_turn_with_silence_on_both_sides() -> None:
+    engine = StubParakeetASR(lead_pad_ms=200, tail_pad_ms=100)
+    stream = engine.open("s1")
+    task, _ = await start_consumer(stream)
+
+    pcm = np.arange(1, 641, dtype=np.int16)
+    frames = frames_from_pcm(pcm, 16000, start_ns=5_000)
+    for frame in frames:
+        await stream.push(frame)
+    final = await stream.finalize()
+
+    (batch,) = engine.decoded_batches
+    assert batch.dtype == np.int16
+    assert len(batch) == 200 * 16 + 640 + 100 * 16
+    assert not batch[: 200 * 16].any()
+    np.testing.assert_array_equal(batch[200 * 16 : 200 * 16 + 640], pcm)
+    assert not batch[200 * 16 + 640 :].any()
+    assert final.t_mono_ns == frames[-1].t_mono_ns, "padding must not move the final in time"
+
+    await stream.aclose()
+    await asyncio.wait_for(task, timeout=1.0)
+
+
+async def test_zero_padding_decodes_exactly_what_was_pushed() -> None:
+    engine = StubParakeetASR(lead_pad_ms=0, tail_pad_ms=0)
+    stream = engine.open("s1")
+    task, _ = await start_consumer(stream)
+
+    pcm = np.arange(1, 641, dtype=np.int16)
+    for frame in frames_from_pcm(pcm, 16000):
+        await stream.push(frame)
+    await stream.finalize()
+
+    np.testing.assert_array_equal(engine.decoded_batches[0], pcm)
+
+    await stream.aclose()
+    await asyncio.wait_for(task, timeout=1.0)
+
+
+@pytest.mark.parametrize("name", ["lead_pad_ms", "tail_pad_ms"])
+def test_negative_padding_is_rejected(name: str) -> None:
+    with pytest.raises(ValueError, match="pad"):
+        StubParakeetASR(**{name: -1})
+
+
 async def test_long_turns_keep_the_last_15_seconds_and_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    engine = StubParakeetASR()
+    engine = StubParakeetASR(lead_pad_ms=0, tail_pad_ms=0)
     stream = engine.open("s1")
     task, _ = await start_consumer(stream)
 
