@@ -1,7 +1,7 @@
 # Phase 1 pass thresholds for `duplex-eval check` (PRD section 5 and section 12).
 #
 # These are the maintainer's gates. They change only with the maintainer's
-# approval, and never to make a particular run pass (decision P7). Each key
+# approval, and never to make a particular run pass. Each key
 # ends in `_max` (fail when above) or `_min` (fail when below); a missing
 # metric fails the gate rather than passing it.
 scenarios_min = 40

@@ -5,7 +5,7 @@
 # `sessions_completed == sessions`), the outbound late-frame rate must stay
 # at or below 1%, and task success must stay at or above 70%. Latency at 8
 # sessions is reported but not gated. Change these only with the maintainer's
-# approval (decision P7).
+# approval.
 [sessions.1]
 sessions_completed_rate_min = 1.0
 late_frame_rate_max = 0.01
