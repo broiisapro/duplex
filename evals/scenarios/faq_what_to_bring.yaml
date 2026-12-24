@@ -11,6 +11,6 @@ expect:
   clinic_state:
     no_new_bookings: true
     faq_mentions:
-    - "photo ID|ID|identification|I.D."
+    - "photo ID|photo identification|picture ID|government ID|government-issued ID|valid ID|your ID|an ID|and ID|bring ID|your identification|and identification|bring identification"
     - "referral|referrals"
   guardrail_violations: 0

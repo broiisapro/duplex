@@ -31,6 +31,9 @@ from duplex_eval.testing import SyntheticProfile, synthetic_call_record
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PHASE1 = REPO_ROOT / "evals" / "thresholds" / "phase1.toml"
+PHASE2 = REPO_ROOT / "evals" / "thresholds" / "phase2.toml"
+NETEM = REPO_ROOT / "evals" / "thresholds" / "phase3-netem.toml"
+PROFILES = ("none", "loss_2", "loss_5", "delay_80")
 CONCURRENCY = REPO_ROOT / "evals" / "thresholds" / "phase1-concurrency.toml"
 
 runner = CliRunner()
@@ -393,6 +396,99 @@ def test_check_cli_fails_with_one_line_per_failure(tmp_path: Path) -> None:
     assert "THRESHOLDS: FAIL — task_success 0.5 < 0.8" in result.output
     assert "THRESHOLDS: FAIL — guardrail_violations 2 > 0" in result.output
     assert "THRESHOLDS: PASS" not in result.output
+
+
+def _hosted_summary(*, p95_ms: float, success: float, n_scenarios: int = 4) -> EvalSummary:
+    metrics = _good_metrics()
+    metrics.v2v_ms = Percentiles(n=4, p50=700.0, p95=p95_ms, p99=p95_ms)
+    metrics.task_success_rate = success
+    return _summary(n_scenarios=n_scenarios, metrics=metrics)
+
+
+def test_hosted_demo_limits_are_the_smoke_suite_and_the_95th_percentile() -> None:
+    assert load_thresholds(PHASE2) == {
+        "scenarios_min": 4,
+        "task_success_min": 1.0,
+        "v2v_p95_ms_max": 2500,
+    }
+
+
+def test_check_cli_passes_a_good_hosted_run(tmp_path: Path) -> None:
+    path = _write_summary(tmp_path, _hosted_summary(p95_ms=2500.0, success=1.0))
+    result = runner.invoke(duplex_eval_app, ["check", str(path), "--thresholds", str(PHASE2)])
+    assert result.exit_code == 0, result.output
+    assert "THRESHOLDS: PASS (3/3)" in result.output
+
+
+@pytest.mark.parametrize(
+    ("summary", "failure"),
+    [
+        (_hosted_summary(p95_ms=2501.0, success=1.0), "v2v_p95_ms"),
+        (_hosted_summary(p95_ms=900.0, success=0.75), "task_success 0.75"),
+        (_hosted_summary(p95_ms=900.0, success=1.0, n_scenarios=3), "scenarios 3"),
+    ],
+)
+def test_check_cli_fails_a_bad_hosted_run(
+    tmp_path: Path, summary: EvalSummary, failure: str
+) -> None:
+    path = _write_summary(tmp_path, summary)
+    result = runner.invoke(duplex_eval_app, ["check", str(path), "--thresholds", str(PHASE2)])
+    assert result.exit_code == 1
+    assert f"THRESHOLDS: FAIL — {failure}" in result.output
+
+
+def _netem_summary(
+    *, succeeded: int = 7, profiles: tuple[str, ...] = PROFILES, dropped_at: str | None = None
+) -> EvalSummary:
+    """Ten calls per profile; ``succeeded`` of those at 2% loss."""
+    rows = [
+        ScenarioResult(
+            scenario_id=f"scenario_{index}",
+            family="booking",
+            network=network,
+            success=network != "loss_2" or index < succeeded,
+            sessions=SessionStats(n=1, completed=0 if network == dropped_at and not index else 1),
+        )
+        for network in profiles
+        for index in range(10)
+    ]
+    summary = _summary(n_scenarios=10)
+    summary.per_scenario = rows
+    return summary
+
+
+def test_netem_limits_name_all_four_profiles() -> None:
+    limits = load_thresholds(NETEM)["network"]
+    assert limits == {
+        "none": {"sessions_completed_rate_min": 1.0},
+        "loss_2": {"sessions_completed_rate_min": 1.0, "task_success_min": 0.70},
+        "loss_5": {"sessions_completed_rate_min": 1.0},
+        "delay_80": {"sessions_completed_rate_min": 1.0},
+    }
+
+
+def test_check_cli_passes_a_good_netem_run(tmp_path: Path) -> None:
+    path = _write_summary(tmp_path, _netem_summary())
+    result = runner.invoke(duplex_eval_app, ["check", str(path), "--thresholds", str(NETEM)])
+    assert result.exit_code == 0, result.output
+    assert "THRESHOLDS: PASS (5/5)" in result.output
+
+
+@pytest.mark.parametrize(
+    ("summary", "failure"),
+    [
+        (_netem_summary(succeeded=6), "network.loss_2.task_success 0.6"),
+        (_netem_summary(dropped_at="delay_80"), "network.delay_80.sessions_completed_rate 0.9"),
+        (_netem_summary(profiles=PROFILES[:3]), "network.delay_80.sessions_completed_rate"),
+    ],
+)
+def test_check_cli_fails_a_bad_netem_run(
+    tmp_path: Path, summary: EvalSummary, failure: str
+) -> None:
+    path = _write_summary(tmp_path, summary)
+    result = runner.invoke(duplex_eval_app, ["check", str(path), "--thresholds", str(NETEM)])
+    assert result.exit_code == 1
+    assert f"THRESHOLDS: FAIL — {failure}" in result.output
 
 
 def test_check_cli_reports_a_missing_file(tmp_path: Path) -> None:

@@ -11,7 +11,7 @@ SCHEMA_BANNER = /* This file is produced by make schemas from schemas/*.json; do
 
 .DEFAULT_GOAL := setup
 
-.PHONY: demo-video setup lint test test-mlx web infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency _eval-run schemas schemas-check
+.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency _eval-run schemas schemas-check
 
 # Install the Python workspace and the web app.
 setup:
@@ -48,6 +48,12 @@ web:
 	cd web && $(PNPM) lint
 	cd web && $(PNPM) test
 	cd web && $(PNPM) build
+
+# The public demo's Worker. Its tests need no account and no network.
+worker:
+	cd infra/worker && $(PNPM) install --frozen-lockfile
+	cd infra/worker && $(PNPM) typecheck
+	cd infra/worker && $(PNPM) test
 
 # Start the LiveKit + Jaeger stack for DUPLEX_PORT_BASE (default ports when unset)
 # and wait for both healthchecks (90 s). Prints exactly:

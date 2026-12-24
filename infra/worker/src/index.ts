@@ -45,11 +45,16 @@ async function sameSecret(given: string | null, secret: string | undefined): Pro
 
 async function startCall(request: Request, env: Env): Promise<Response> {
   const address = request.headers.get("cf-connecting-ip") ?? "unknown";
+  // Test callers can't solve the human check, and a whole suite needs more than a
+  // day's calls. Nothing skips the limits on calls at once and per month.
+  const given = request.headers.get("x-duplex-test-bypass");
+  const isTest = await sameSecret(given, env.TEST_BYPASS_SECRET);
+  const isSuite = isTest && request.headers.get("x-duplex-test-run") === "suite";
   const body = await request.json<{ turnstile_token?: unknown } | null>().catch(() => null);
-  if (!(await isHuman(env, body?.turnstile_token, address))) {
+  if (!isTest && !(await isHuman(env, body?.turnstile_token, address))) {
     return Response.json({ error: "turnstile" }, { status: 403 });
   }
-  const place = await calls(env).reserve(address);
+  const place = await calls(env).reserve(isSuite ? null : address);
   if ("refused" in place) return Response.json({ error: place.refused }, { status: 429 });
   const room = roomName(place.id);
   return Response.json({

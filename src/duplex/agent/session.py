@@ -74,6 +74,7 @@ from duplex.agent.prompts import (
     RECORDING_NOTICE,
     system_prompt,
 )
+from duplex.agent.speculative import EarlyReply, same_words
 from duplex.agent.state import StateChange, TurnStateMachine
 from duplex.agent.tools_loop import (
     mask_args,
@@ -152,6 +153,12 @@ CALLER_JOIN_TIMEOUT_MS: Final = 5_000
 #: again. With four calls at once on a very busy machine, 95 % of the waits for
 #: it were at most 2.0 s.
 FINAL_TRANSCRIPT_TIMEOUT_MS: Final = 5_000
+#: How long nothing may move in an agent turn (no word from the model, no tool
+#: result, no sound) before the session gives it up and says so.
+STUCK_TURN_MS: Final = 10_000
+#: Early replies started per caller turn at most. Someone who pauses again and
+#: again would otherwise keep the shared model busy with answers nobody hears.
+EARLY_REPLIES_PER_TURN: Final = 3
 #: Agent audio the echo canceller may hold beyond the playback lookahead.
 ECHO_BACKLOG_SLACK_MS: Final = 200
 #: Every stage of the ``StagesMs`` model; only stages the tracer measured are sent.
@@ -165,6 +172,17 @@ _METRICS_STAGES: Final = (
 )
 #: Default config singleton (B008: no call in an argument default).
 _DEFAULT_CONFIG: Final = SessionConfig()
+
+
+def _raise_if_cancelled() -> None:
+    """Pass on a cancel that arrived while waiting for a helper to be cancelled.
+
+    Suppressing the helper's ``CancelledError`` also hides one that was meant
+    for the task that waits, and the session would just go on.
+    """
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError
 
 
 class EventQueueMetrics:
@@ -191,6 +209,13 @@ class _ToolRequest:
     args: dict[str, Any]
     args_masked: str
     started_ns: int
+
+
+@dataclass(frozen=True, slots=True)
+class _StuckTurn:
+    """Control event: nothing has moved for too long in the turn with this token."""
+
+    cancel: CancelToken
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,7 +307,26 @@ class AgentSession:
         self._preroll: deque[AudioFrame] = deque()
         self._preroll_held_ms = 0.0
         self._turn_task: asyncio.Task[None] | None = None
+        #: The task group of the current turn's worker. A worker with another
+        #: one was let go and must not touch the session any more.
         self._turn_group: asyncio.TaskGroup | None = None
+        #: Workers that didn't stop in time, kept until they end by themselves.
+        self._let_go: set[asyncio.Task[None]] = set()
+        #: Watches the current turn, and what it counts besides sent frames.
+        self._watch_task: asyncio.Task[None] | None = None
+        self._turn_progress = 0
+        #: The reply started before the caller's turn was decided, waiting or in
+        #: use, and what ``turn.metrics`` reports about such replies.
+        self._early: EarlyReply | None = None
+        self._early_started = 0
+        self._early_used = False
+        self._wasted_tokens = 0
+        self._last_partial: ASREvent | None = None
+        #: The caller's last sound, while the silence after it goes on.
+        self._quiet_since_ns: int | None = None
+        #: The current turn's fixed text, if any, and whether it's a second try.
+        self._fixed_text: str | None = None
+        self._second_try = False
         self._turn_cancel: CancelToken | None = None
         self._next_chunk_index = 0
         self._seq = 0
@@ -527,6 +571,7 @@ class AgentSession:
                         task.cancel()
                         with contextlib.suppress(asyncio.CancelledError):
                             await task
+                        _raise_if_cancelled()
             if eot_task in done:
                 await self._deliver(self._eot_q, eot_task.result(), "dropped_eot")
 
@@ -557,6 +602,7 @@ class AgentSession:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+                _raise_if_cancelled()
                 if not task.cancelled() and task.exception() is None:
                     done.add(task)
             try:
@@ -595,6 +641,8 @@ class AgentSession:
         """Control-queue hook: closing is reflected in the event; a deadline decides."""
         if isinstance(item, _BargeInDeadline):
             await self._on_bargein_deadline()
+        elif isinstance(item, _StuckTurn):
+            await self._on_stuck_turn(item)
 
     async def _on_frame(self, frame: AudioFrame) -> None:
         await self._caller_joined(via_hello=False)
@@ -670,6 +718,13 @@ class AgentSession:
 
     async def _on_vad(self, event: VADEvent) -> None:
         """Pause on caller speech while speaking; decide when the segment ends."""
+        if isinstance(event, SpeechStart):
+            self._quiet_since_ns = None
+            if self._turn_task is None or self._turn_task.done():
+                self._drop_early()  # the caller goes on
+        else:
+            self._quiet_since_ns = event.t_mono_ns
+            self._start_early_reply()
         if isinstance(event, SpeechStart):
             if self._bargein is None:
                 if self._machine.state == "speaking":
@@ -812,6 +867,8 @@ class AgentSession:
                     text=event.text,
                 )
             )
+            self._last_partial = event
+            self._start_early_reply()
         bargein = self._bargein
         if bargein is None or event.t_mono_ns < bargein.start_ns:
             return
@@ -823,6 +880,51 @@ class AgentSession:
             return
         if event.text.strip() and not may_still_be_backchannel(event.text):
             await self._confirm_bargein()
+
+    # -- early replies -------------------------------------------------------
+
+    def _start_early_reply(self) -> None:
+        """Let the model start on the latest partial while the caller is quiet.
+
+        Only a partial that covers everything they said counts. The reply
+        stays unheard and unused until ``_stream_llm`` finds that it fits.
+        """
+        partial, quiet_since_ns = self._last_partial, self._quiet_since_ns
+        if not self._config.speculative or partial is None or quiet_since_ns is None:
+            return
+        if partial.t_mono_ns < quiet_since_ns or not partial.text.strip():
+            return
+        if (
+            not self._endpointer.in_turn
+            or self._bargein is not None
+            or self._history.in_assistant_turn
+            or self._sent_changes  # their results will still change the history
+            or self._emergency
+            or self._closing_event.is_set()
+            or classify_user_text(partial.text) == "emergency"
+        ):
+            return
+        if self._early is not None and same_words(self._early.text, partial.text):
+            return
+        self._drop_early()
+        if self._early_started >= EARLY_REPLIES_PER_TURN:
+            return
+        self._early_started += 1
+        self._early = EarlyReply(
+            self._llm, self._history.messages_for_llm(), partial.text, self._tool_specs
+        )
+
+    def _drop_early(self) -> None:
+        """Stop the early reply; one that was never used was for nothing."""
+        early, self._early = self._early, None
+        if early is None:
+            return
+        if not self._early_used:
+            self._wasted_tokens += early.tokens
+        early.drop()
+        if not early.task.done():
+            self._let_go.add(early.task)
+            early.task.add_done_callback(self._let_go.discard)
 
     async def _on_client_event(self, event: ClientEvent) -> None:
         """Join replay, then recording consent (FR-1.27).
@@ -887,7 +989,10 @@ class AgentSession:
     # -- turn commit ---------------------------------------------------------
 
     async def _on_end_of_turn(self, eot: EndOfTurnPort) -> None:
+        self._last_partial = None
+        self._quiet_since_ns = None
         if self._is_suppressed(eot):
+            self._drop_early()
             await self._discard_transcript()
             return
         if self._turn_task is not None and not self._turn_task.done():
@@ -997,16 +1102,31 @@ class AgentSession:
         await self._start_turn(self._machine.turn_id, fixed_text=DISCLOSURE_TEXT)
 
     async def _start_turn(
-        self, turn_id: int, *, fixed_text: str | None, end_call_after: bool = False
+        self,
+        turn_id: int,
+        *,
+        fixed_text: str | None,
+        end_call_after: bool = False,
+        second_try: bool = False,
     ) -> None:
-        """Open ``turn_id``: a fresh token, history turn and worker task."""
+        """Open ``turn_id``: a fresh token, history turn and worker task.
+
+        ``second_try`` answers a turn once more after the first try got stuck.
+        """
+        if fixed_text is not None:
+            self._drop_early()
+        self._fixed_text = fixed_text
+        self._second_try = second_try
         self._end_call_requested = end_call_after
         self._confirmed_in_turn.clear()
         self._answered_in_turn = False
         self._tool_called_in_turn = False
         self._reply_complete = False
         self._turn_cancel = CancelToken()
-        self._next_chunk_index = 0
+        # Not shared with the turn before, which may never give its places back.
+        self._chunk_slots = asyncio.Semaphore(self._config.chunk_queue_max)
+        if not second_try:
+            self._next_chunk_index = 0
         self._chunker.reset()
         self._history.begin_assistant_turn(turn_id)
         self._machine.handle("llm_started", self._clock.now_ns())
@@ -1015,6 +1135,9 @@ class AgentSession:
             await self._speak_notice(RECORDING_NOTICE)
         self._turn_task = asyncio.create_task(
             self._turn_worker(turn_id, fixed_text=fixed_text), name=f"duplex-turn-{turn_id}"
+        )
+        self._watch_task = asyncio.create_task(
+            self._watch_turn(self._turn_cancel), name=f"duplex-watch-{turn_id}"
         )
         # Let the worker start (and call the provider) before anything can
         # cancel it, so one committed turn is always exactly one LLM call.
@@ -1030,8 +1153,9 @@ class AgentSession:
     async def _turn_worker(self, turn_id: int, *, fixed_text: str | None) -> None:
         """Produce one agent turn and, on normal completion, finish it."""
         cancel = self._turn_cancel
+        group = asyncio.TaskGroup()
         try:
-            async with asyncio.TaskGroup() as group:
+            async with group:
                 self._turn_group = group
                 if fixed_text is not None:
                     await self._spawn_chunk(turn_id, fixed_text, group)
@@ -1049,7 +1173,8 @@ class AgentSession:
                     exc_info=error,
                 )
         finally:
-            self._turn_group = None
+            if self._turn_group is group:
+                self._turn_group = None
             if cancel is not None and not cancel.is_set and not self._closing_event.is_set():
                 self._finish_turn(turn_id, interrupted=False)
                 if self._end_call_requested and not self._closing_event.is_set():
@@ -1078,7 +1203,7 @@ class AgentSession:
             not (failed or self._tool_called_in_turn)
             or self._answered_in_turn
             or self._end_call_requested
-            or self._require_cancel().is_set
+            or self._is_over(group)
             or self._closing_event.is_set()
         ):
             return
@@ -1087,15 +1212,16 @@ class AgentSession:
     async def _generate(self, turn_id: int, group: asyncio.TaskGroup) -> None:
         """Stream the LLM, chunk it and hand every chunk to synthesis."""
         await self._settle_sent_changes(turn_id, group)
-        if self._require_cancel().is_set:
+        if self._is_over(group):
             return
         rounds = 0
         first_token_seen = False
         while True:
             used_tool = False
             async for event in self._stream_llm():
-                if self._require_cancel().is_set:
+                if self._is_over(group):
                     return
+                self._turn_progress += 1
                 if not first_token_seen and isinstance(event, (TextDelta, ToolCallEvent)):
                     first_token_seen = True
                     self._tracer.mark("llm_first_token", turn_id, self._clock.now_ns())
@@ -1109,21 +1235,31 @@ class AgentSession:
                     await self._handle_tool_call(turn_id, event, group)
                     if self._end_call_requested:
                         return
+            if self._turn_group is not group:
+                return
             self._tracer.mark("llm_done", turn_id, self._clock.now_ns())
             for chunk in self._chunker.flush():
                 await self._spawn_chunk(turn_id, chunk, group)
-            if not used_tool or self._require_cancel().is_set:
+            if not used_tool or self._is_over(group):
                 return
             rounds += 1
             if rounds >= MAX_TOOL_ROUNDS:  # pragma: no cover - runaway model guard
                 logger.warning("session %s: tool-round limit reached", self.session_id)
                 return
 
+    def _is_over(self, group: asyncio.TaskGroup) -> bool:
+        """Whether the worker with ``group`` was interrupted or let go."""
+        return self._turn_group is not group or self._require_cancel().is_set
+
     def _stream_llm(self) -> AsyncIterator[LLMEvent]:
+        """The model's answer: the early reply if it's the one to this request."""
         self.llm_calls += 1
-        return self._llm.stream(
-            self._history.messages_for_llm(), self._tool_specs, self._require_cancel()
-        )
+        messages = self._history.messages_for_llm()
+        if self._early is not None and not self._early_used and self._early.answers(messages):
+            self._early_used = True
+            return self._early.events()
+        self._drop_early()
+        return self._llm.stream(messages, self._tool_specs, self._require_cancel())
 
     async def _spawn_chunk(self, turn_id: int, text: str, group: asyncio.TaskGroup) -> None:
         """Record the chunk text and start its synthesis task (queue bound four)."""
@@ -1134,11 +1270,12 @@ class AgentSession:
         self._history.append_assistant_text(text, for_model=not filler)
         index = self._next_chunk_index
         self._next_chunk_index += 1
-        await self._chunk_slots.acquire()
+        slots = self._chunk_slots
+        await slots.acquire()
         task = group.create_task(
             self._synth_chunk(turn_id, index, text), name=f"duplex-tts-{turn_id}-{index}"
         )
-        task.add_done_callback(lambda _task: self._chunk_slots.release())
+        task.add_done_callback(lambda _task: slots.release())
 
     def _guard_completion_claim(self, turn_id: int, text: str) -> str:
         """Replace an unconfirmed "it is done" claim with a clarification.
@@ -1262,6 +1399,9 @@ class AgentSession:
                 outcome = await self._call_tool(request)
             except ToolError as error:
                 outcome = error
+        if self._turn_group is not group:
+            return
+        self._turn_progress += 1
         self._record_outcome(request, outcome, turn_id)
         if event.name == "end_call":
             self._end_call_requested = True
@@ -1344,19 +1484,27 @@ class AgentSession:
 
     def _finish_turn(self, turn_id: int, *, interrupted: bool) -> None:
         """Commit played text, publish the end state and close the trace turn."""
+        self._stop_watching()
         if interrupted and self._machine.state in ("thinking", "speaking", "paused"):
             self._machine.handle("bargein_confirmed", self._clock.now_ns())
-        played = self._playback.played_text(turn_id)
-        if self._history.in_assistant_turn:
-            silent = not any(chunk.played_samples for chunk in self._playback.stats(turn_id))
-            self._history.commit_assistant_turn(played, interrupted=interrupted, silent=silent)
-        self._playback.forget(turn_id)
+        played = self._commit_heard(turn_id, interrupted=interrupted)
         if self._machine.state != "listening":
             self._machine.handle("playback_finished", self._clock.now_ns())
         self._tracer.mark("playback_done", turn_id, self._clock.now_ns())
         metrics = self._tracer.end_turn(turn_id, interrupted=interrupted, agent_text_played=played)
         if metrics is not None:
             self._emit_turn_metrics(metrics)
+        self._drop_early()
+        self._early_started, self._early_used, self._wasted_tokens = 0, False, 0
+
+    def _commit_heard(self, turn_id: int, *, interrupted: bool) -> str:
+        """Close the history turn and return what the caller heard of it."""
+        played = self._playback.played_text(turn_id)
+        if self._history.in_assistant_turn:
+            silent = not any(chunk.played_samples for chunk in self._playback.stats(turn_id))
+            self._history.commit_assistant_turn(played, interrupted=interrupted, silent=silent)
+        self._playback.forget(turn_id)
+        return played
 
     def _emit_turn_metrics(self, data: TurnMetricsData) -> None:
         """Send ``turn.metrics`` for every turn, complete or interrupted.
@@ -1369,6 +1517,7 @@ class AgentSession:
         stages = {
             name: float(data.stages_ms[name]) for name in _METRICS_STAGES if name in data.stages_ms
         }
+        early = self._config.speculative
         self._emit(
             TurnMetricsEvent(
                 session_id=self.session_id,
@@ -1378,6 +1527,9 @@ class AgentSession:
                 stages_ms=StagesMs(**stages),
                 server_pause_ms=data.server_pause_ms,
                 v2v_server_ms=data.v2v_server_ms,
+                speculative_started=self._early_started > 0 if early else None,
+                speculative_used=self._early_used if early else None,
+                wasted_tokens=self._wasted_tokens if early else None,
             )
         )
 
@@ -1387,40 +1539,102 @@ class AgentSession:
         if task is None or task.done():
             return
         turn_id = self._machine.turn_id
-        self._require_cancel().set()
-        self._playback.cancel(turn_id)
         started = self._clock.now_ns()
-        await self._await_turn(task, self._config.cancel_budget_ms)
+        await self._stop_worker(task, turn_id)
         self.last_cancel_latency_ms = (self._clock.now_ns() - started) / 1_000_000
         self._finish_turn(turn_id, interrupted=True)
         logger.info("session %s: turn %d interrupted (%s)", self.session_id, turn_id, reason)
 
-    async def _await_turn(self, task: asyncio.Task[None], budget_ms: int) -> bool:
-        """Wait for ``task`` up to ``budget_ms`` on the session clock, then cancel."""
+    def _stop_watching(self) -> None:
+        if self._watch_task is not None:
+            self._watch_task.cancel()
+            self._watch_task = None
+
+    async def _watch_turn(self, cancel: CancelToken) -> None:
+        """Report the turn when nothing has moved in it for ``STUCK_TURN_MS``."""
+        seen: tuple[int, int] | None = None
+        since_ns = self._clock.now_ns()
+        while True:
+            now = (self._turn_progress, self._playback.frames_forwarded)
+            if now != seen or self._playback.paused:
+                seen, since_ns = now, self._clock.now_ns()
+            elif self._clock.now_ns() - since_ns >= STUCK_TURN_MS * 1_000_000:
+                await self._ctl_q.put(_StuckTurn(cancel))
+                return
+            await self._clock.sleep(1.0)
+
+    async def _on_stuck_turn(self, stuck: _StuckTurn) -> None:
+        """Give the turn up and tell the caller, or end a call that has no voice.
+
+        A fixed text, such as the disclosure or the emergency text, is said
+        again; any other answer becomes ``NO_REPLY_TEXT``. Neither needs the
+        model, so if that gets stuck as well, it's the voice.
+        """
+        task = self._turn_task
+        if stuck.cancel is not self._turn_cancel or stuck.cancel.is_set:
+            return
+        if task is None or task.done() or self._closing_event.is_set():
+            return
+        turn_id, text = self._machine.turn_id, self._fixed_text
+        end_call = text is not None and self._end_call_requested
+        logger.error("session %s: turn %d is stuck; giving it up", self.session_id, turn_id)
+        if self._second_try:
+            await self._interrupt_active_turn("stuck")
+            await self.close("agent_stuck")
+            return
+        await self._stop_worker(task, turn_id)
+        self._commit_heard(turn_id, interrupted=True)
+        if self._machine.state != "listening":
+            self._machine.handle("playback_finished", self._clock.now_ns())
+        await self._start_turn(
+            turn_id, fixed_text=text or NO_REPLY_TEXT, end_call_after=end_call, second_try=True
+        )
+
+    async def _stop_worker(self, task: asyncio.Task[None], turn_id: int) -> None:
+        """Silence the turn and stop its worker, or let it go."""
+        self._stop_watching()
+        self._drop_early()
+        self._require_cancel().set()
+        self._playback.cancel(turn_id)
+        await self._await_turn(task, self._config.cancel_budget_ms)
+
+    async def _await_turn(self, task: asyncio.Task[None], budget_ms: int) -> None:
+        """Wait for the worker up to ``budget_ms``, then cancel it, then let it go.
+
+        A cancelled worker can still wait for the model: until its job has its
+        turn in the queue, or for ever if the model hangs. The main loop waits
+        here and must not wait for that. A second cancel takes the job out of
+        the queue, so the next answer doesn't have to wait behind it.
+        """
+        if await self._ends_within(task, budget_ms):
+            return
+        for _ in range(2):
+            task.cancel()
+            if await self._ends_within(task, self._config.cancel_budget_ms // 2):
+                return
+        logger.warning("session %s: a turn did not stop in time; letting it go", self.session_id)
+        self._turn_group = None
+        self._let_go.add(task)
+        task.add_done_callback(self._let_go.discard)
+
+    async def _ends_within(self, task: asyncio.Task[None], budget_ms: int) -> bool:
+        """Whether ``task`` ends in time. Cancelling the session gets through here."""
         if task.done():
             return True
         sleeper = asyncio.ensure_future(self._clock.sleep(budget_ms / 1000))
         try:
             done, _ = await asyncio.wait({task, sleeper}, return_when=asyncio.FIRST_COMPLETED)
         finally:
-            if not sleeper.done():
-                sleeper.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await sleeper
-        if task in done:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-            return True
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
-        return False
+            sleeper.cancel()
+        return task in done
 
     async def _shutdown(self) -> None:
         """Stop every producer within the teardown budget (structured exit)."""
         self._closing_event.set()
         self._cancel_join_wait()
         self._cancel_decide_task()
+        self._stop_watching()
+        self._drop_early()
         cancel = self._turn_cancel
         if cancel is not None:
             cancel.set()
@@ -1428,7 +1642,8 @@ class AgentSession:
         if task is not None and not task.done():
             turn_id = self._machine.turn_id
             self._playback.cancel(turn_id)
-            await self._await_turn(task, self._config.teardown_budget_ms)
+            # Half the budget: the rest of the teardown needs some of it too.
+            await self._await_turn(task, self._config.teardown_budget_ms // 2)
             if self._history.in_assistant_turn:
                 # Closing mid-turn: keep what the caller heard, for the trace.
                 self._finish_turn(turn_id, interrupted=True)

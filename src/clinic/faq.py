@@ -258,10 +258,10 @@ def _entry_tokens(entry: FAQEntry) -> list[str]:
 
 def score_entry(entry: FAQEntry, query: str, query_tokens: list[str]) -> float:
     """Score one entry against a query; higher is a better match."""
-    normalised_query = normalise(query)
+    normalised_query = f" {normalise(query)} "
     score = 0.0
     for keyword in entry.keywords:
-        if normalise(keyword) in normalised_query:
+        if f" {normalise(keyword)} " in normalised_query:  # "id" isn't in "Fridays"
             score += 3.0
     vocabulary = _entry_tokens(entry)
     for token in query_tokens:

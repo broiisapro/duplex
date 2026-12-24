@@ -261,7 +261,11 @@ class LiveKitTransport:
         await room.connect(self._url, self._token)
 
         source = rtc.AudioSource(_OUTBOUND_RATE, 1, queue_size_ms=SDK_QUEUE_MS, loop=loop)
-        track = rtc.LocalAudioTrack.create_audio_track("duplex-agent", source)
+        # In a thread: with several calls running it can block for 0.2 s, and that
+        # is all the sound the other calls have buffered.
+        track = await asyncio.to_thread(
+            rtc.LocalAudioTrack.create_audio_track, "duplex-agent", source
+        )
         options = rtc.TrackPublishOptions()
         options.source = rtc.TrackSource.SOURCE_MICROPHONE
         await room.local_participant.publish_track(track, options)
@@ -312,6 +316,9 @@ class LiveKitTransport:
         if room is not None:
             with contextlib.suppress(Exception):
                 await room.disconnect()
+        # Last, because the room still uses it. The session can stay in memory for
+        # a while after the call, and the track would keep three files open.
+        self._track = None
 
     # -- inbound -------------------------------------------------------------
 
@@ -383,7 +390,8 @@ class LiveKitTransport:
 
     def _on_participant_disconnected(self, participant: rtc.RemoteParticipant) -> None:
         """The caller left the room (the SDK does not emit track_unsubscribed for it)."""
-        logger.info("livekit: %s left the room", participant.identity)
+        # Not who: a phone caller's identity can be traced back to their number.
+        logger.info("livekit: the caller left the room")
         self._finish_inbound()
 
     def _finish_inbound(self) -> None:

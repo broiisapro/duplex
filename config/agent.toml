@@ -64,6 +64,10 @@ mode = "semantic"
 #   agent turn, in seconds (> 0; a drawled "mm hm" may last this long).
 # cancel_budget_ms: LLM/TTS producers stop within this after cancel (> 0).
 # teardown_budget_ms: whole-session teardown budget (> 0).
+# speculative: start the model during the silence after the caller's words
+#   (true or false), before it's decided that they're done. The reply is used
+#   only if the final transcript has the same words; else it's thrown away. It
+#   makes answers faster and costs model time that every call shares.
 # today_iso: date the prompt pins; empty means CLINIC_TODAY, else today in
 #   America/Toronto (ISO 8601, e.g. "2026-10-20").
 bargein_decide_ms = 600
@@ -71,6 +75,7 @@ bargein_words_after_ms = 400
 backchannel_max_s = 1.2
 cancel_budget_ms = 100
 teardown_budget_ms = 2000
+speculative = false
 today_iso = ""
 
 [playback]

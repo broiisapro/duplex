@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
+from duplex.tts._french import french_words
 from duplex.tts._numwords import digits_to_words, int_to_words, ordinal_to_words
 
 __all__ = ["normalize_for_tts"]
@@ -33,8 +34,9 @@ _MONTH_NAMES: Final = {
     "nov": "November",
     "dec": "December",
 }
+#: "may" and "march" are also verbs, so these two need their capital letter.
 _MONTH_PATTERN: Final = (
-    r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Jan(?:uary)?|Feb(?:ruary)?|(?-i:Mar(?:ch)?|MAR(?:CH)?|May|MAY)|Apr(?:il)?|Jun(?:e)?|Jul(?:y)?|"
     r"Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?"
 )
 _SUFFIX_PATTERN: Final = r"(a\.m\.|p\.m\.|am|pm)"
@@ -54,6 +56,8 @@ _DATE_RE: Final = re.compile(
 _ORDINAL_RE: Final = re.compile(r"(?<![\w.])(\d+)(st|nd|rd|th)\b", re.IGNORECASE)
 _GROUPED_NUMBER_RE: Final = re.compile(r"(?<![\d,.])(\d{1,3}(?:,\d{3})+)(?!\d|\.\d)")
 _DECIMAL_RE: Final = re.compile(r"(?<![\d.])(\d+)\.(\d+)(?!\.\d)")
+#: Emergency, health and crisis lines, which people say digit by digit.
+_HELPLINE_RE: Final = re.compile(r"(?<![\d,.])(911|811|988)(?!\d|,\d|\.\d)")
 _PLAIN_NUMBER_RE: Final = re.compile(r"(?<![\d,.])(\d+)(?!\d|,\d|\.\d)")
 
 _STREET_AFTER_WORD_RE: Final = re.compile(r"(?<=[A-Za-z0-9])\s+St\.")
@@ -231,6 +235,10 @@ def _ordinal_repl(match: re.Match[str]) -> str:
     return ordinal_to_words(int(match.group(1)))
 
 
+def _helpline_repl(match: re.Match[str]) -> str:
+    return digits_to_words(match.group(1))
+
+
 def _plain_number_repl(match: re.Match[str]) -> str:
     return int_to_words(int(match.group(1)))
 
@@ -252,10 +260,18 @@ def _expand_abbreviations(text: str) -> str:
     return text
 
 
-def normalize_for_tts(text: str) -> str:
-    """Rewrite text so a speech synthesizer reads it the way a person would."""
-    text = _strip_markdown(text)
-    text = _strip_emoji(text)
+def normalize_for_tts(text: str, *, language: str = "en") -> str:
+    """Rewrite text so a speech synthesizer reads it the way a person would.
+
+    ``language`` is ``"en"`` or ``"fr"``, the language the voice speaks.
+    """
+    text = _strip_emoji(_strip_markdown(text))
+    text = french_words(text) if language == "fr" else _english_words(text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"\s+([,.!?;:])", r"\1", text)
+
+
+def _english_words(text: str) -> str:
     text = _NUMBER_ABBREV_RE.sub("Number ", text)
     text = _MONEY_RE.sub(_money_repl, text)
     text = _PHONE_RE.sub(_phone_repl, text)
@@ -266,9 +282,7 @@ def normalize_for_tts(text: str) -> str:
     text = _ORDINAL_RE.sub(_ordinal_repl, text)
     text = _GROUPED_NUMBER_RE.sub(_grouped_number_repl, text)
     text = _DECIMAL_RE.sub(_decimal_repl, text)
+    text = _HELPLINE_RE.sub(_helpline_repl, text)
     text = _PLAIN_NUMBER_RE.sub(_plain_number_repl, text)
     text = _expand_abbreviations(text)
-    text = re.sub(r"\s*&\s*", " and ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    text = re.sub(r"\s+([,.!?;:])", r"\1", text)
-    return text
+    return re.sub(r"\s*&\s*", " and ", text)

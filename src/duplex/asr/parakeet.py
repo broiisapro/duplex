@@ -36,7 +36,8 @@ from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
-from duplex.asr._tdt import greedy_text, latin_tokens
+from duplex.asr._tdt import HUM_BONUS, greedy_text, hum_tokens, latin_tokens
+from duplex.asr.language import language_of
 from duplex.audio.levels import windowed_dbfs
 from duplex.core.cancel import CancelToken
 from duplex.core.clock import Clock, MonotonicClock
@@ -99,7 +100,9 @@ class ParakeetASR:
         self._lead_pad = np.zeros(_SAMPLE_RATE * lead_pad_ms // 1000, dtype=np.int16)
         self._tail_pad = np.zeros(_SAMPLE_RATE * tail_pad_ms // 1000, dtype=np.int16)
         self._clock = clock or MonotonicClock()
-        self._allowed: Any = None  # built and used on the host thread
+        # Built and used on the host thread.
+        self._allowed: Any = None
+        self._hum_bonus: dict[str, Any] = {}
         self._host: ModelHost[Any] = (
             host if host is not None else ModelHost("parakeet", self._load_model)
         )
@@ -138,7 +141,26 @@ class ParakeetASR:
         mx.eval(features, lengths)
         if self._allowed is None:
             self._allowed = mx.array(latin_tokens(model.vocabulary))
-        return greedy_text(model, features, int(lengths[0]), allowed=self._allowed, stop=stop)
+
+        def hum_bonus(said: str) -> Any:
+            if said in self._hum_bonus:
+                return self._hum_bonus[said]
+            tokens = hum_tokens(model.vocabulary, said)
+            if not tokens:  # not kept, because callers say no end of other things
+                return None
+            bonus = np.zeros(len(model.vocabulary), dtype=np.float32)
+            bonus[tokens] = HUM_BONUS
+            self._hum_bonus[said] = mx.array(bonus)
+            return self._hum_bonus[said]
+
+        return greedy_text(
+            model,
+            features,
+            int(lengths[0]),
+            allowed=self._allowed,
+            hum_bonus=hum_bonus,
+            stop=stop,
+        )
 
     async def _decode(
         self, frames: list[np.ndarray], *, partial: bool, cancel: CancelToken | None = None
@@ -234,7 +256,8 @@ class _ParakeetStream:
         """Decode the turn's audio, emit the one final and start the next turn.
 
         The final carries the time of the last frame pushed; the silence added
-        around the audio doesn't count.
+        around the audio doesn't count. Its language is read from the words, and
+        None if they don't show one.
 
         After a short word, the length of the silence behind it decides whether
         the model returns the word or nothing. So an empty final is decoded once
@@ -247,7 +270,13 @@ class _ParakeetStream:
             retimed = _with_silence_after(np.concatenate(frames), _SILENCE_AFTER_SHORT_WORD_MS)
             if retimed is not None:
                 text = await self._engine._decode([retimed], partial=False)
-        final = ASREvent(kind="final", text=text, t_mono_ns=t_mono_ns, turn_id=turn_id)
+        final = ASREvent(
+            kind="final",
+            text=text,
+            t_mono_ns=t_mono_ns,
+            turn_id=turn_id,
+            language=language_of(text),
+        )
         await self._events.put(final)
         return final
 

@@ -40,7 +40,9 @@ export type RoomLike = Pick<Room, "connect" | "disconnect" | "on" | "off" | "loc
 
 export interface ConnectOptions {
   /** Base URL of the agent server, e.g. http://127.0.0.1:8080. */
-  agentBase: string;
+  agentBase?: string;
+  /** Where the session comes from instead of the agent server (the public demo). */
+  getSession?: () => Promise<SessionResponse>;
   /** Element the agent's audio track is attached to. */
   audioElement: HTMLAudioElement;
   /** Every validated `duplex.events` event, in arrival order. */
@@ -71,11 +73,12 @@ function describeDisconnect(reason: unknown): string {
 }
 
 export async function connect(options: ConnectOptions): Promise<RoomConnection> {
-  const session = await requestSession(options.agentBase, {
-    voice: options.voice,
-    evalScript: options.evalScript,
-    fetchFn: options.fetchFn,
-  });
+  const session = await (options.getSession?.() ??
+    requestSession(options.agentBase ?? "", {
+      voice: options.voice,
+      evalScript: options.evalScript,
+      fetchFn: options.fetchFn,
+    }));
 
   const room = (options.createRoom ?? (() => new Room()))();
   const agentIdentity = `agent-${session.session_id}`;
@@ -125,6 +128,13 @@ export async function connect(options: ConnectOptions): Promise<RoomConnection> 
 
   await room.connect(session.livekit_url, session.token);
 
+  // A join that fails from here on must leave the room, or the agent would
+  // stay in a call that nobody is in.
+  const giveUp = async (error: unknown): Promise<never> => {
+    await room.disconnect().catch(() => {});
+    throw error;
+  };
+
   // Start capture first, but do not wait for it: the permission prompt can
   // take longer than the session's 5 s `caller_never_joined` timeout, and
   // `client.hello` is what tells the agent the caller is in the room.
@@ -133,6 +143,8 @@ export async function connect(options: ConnectOptions): Promise<RoomConnection> 
     noiseSuppression: true,
     autoGainControl: true,
   });
+  // Awaited below; this keeps an early refusal from counting as unhandled.
+  microphone.catch(() => {});
 
   await send({
     type: "client.hello",
@@ -142,9 +154,9 @@ export async function connect(options: ConnectOptions): Promise<RoomConnection> 
     // block on.
     aec: true,
     headphones: null,
-  });
+  }).catch(giveUp);
 
-  await microphone;
+  await microphone.catch(giveUp);
 
   let closed = false;
   const disconnect = async (): Promise<void> => {

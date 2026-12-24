@@ -1,0 +1,8 @@
+# Pass thresholds for `duplex-eval check` on calls through the hosted demo:
+# the smoke suite, with the caller reaching the agent over the internet.
+#
+# These are the maintainer's gates. They change only with the maintainer's
+# approval, and never to make a particular run pass.
+scenarios_min = 4
+task_success_min = 1.0
+v2v_p95_ms_max = 2500

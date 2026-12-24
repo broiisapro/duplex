@@ -124,6 +124,8 @@ class CallRecord:
     session_id: str
     caller_voice: str
     level: int | None = None
+    #: The network profile the caller ran under, when the run sets one.
+    network: str | None = None
     utterances: list[InjectedUtterance] = field(default_factory=list)
     frames: list[ReceivedFrame] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
@@ -206,6 +208,7 @@ def _record_to_dict(record: CallRecord) -> dict[str, Any]:
         "session_id": record.session_id,
         "caller_voice": record.caller_voice,
         "level": record.level,
+        "network": record.network,
         "utterances": [_utterance_to_json(item) for item in record.utterances],
         "frames": _frame_columns(record.frames),
         "events": record.events,
@@ -286,6 +289,7 @@ def load_call(path: Path) -> CallRecord:
         session_id=str(data["session_id"]),
         caller_voice=str(data["caller_voice"]),
         level=None if data.get("level") is None else int(data["level"]),
+        network=None if data.get("network") is None else str(data["network"]),
         utterances=[
             InjectedUtterance(
                 index=int(item["index"]),

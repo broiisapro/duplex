@@ -25,6 +25,11 @@ Third-party models used (downloaded at runtime, not vendored):
   https://huggingface.co/hexgrad/Kokoro-82M
   https://huggingface.co/mlx-community/Kokoro-82M-bf16
   Licence: Apache-2.0
+  The French preset voice ff_siwis was trained on The SIWIS French Speech Synthesis
+  Database (Junichi Yamagishi, Pierre-Edouard Honnet, Philip Garner and Alexandros
+  Lazaridis, University of Edinburgh, 2017),
+  https://datashare.ed.ac.uk/handle/10283/2353
+  Licence: CC-BY-4.0
 
 - Qwen3-4B-Instruct-2507 (language model)
   https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit
@@ -46,6 +51,10 @@ Third-party models used (downloaded at runtime, not vendored):
   https://huggingface.co/openai/whisper-large-v3-turbo
   https://huggingface.co/mlx-community/whisper-large-v3-turbo
   Licence: MIT
+
+- Moshi, 4-bit MLX weights (speech-to-speech model used for comparison)
+  https://huggingface.co/kyutai/moshiko-mlx-q4
+  Licence: CC-BY-4.0 (Kyutai). Run with moshi-mlx (MIT).
 
 - spaCy English pipeline en_core_web_sm (tokenization for Kokoro's G2P; ships as a
   pinned dependency wheel, not downloaded at runtime)

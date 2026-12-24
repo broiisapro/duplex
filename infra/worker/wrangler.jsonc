@@ -8,5 +8,6 @@
   // The page that may call this Worker from a browser.
   "vars": { "ALLOWED_ORIGIN": "https://broiisapro.github.io" }
   // Secrets, typed in by hand with `wrangler secret put <name>`: LIVEKIT_URL,
-  // LIVEKIT_API_KEY, LIVEKIT_API_SECRET, TURNSTILE_SECRET, HEARTBEAT_SECRET.
+  // LIVEKIT_API_KEY, LIVEKIT_API_SECRET, TURNSTILE_SECRET, HEARTBEAT_SECRET, and
+  // TEST_BYPASS_SECRET only if tests call the deployed Worker.
 }

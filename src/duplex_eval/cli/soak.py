@@ -100,9 +100,7 @@ async def _soak(minutes: int, suite: str, agent: str | None, clinic: str | None)
                 return CallOutcome(error=f"{scenario.id}: {type(exc).__name__}: {exc}")
             stats, why = await runner.fetch_session_stats(agent_url, record.session_id)
             return judge_call(
-                scenario.id,
-                ended=record.ended_reason,
-                errors=record.errors,
+                record,
                 frames=None if stats is None else (stats.late_frames, stats.outbound_frames),
                 why=why,
             )

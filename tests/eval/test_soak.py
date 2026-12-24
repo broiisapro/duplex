@@ -18,6 +18,8 @@ import typer
 from typer.testing import CliRunner
 
 from duplex_eval.cli.soak import soak_command
+from duplex_eval.metrics import measure_call
+from duplex_eval.records import CallRecord
 from duplex_eval.soak import (
     CallOutcome,
     Sample,
@@ -168,16 +170,32 @@ async def test_a_broken_call_fails_the_soak() -> None:
     assert any("no room" in line for line in result.lines())
 
 
+def _record(ended: str, *errors: str) -> CallRecord:
+    return CallRecord(
+        scenario_id="faq_hours",
+        session_id="s1",
+        caller_voice="fake",
+        ended_reason=ended,
+        errors=list(errors),
+    )
+
+
 def test_a_call_is_judged_by_its_end_and_its_numbers() -> None:
-    good = judge_call("faq_hours", ended="completed", errors=[], frames=(3, 900))
+    good = judge_call(_record("completed"), frames=(3, 900))
     assert good == CallOutcome(late_frames=3, outbound_frames=900)
-    cut = judge_call("faq_hours", ended="timeout", errors=["no answer"], frames=(3, 900))
+    cut = judge_call(_record("timeout", "no answer"), frames=(3, 900))
     assert cut.error == "faq_hours: timeout: no answer"
     assert cut.late_frames == 3
 
 
+@pytest.mark.parametrize("ended", ["session_error", "transport_error", "crashed"])
+def test_a_call_is_broken_when_the_scoring_says_so(ended: str) -> None:
+    assert measure_call(_record(ended)).session_leak
+    assert judge_call(_record(ended), frames=(0, 900)).error == f"faq_hours: {ended}"
+
+
 def test_a_call_whose_numbers_are_missing_is_broken_not_on_time() -> None:
-    lost = judge_call("faq_hours", ended="completed", errors=[], frames=None, why="HTTP 404")
+    lost = judge_call(_record("completed"), frames=None, why="HTTP 404")
     assert lost.error == "faq_hours: no numbers from the server: HTTP 404"
 
 

@@ -1,11 +1,10 @@
 """``duplex serve``: run the agent API with the real or fake engine profile.
 
-The process loads the engines once, takes ``~/.cache/duplex/gpu.lock`` when the
-real (MLX) engines are used, warms every lazy model up (Kokoro and the local
-LLM inside the factory, the speech recogniser here), starts the FastAPI app on
-the port scheme's agent port and holds the lock until the server exits. Ctrl-C
-is handled by uvicorn; the app's lifespan closes every session and releases the
-engines.
+The process loads the engines once (the factory warms every model up), takes
+``~/.cache/duplex/gpu.lock`` when the real (MLX) engines are used, starts the
+FastAPI app on the port scheme's agent port and holds the lock until the server
+exits. Ctrl-C is handled by uvicorn; the app's lifespan closes every session
+and releases the engines.
 
 ``--config <toml>`` (or ``DUPLEX_AGENT_CONFIG``) is an overlay on
 ``config/agent.toml`` for tuning runs: the resolved effective values and their
@@ -17,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -27,36 +27,7 @@ if TYPE_CHECKING:
     from duplex.core.config import Settings
     from duplex.server.session_manager import SessionManager
 
-__all__ = ["ASR_WARM_UP_FRAMES", "serve_command", "session_manager"]
-
-
-#: One second of silence through the recogniser at startup, so its 2.5 GB
-#: model is in memory before the first caller speaks (Parakeet and Whisper load
-#: lazily on the first request otherwise).
-ASR_WARM_UP_FRAMES = 50
-
-
-async def _warm_up_asr(engines: Any) -> None:
-    """Load the speech recogniser's model with one second of silence."""
-    import numpy as np
-
-    from duplex.core.types import AudioFrame
-
-    silence = np.zeros(320, dtype=np.int16)
-    stream = engines.asr.open("warm-up")
-    try:
-        for index in range(ASR_WARM_UP_FRAMES):
-            await stream.push(
-                AudioFrame(
-                    pcm=silence,
-                    sample_rate=16000,
-                    t_mono_ns=index * 20_000_000,
-                    turn_id=None,
-                )
-            )
-        await stream.finalize()
-    finally:
-        await stream.aclose()
+__all__ = ["serve_command", "session_manager"]
 
 
 def _profile(raw: str) -> Literal["real", "fake"]:
@@ -132,9 +103,6 @@ async def session_manager(
             engines = await load_engines(
                 settings, profile, config=agent_config, clinic_url=clinic_url
             )
-            if profile == "real":
-                typer.echo(f"{command}: warming up the speech recogniser")
-                await _warm_up_asr(engines)
         except Exception as exc:
             typer.echo(
                 f"{command}: could not load the {profile} engines: {exc}\n"
@@ -177,16 +145,76 @@ async def _serve(
     port: int,
     clinic_url: str | None = None,
     config_path: Path | None = None,
+    phone: bool = False,
 ) -> None:
     """Run the API over the engines until it is stopped."""
     from duplex.server.app import run
 
+    if phone:
+        await _set_up_phone(settings)
     async with session_manager(
         "duplex serve", settings, profile, clinic_url=clinic_url, config_path=config_path
     ) as manager:
         names = ", ".join(f"{role}={name}" for role, name in manager.engines.names.items())
         typer.echo(f"duplex serve: http://{host}:{port} (engines: {names})")
-        await run(manager, settings, host=host, port=port)
+        async with _phone_calls(manager, settings) if phone else contextlib.nullcontext():
+            await run(manager, settings, host=host, port=port)
+
+
+async def _set_up_phone(settings: Settings) -> None:
+    from duplex.server.phone import NoPhoneService, set_up_phone
+    from duplex.server.tokens import LiveKitCredentials
+
+    try:
+        await set_up_phone(LiveKitCredentials.from_settings(settings))
+    except NoPhoneService as error:
+        typer.echo(
+            f"duplex serve: LiveKit has no phone service ({error})\n"
+            "duplex serve: start it with infra/compose.sip.yml, or leave out --phone",
+            err=True,
+        )
+        raise typer.Exit(1) from error
+
+
+@contextlib.asynccontextmanager
+async def _phone_calls(manager: SessionManager, settings: Settings) -> AsyncIterator[None]:
+    """Answer phone calls while the API runs.
+
+    With ``SIP_ADDRESS`` set, phones in the local network can call, and their
+    apps want to log in first.
+    """
+    from duplex.core.clock import MonotonicClock
+    from duplex.server.phone import PHONE_NAME, phone_host
+    from duplex.server.phone_login import accept_logins
+    from duplex.server.room_host import LiveKitRooms
+    from duplex.server.tokens import LiveKitCredentials
+
+    address = os.environ.get("SIP_ADDRESS", "")
+    login_port = int(os.environ.get("SIP_LOGIN_PORT") or 5070)
+    async with contextlib.AsyncExitStack() as stack:
+        if address:
+            try:
+                await stack.enter_async_context(accept_logins(address, login_port))
+            except OSError as error:
+                typer.echo(
+                    f"duplex serve: can't use {address}:{login_port} for phones "
+                    f"({error.strerror}); is SIP_ADDRESS this computer's address?",
+                    err=True,
+                )
+                raise typer.Exit(1) from error
+            typer.echo(f"duplex serve: phones log in at {address}:{login_port}")
+        rooms = await stack.enter_async_context(
+            LiveKitRooms(LiveKitCredentials.from_settings(settings))
+        )
+        host = phone_host(manager, rooms, MonotonicClock(), say=typer.echo)
+        answering = asyncio.create_task(host.run(), name="duplex-phone")
+        typer.echo(f"duplex serve: answering calls to sip:{PHONE_NAME}@{address or '127.0.0.1'}")
+        try:
+            yield
+        finally:
+            answering.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await answering
 
 
 def serve_command(
@@ -209,6 +237,9 @@ def serve_command(
         "--config",
         help="TOML overlay on config/agent.toml for a tuning run; DUPLEX_AGENT_CONFIG is the same.",
     ),
+    phone: bool = typer.Option(
+        False, "--phone", help="Also answer phone calls (needs infra/compose.sip.yml)."
+    ),
 ) -> None:
     """Serve the agent API (LiveKit transport, external callers)."""
     from duplex.core.config import load_settings
@@ -226,5 +257,6 @@ def serve_command(
                 resolved,
                 clinic_url,
                 Path(config) if config else None,
+                phone,
             )
         )

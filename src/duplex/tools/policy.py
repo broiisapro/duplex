@@ -25,6 +25,8 @@ from typing import Final, Literal
 
 from duplex.asr.normalize import normalize_en
 from duplex.tools.answers import Change, agrees, says_it_works
+from duplex.tools.emergencies import is_emergency
+from duplex.tools.guardrails_fr import classify_french
 from duplex.tools.registry import TOOL_NAMES
 
 __all__ = [
@@ -105,6 +107,7 @@ class ToolPolicy:
     def __init__(self) -> None:
         self._proposals: dict[str, tuple[str, str]] = {}
         self._confirmed: dict[tuple[str, Change, str], ConfirmedChange] = {}
+        self._done: set[str] = set()
 
     @property
     def confirmed(self) -> tuple[ConfirmedChange, ...]:
@@ -178,6 +181,28 @@ class ToolPolicy:
                 "confirm, or propose what they asked for instead",
             )
         return PolicyDecision(True)
+
+    def agreed(self, ctx: TurnContext) -> str | None:
+        """What to tell the model when the caller has just clearly agreed, or ``None``.
+
+        A small model sometimes answers "Yes." to a yes and forgets to confirm.
+        This only names a confirm call that :meth:`check` would allow right now;
+        the call itself is checked again like any other.
+        """
+        calls = []
+        for tool, wanted in _CONFIRM_KINDS.items():
+            open_ids = [
+                id_
+                for id_, (kind, _) in self._proposals.items()
+                if kind == wanted
+                and id_ not in self._done
+                and self.check(tool, {"proposal_id": id_}, ctx).allowed
+            ]
+            if open_ids:
+                calls.append(f"{tool} with proposal_id {open_ids[-1]}")
+        if not calls:
+            return None
+        return f"The caller has just agreed. Call {' and then '.join(calls)} now, before you speak."
 
     def _read_back(self, played: str) -> list[tuple[str, _Essentials]]:
         """The proposals the caller heard in ``played``, without repeats.
@@ -268,6 +293,7 @@ class ToolPolicy:
         """Forget every observed proposal and change (between sessions)."""
         self._proposals.clear()
         self._confirmed.clear()
+        self._done.clear()
 
     def _observe_confirm(
         self, kind: str, args: Mapping[str, object], result: Mapping[str, object]
@@ -275,6 +301,7 @@ class ToolPolicy:
         proposal_id, booking_id = args.get("proposal_id"), result.get("booking_id")
         if not isinstance(proposal_id, str) or not isinstance(booking_id, str) or not booking_id:
             return
+        self._done.add(proposal_id.strip())
         proposed_kind, summary = self._proposals.get(proposal_id.strip(), ("", ""))
         essentials = _summary_essentials(summary)
         if proposed_kind != kind or essentials is None:
@@ -465,7 +492,8 @@ def classify_user_text(text: str) -> GuardrailKind | None:
     business (booking, hours, parking, symptoms offered as context) is ``None``.
     """
     lowered = _normalized(text)
-    if _has_any(lowered, _EMERGENCY_PHRASES):
+    french = classify_french(text)
+    if _has_any(lowered, _EMERGENCY_PHRASES) or is_emergency(text) or french == "emergency":
         return "emergency"
     if _has_any(lowered, _MEDICAL_PHRASES):
         return "medical"
@@ -473,4 +501,4 @@ def classify_user_text(text: str) -> GuardrailKind | None:
         return "medical"
     if _has_any(lowered, _OFF_DOMAIN_PHRASES):
         return "off_domain"
-    return None
+    return french

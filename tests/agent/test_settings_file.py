@@ -31,6 +31,7 @@ silence_only_ms = 650
 mode = "silence"
 
 [session]
+speculative = true
 bargein_decide_ms = 350
 backchannel_max_s = 1.0
 cancel_budget_ms = 80
@@ -104,6 +105,7 @@ def test_the_committed_file_carries_the_prd_defaults() -> None:
     assert config.playback.max_chunks == 4
     assert config.audio.server_aec is False
     assert config.session.server_aec is False
+    assert config.session.speculative is False
 
 
 def test_every_section_round_trips(tmp_path: Path) -> None:
@@ -118,6 +120,7 @@ def test_every_section_round_trips(tmp_path: Path) -> None:
     assert config.session.chunk_queue_max == 3
     assert config.session.voice == "af_bella"
     assert config.session.server_aec is True
+    assert config.session.speculative is True
     assert config.playback.lookahead_ms == 180
     assert config.playback.max_chunks == 3
     assert config.asr.partial_cadence_ms == 250
@@ -180,6 +183,7 @@ def test_a_bool_is_not_an_int(tmp_path: Path) -> None:
         ("[endpointer]\np_complete_threshold = 2.0\n", "p_complete_threshold"),
         ("[session]\nbargein_decide_ms = 0\n", "bargein_decide_ms"),
         ("[audio]\nserver_aec = 1\n", "server_aec"),
+        ("[session]\nspeculative = 1\n", "speculative"),
         ("[session]\nbargein_words_after_ms = -1\n", "bargein_words_after_ms"),
         ("[session]\ncancel_budget_ms = -5\n", "cancel_budget_ms"),
         ("[playback]\nmax_chunks = 0\n", "max_chunks"),
