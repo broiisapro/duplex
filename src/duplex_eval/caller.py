@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -431,8 +431,11 @@ class LiveKitCaller:
         connect_timeout_s: float = 10.0,
         llm_fixtures_dir: str | Path | None = None,
         eval_scripts: bool = True,
+        ask: Callable[[], Awaitable[SessionOffer]] | None = None,
     ) -> None:
         self.agent_base_url = agent_base_url.rstrip("/")
+        #: Gets the room from somewhere else than the agent server.
+        self._ask = ask
         self._clock = clock or MonotonicClock()
         self._clinic_base_url = clinic_base_url
         self._connect_timeout_s = connect_timeout_s
@@ -458,7 +461,10 @@ class LiveKitCaller:
             if self._eval_scripts
             else None
         )
-        offer = await request_session(self.agent_base_url, eval_script=script)
+        if self._ask is not None:
+            offer = await self._ask()
+        else:
+            offer = await request_session(self.agent_base_url, eval_script=script)
         channel = LiveKitChannel(offer, clock=self._clock)
         await channel.connect(timeout_s=self._connect_timeout_s)
         # Subscribe before publishing the caller track: the server starts the

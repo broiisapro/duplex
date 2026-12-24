@@ -1,0 +1,282 @@
+Hi, I'd like to book a sports massage for Friday.
+My knee hurts when I climb stairs.
+I broke my arm in March and I need physio.
+I play hockey and I pulled a muscle.
+I hurt my back playing football.
+I've had back pain for two weeks, can I come in?
+I get dizzy sometimes, do you treat that?
+Is there a heart rate monitor?
+I can't make it on Tuesday.
+I can't move my appointment, sorry.
+My shoulder is stiff in the morning.
+The pain isn't severe.
+I have tightness in my hamstring.
+Do I need a referral?
+I'm a programmer and my wrists hurt.
+I pulled something while watching a movie.
+I'd die for a massage right now.
+My neck is killing me.
+I'm dying to get this sorted.
+Could I get a seat near the door?
+How long does an assessment take?
+Can I take the two o'clock?
+I'd like to take the later one.
+Is it okay to come ten minutes late?
+It takes my breath away when I stretch.
+I can't lift my arm above my head.
+I can't move my neck to the left.
+I hurt myself playing tennis.
+I was hit by a car last year and I need physio.
+My knee collapsed under me last week.
+I fell off my bike two months ago.
+My ankle is swollen.
+My ankle turned blue after the sprain.
+My chest muscles are fine, it's my shoulder.
+I get stiff when I sit all day.
+I had an accident at work in June.
+I broke my wrist in the spring.
+Could you shake up the schedule a bit?
+I'd kill for a massage.
+My back is killing me.
+My feet go numb when I sit too long.
+I can't see you on Thursday, I'm working.
+I can't talk long, just a quick booking.
+I can't feel any difference after the last session.
+I took too much time off already.
+The traffic won't stop today, I may be late.
+Is there a lot of paperwork?
+I threw my back out.
+I have a cut on my finger, is massage okay?
+My shoulder is burning after the gym.
+I want to end the appointment series.
+I'm going to be late.
+I'd like it all to be on Friday.
+My arm fell asleep during the massage.
+Two o'clock would be perfect.
+Yes, please go ahead and book that.
+I'm allergic to latex.
+I bumped my head last month and my neck is still stiff.
+My hip hurts when I run.
+Do you treat vertigo?
+I have a pinched nerve in my neck.
+I don't want to go on Monday.
+I can't walk very far since the surgery.
+My jaw is tight in the morning.
+I need this urgently, do you have anything today?
+Lying on the floor hurts my back.
+I had a chemical peel on my face, is a massage okay?
+Is it the grey building?
+My hair's gone grey since the kids.
+I'm really out of it today, sorry, which day was that?
+It's pouring out there, I may be late.
+It's pouring out, is there parking?
+The baby's coming in March, can I get a prenatal massage?
+I have a newborn and my back is wrecked.
+I can barely talk, I've got a cold.
+My son is going to be late.
+He isn't talking to me about it.
+My knee just quit working on the hike last week.
+I had a whole bottle of water, does that help?
+I took too many days off.
+She won't answer me about the time, can we say three?
+My wife can't move her appointment.
+I had both my hips replaced.
+I see the point in stretching now.
+The kettlebell class wrecked me.
+I burned my hand last year and the scar is tight.
+My eyes roll when I hear that.
+My daughter had an accident at hockey last season.
+I need help now with my booking.
+Send someone the invoice please.
+I had an electric shock feeling down my leg.
+I hit my head on the shelf last month, my neck is sore since.
+My dad isn't moving well since his hip surgery.
+My mother is not talking about surgery.
+My husband can't move his neck.
+My son can't move his thumb since the game.
+My back is killing me, do you have anything this week?
+Yes
+No, that's everything, thanks
+I'd die for a deep tissue massage right about now
+I pulled a muscle in my chest at the gym on Tuesday and it's sore when I push a door open
+My fingers go numb when I'm at the computer too long
+How much is a sixty minute massage?
+I fell on my hip back in October and it's still stiff
+Can you help me with my insurance forms?
+My knee sometimes gives out on the stairs, it's been doing that for years
+I get a tingling down my leg if I sit for more than half an hour, it's the sciatica again
+I need to cancel Thursday, my kid's got a cold
+I broke my collarbone in the summer and the cast is off now
+Do you do dry needling, and does it bleed much?
+My arches have collapsed and I was told to get orthotics
+I've got a bit of a frozen shoulder, I can't lift my arm past here
+Sorry, let me catch my breath, I just ran up the stairs. I'd like to book a massage
+My neck is so stiff I can't turn my head to the left
+I had a concussion in March and I still get headaches when I read, do you do concussion rehab?
+Is there parking behind the building?
+I'm on blood thinners, is it still okay to get a massage?
+The pain's about a four out of ten most days
+My headaches start at the base of my skull and creep up, my doctor thinks it's my neck
+I was in a car accident last year and my claim's finally been approved
+Do you have anything Saturday morning?
+I have high blood pressure but it's under control with pills
+That last session hurt like hell but I felt amazing the next day
+My foot falls asleep whenever I ride my bike
+Could I see a woman therapist please?
+I threw my back out shovelling snow and I'm walking like a ninety year old
+My daughter's a gymnast and she sprained her ankle last weekend, the X-ray was clear
+Tuesday at three works
+I have asthma, just so the therapist knows before we do any exercises
+My husband says his shoulder is on fire after pickleball
+My dad passed away last month so I had to miss my appointments, I'd like to start up again
+I've got a pinched nerve and my hand feels like pins and needles in the mornings
+Do you direct bill to Sun Life?
+I had open heart surgery in January and I've been cleared for light exercise
+Not really, it only hurts when I bend
+My ribs are bruised from hockey two weeks ago and it's sore if I take a deep breath or sneeze
+I'm dead tired, can we do this another day instead?
+What time do you close on Fridays?
+My wife's seven months pregnant, do you do prenatal massage?
+I had my baby in September and I want to see somebody about pelvic floor
+My legs were like jelly after those squats she gave me
+I used to have seizures as a kid, nothing since I was twelve, do I put that on the form?
+I'm allergic to nuts, can you make sure the massage oil doesn't have almond in it?
+Is this a real person?
+My shoulder pops out sometimes, it's an old rugby thing
+I can't feel much around the scar from my knee operation, the surgeon said that's normal
+Could you move my four o'clock to five?
+It's a stabbing kind of pain in my heel first thing in the morning
+My son's got a tight hip, he's a goalie
+I'm trying to kill two birds with one stone, can I do physio and massage on the same day?
+My hip's been burning on the outside since I started running again
+Can I speak to someone at the front desk?
+The bleeding from my surgery stopped weeks ago and the incision's all healed, so I think I'm ready to start
+I've had tennis elbow since the spring, I can't even lift a kettle without wincing
+Yeah, that's right
+I'm having spasms in my lower back on and off, I've had them for years
+My jaw clicks and it aches when I chew, do you treat that?
+How long is the first visit?
+I'm drowning in work this week so I need to push it to next Monday
+I got a really bad burn on my arm in the spring and the scar tissue's tight
+My grandfather had a bad heart so I like to stay active
+I've got plantar fasciitis and it's murder walking to work
+I hit my head on the cupboard last month, it's fine now, but my neck's been sore since
+Do you guys do cupping?
+My knee swells up like a balloon after soccer
+You guys saved my life last time, I couldn't even tie my shoes
+Is there an elevator? I'm on crutches
+I hurt my wrist snowboarding, it's not broken, I had it checked
+I feel a bit dizzy when I roll over in bed, my doctor called it vertigo and said physio can help
+My tailbone's been sore ever since I slipped on the ice in February
+Do I need a doctor's note?
+My ankle's black and blue but I can walk on it okay
+My arm goes dead when I sleep on it, that's mostly what I want looked at
+I've got a slipped disc, they found it on the MRI in the fall
+Are you open on Family Day?
+My hamstring cramps so bad at night it wakes me up
+I work as a paramedic and my shoulders are wrecked from lifting
+I'd like to book for my mother, she's eighty two and she wants to work on her balance so she doesn't fall
+Shoot, I forgot about my appointment this morning, will I get charged?
+I've been struggling with my posture, my upper back's just one big knot
+My surgeon says I should start breathing exercises and gentle stretching six weeks after the operation, that's next week
+It took my breath away when she pressed on that spot, but in a good way
+My first name's Anne with an e
+How do I stop my calf from tightening up on long runs?
+I ripped my Achilles two summers ago and it's never been the same
+Can I pay with e-transfer?
+Okay great, see you then
+These new shoes are killing my feet, I think I need insoles
+I've had a pacemaker since 2019, does that matter for the ultrasound machine?
+Yep, sounds good
+Nope
+I get this ache between my shoulder blades and round to my chest wall when I slouch, my doctor says it's muscular
+Do you have evening appointments?
+Two of my toes have been numb since my back surgery last year
+I tore my rotator cuff swinging a golf club and the surgery's booked for April, can I do some physio before that?
+My heart's set on Wednesday if you can squeeze me in
+I'm bleeding money on parking downtown, do you validate?
+What's the difference between physio and massage?
+I've got carpal tunnel and my hand's so weak I keep dropping my coffee mug
+My neck cracked and it felt so good, is that bad for me?
+Could you help me figure out which treatment I need?
+I had pneumonia over the winter and I'm still building my stamina back up
+Honestly my hips are screaming for help after all that sitting
+I have to reschedule, something came up at work
+My sister fell off a ladder last summer and broke her back, she's walking now but needs more physio
+Do you take Blue Cross?
+The outside of my thigh goes numb when I stand for a while
+I'm a hairdresser and by five o'clock my shoulders are dead
+It hurts to take a big stretch, right under my shoulder blade, I think I slept on it funny
+I'm scared to death of needles, so no acupuncture please
+My son broke his arm on the trampoline in June and his elbow won't straighten all the way
+How far ahead do I need to cancel?
+I was diagnosed with epilepsy years ago, it's well controlled, I just thought you should know
+She nearly killed me with those lunges but my glutes are way better, so same again please
+My knee locks up and then I can't bend it for a minute or two
+I'd like the ninety minute one
+I bruise really easily, so nothing too hard please
+I've been getting tension headaches every afternoon since I switched jobs
+My blood sugar's been good lately, but I have some nerve pain in my feet from the diabetes
+No, he's fine now, that was back in the spring
+I was in a fender bender a month ago, nobody got hurt badly, but I've still got whiplash
+Can I book for two people at once?
+My chest feels so much looser since she started working on my posture
+My hip replacement was eight weeks ago and I'm down to one cane
+I'd kill for an appointment before the holidays, is there a wait list?
+Do you have a hot tub or anything like that?
+I fell off a curb in the summer and rolled my ankle, and I've rolled it three more times since
+It's a sharp pain when I twist, otherwise it's just a dull ache
+My mum's got Parkinson's and she shuffles, would physio help her?
+I'm calling about my bill from last week
+My back seized up on Sunday while I was gardening, it's easing off now but I'd like to get it looked at
+I have a bit of arthritis in both hands and opening jars is a pain in the butt
+Do you have a cancellation list?
+I heard a pop in my knee at volleyball last week, the hospital did an X-ray and it's just the meniscus
+My partner says I talk too much, sorry, I'll let you ask the questions
+I sat on a plane for twelve hours and my lower back's been dead weight ever since
+Is Marcus still working there?
+My tongue's tied today, sorry, I meant Thursday not Tuesday
+I broke my elbow in the spring and I still can't reach behind my back
+I shocked myself with how weak my core is, that Pilates class was embarrassing
+Do you treat scoliosis in teenagers?
+I've had a frozen feeling down my shin since the ankle surgery in May, they said the nerve might take a year
+My heartburn's bad if I lie flat right after eating, so could I get a late morning time?
+Maybe, I'm not sure yet
+I've been told my pelvis has a tilt and that's why one hip takes all the pain
+I had a panic attack last month and my counsellor suggested massage for stress
+Hi, um, I'm just calling to see if you're taking new patients
+My stomach muscles split when I was pregnant and I want to work on closing the gap
+I'm recovering from a hip fracture, I'm home from the hospital since last Friday and they said to line up physio
+I've got shooting pains down my arm from my neck, my GP sent over a referral
+Can you email me the receipt?
+My feet are burning by the end of a shift, I'm a nurse
+No, I didn't hit my head, I just jarred my wrist when I slipped last week
+How much would a half hour be without insurance?
+My kid had an allergic reaction to the tape you guys used, just a little red patch, can you use something else?
+My shoulder blade sticks out like a wing and that whole arm feels weak, my doctor said to see a physio
+I had a blood clot in my leg three years ago, I'm off the medication now, is massage still safe?
+I'd rather be anywhere but the gym, but my trainer says my knees will fall apart if I quit
+I'm running ten minutes late, is that okay?
+I ache all over, I've got fibromyalgia and the cold weather makes it worse
+Do you have wheelchair access?
+My wrist's been weak ever since I had the pins taken out
+My hand shakes a bit when I write, it's an essential tremor, I've had it since my twenties
+I'd like to book with whoever did my neck last time, she had magic hands
+Is it normal for my head to ache a little after a neck treatment, like for an hour or so?
+I'm a firefighter and I need a return to work assessment for my knee
+I can't move my big toe very well, it's been stiff for ages
+The spelling is K O W A L S K I
+I stayed over at the hospital with my mother in law and slept in a chair, so now my neck's a disaster
+I got hurt at work in November and WorkSafe said I could pick my own clinic
+I crashed my mountain bike in the summer and my ribs still ache when I laugh
+What should I wear to the appointment?
+My calf is as tight as a drum and it burns a bit after the first five K
+I couldn't get out of bed yesterday, I thought I was dying, but it was just my back and I'm up and around today
+There's a knot by my collarbone and it hurts when I press on it, been there since I started rowing
+I can't stand the pain in my heel anymore, it's been six months
+My phone's dying so can you be quick?
+Do you do sports massage for a whole team? We've got about twelve girls
+I had Bell's palsy last year and one side of my face is still a bit weak, is there physio for that?
+My jaw's so tight I get earaches, the dentist says I grind my teeth
+The first of March, please, any time after lunch
+All right, thanks for your help, bye

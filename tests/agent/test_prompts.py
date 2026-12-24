@@ -6,13 +6,14 @@ import re
 
 import pytest
 
-from duplex.agent.claims import is_completion_claim
+from duplex.agent.claims import UNCONFIRMED_CLAIM_TEXT, is_completion_claim
 from duplex.agent.prompts import (
     DISCLOSURE_TEXT,
     EMERGENCY_TEXT,
     FILLER_TEXT,
     NO_REPLY_TEXT,
     RECORDING_NOTICE,
+    fixed_texts,
     system_prompt,
 )
 
@@ -209,3 +210,28 @@ def test_system_prompt_shows_a_move() -> None:
 def test_system_prompt_takes_the_price_from_the_search() -> None:
     assert "about_service" in PROMPT
     assert "get_services" in PROMPT[PROMPT.index("# Facts") : PROMPT.index("# Tools")]
+
+
+def test_the_english_fixed_sentences_are_the_constants() -> None:
+    texts = fixed_texts()
+    assert texts.disclosure == DISCLOSURE_TEXT
+    assert texts.filler == FILLER_TEXT
+    assert texts.no_reply == NO_REPLY_TEXT
+    assert texts.emergency == EMERGENCY_TEXT
+    assert texts.recording_notice == RECORDING_NOTICE
+    assert texts.unconfirmed_claim == UNCONFIRMED_CLAIM_TEXT
+    assert fixed_texts("en-US") == fixed_texts("de") == texts
+
+
+def test_the_french_caller_hears_that_this_is_an_ai_first() -> None:
+    texts = fixed_texts("fr")
+    assert fixed_texts("fr-CA") == texts
+    assert "assistante IA" in texts.disclosure
+    assert "fictive" in texts.disclosure
+    assert texts.disclosure.endswith("?")
+
+
+def test_the_french_emergency_text_sends_the_caller_to_emergency_services() -> None:
+    text = fixed_texts("fr").emergency
+    for part in ("Raccrochez", "911", "urgence", "conseil médical"):
+        assert part in text

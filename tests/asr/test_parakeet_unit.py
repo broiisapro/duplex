@@ -198,6 +198,28 @@ async def test_audio_pushed_during_the_final_belongs_to_the_next_turn() -> None:
     await asyncio.wait_for(task, timeout=1.0)
 
 
+@pytest.mark.parametrize(
+    ("heard", "language"),
+    [("We open at nine.", "en"), ("C'est pour mardi matin.", "fr"), ("Mm-hmm.", None)],
+)
+async def test_the_final_carries_the_language_of_its_words(heard: str, language: str) -> None:
+    class Hears(StubParakeetASR):
+        def _transcribe_blocking(self, *_: object) -> str:
+            return heard
+
+    engine = Hears()
+    stream = engine.open("s1")
+    task, received = await start_consumer(stream)
+    for frame in silence_frames(15):
+        await stream.push(frame)
+    await settle_until(lambda: len(received) == 1)
+    assert (await stream.finalize()).language == language
+    assert received[0].language is None, "a partial is too short to tell"
+    await stream.aclose()
+    await task
+    await engine.aclose()
+
+
 async def test_finalize_without_audio_returns_an_empty_final() -> None:
     engine = StubParakeetASR()
     stream = engine.open("s1")

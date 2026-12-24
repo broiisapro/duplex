@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -177,16 +178,37 @@ async def _set_up_phone(settings: Settings) -> None:
 
 @contextlib.asynccontextmanager
 async def _phone_calls(manager: SessionManager, settings: Settings) -> AsyncIterator[None]:
-    """Answer phone calls while the API runs."""
+    """Answer phone calls while the API runs.
+
+    With ``SIP_ADDRESS`` set, phones in the local network can call, and their
+    apps want to log in first.
+    """
     from duplex.core.clock import MonotonicClock
     from duplex.server.phone import PHONE_NAME, phone_host
+    from duplex.server.phone_login import accept_logins
     from duplex.server.room_host import LiveKitRooms
     from duplex.server.tokens import LiveKitCredentials
 
-    async with LiveKitRooms(LiveKitCredentials.from_settings(settings)) as rooms:
+    address = os.environ.get("SIP_ADDRESS", "")
+    login_port = int(os.environ.get("SIP_LOGIN_PORT") or 5070)
+    async with contextlib.AsyncExitStack() as stack:
+        if address:
+            try:
+                await stack.enter_async_context(accept_logins(address, login_port))
+            except OSError as error:
+                typer.echo(
+                    f"duplex serve: can't use {address}:{login_port} for phones "
+                    f"({error.strerror}); is SIP_ADDRESS this computer's address?",
+                    err=True,
+                )
+                raise typer.Exit(1) from error
+            typer.echo(f"duplex serve: phones log in at {address}:{login_port}")
+        rooms = await stack.enter_async_context(
+            LiveKitRooms(LiveKitCredentials.from_settings(settings))
+        )
         host = phone_host(manager, rooms, MonotonicClock(), say=typer.echo)
         answering = asyncio.create_task(host.run(), name="duplex-phone")
-        typer.echo(f"duplex serve: answering calls to sip:{PHONE_NAME}@<address>")
+        typer.echo(f"duplex serve: answering calls to sip:{PHONE_NAME}@{address or '127.0.0.1'}")
         try:
             yield
         finally:

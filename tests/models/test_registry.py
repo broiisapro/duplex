@@ -317,10 +317,11 @@ def test_cli_path_prints_the_model_directory(
 def test_committed_lock_is_well_formed() -> None:
     lock = load_lock(DEFAULT_LOCK_PATH)
     assert lock.version == 1
-    assert set(lock.profiles) == {"ci", "local", "full"}
+    assert set(lock.profiles) == {"ci", "local", "full", "s2s"}
     assert lock.profiles["ci"] == ("silero-vad", "smart-turn")
     assert len(lock.profiles["local"]) == 5
     assert len(lock.profiles["full"]) == 7
+    assert lock.profiles["s2s"] == ("moshi",)
     for model in lock.models:
         assert len(model.revision) == 40, model.name
         assert all(character in "0123456789abcdef" for character in model.revision), model.name

@@ -25,6 +25,8 @@ from typing import Final, Literal
 
 from duplex.asr.normalize import normalize_en
 from duplex.tools.answers import Change, agrees, says_it_works
+from duplex.tools.emergencies import is_emergency
+from duplex.tools.guardrails_fr import classify_french
 from duplex.tools.registry import TOOL_NAMES
 
 __all__ = [
@@ -490,7 +492,8 @@ def classify_user_text(text: str) -> GuardrailKind | None:
     business (booking, hours, parking, symptoms offered as context) is ``None``.
     """
     lowered = _normalized(text)
-    if _has_any(lowered, _EMERGENCY_PHRASES):
+    french = classify_french(text)
+    if _has_any(lowered, _EMERGENCY_PHRASES) or is_emergency(text) or french == "emergency":
         return "emergency"
     if _has_any(lowered, _MEDICAL_PHRASES):
         return "medical"
@@ -498,4 +501,4 @@ def classify_user_text(text: str) -> GuardrailKind | None:
         return "medical"
     if _has_any(lowered, _OFF_DOMAIN_PHRASES):
         return "off_domain"
-    return None
+    return french

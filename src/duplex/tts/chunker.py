@@ -80,6 +80,15 @@ _ALWAYS_ABBREVIATIONS: Final = frozenset(
         "i.e",
         "a.m",
         "p.m",
+        # French
+        "dre",
+        "boul",
+        "av",
+        "bur",
+        "tél",
+        "p",
+        "ex",
+        "c.-à-d",
     }
 )
 
@@ -106,7 +115,27 @@ _ABBREVIATIONS_BEFORE_NUMBER: Final = frozenset(
 
 # Words that continue a number that was split on whitespace ("3:30 pm",
 # "$85 a month").  Only used to protect a boundary between two tokens.
-_NUMBER_FOLLOWERS: Final = frozenset({"am", "pm", "a.m", "p.m", "o'clock"})
+_NUMBER_FOLLOWERS: Final = frozenset({"am", "pm", "a.m", "p.m", "o'clock"}) | frozenset(
+    # French writes "14 h 30", "85 $", "15 %" and "3 mars".
+    [
+        "h",
+        "$",
+        "%",
+        "min",
+        "janvier",
+        "février",
+        "mars",
+        "avril",
+        "mai",
+        "juin",
+        "juillet",
+        "août",
+        "septembre",
+        "octobre",
+        "novembre",
+        "décembre",
+    ]
+)
 
 # Characters that may appear between a word and its trailing period.
 _TOKEN_CHARS: Final = frozenset(".'")
@@ -164,10 +193,12 @@ def _pair_protected(prev: str, nxt: str) -> bool:
         return True
     if kind == "before_number":
         return nxt[:1].isdigit()
+    if prev == "h" and _is_number_like(nxt):  # "14 h" + "30"
+        return True
     if _is_number_like(prev):
         if _is_number_like(nxt):
             return True
-        if nxt.strip("\"'()[]").lower() in _NUMBER_FOLLOWERS:
+        if nxt.strip("\"'()[],.;:!?").lower() in _NUMBER_FOLLOWERS:
             return True
     return False
 
@@ -180,7 +211,7 @@ def _could_protect_with_next(prev: str) -> bool:
     """
     if _abbrev_kind(prev) != "none":
         return True
-    return _is_number_like(prev)
+    return prev == "h" or _is_number_like(prev)
 
 
 class SentenceChunker:
