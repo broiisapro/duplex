@@ -18,10 +18,11 @@ that is plausibly clinic business classifies as ``None`` (allowed).
 
 from __future__ import annotations
 
+import copy
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, Self
 
 from duplex.asr.normalize import normalize_en
 from duplex.tools.answers import Change, agrees, says_it_works
@@ -106,10 +107,21 @@ class ToolPolicy:
     """The session's confirmation gate (one instance per session)."""
 
     def __init__(self, language: str = "en") -> None:
-        self._french = language.lower().split("-")[0] == "fr"
+        self._french = _is_french(language)
         self._proposals: dict[str, tuple[str, str]] = {}
         self._confirmed: dict[tuple[str, Change, str], ConfirmedChange] = {}
         self._done: set[str] = set()
+
+    def speaking(self, language: str) -> Self:
+        """This gate for another language, with the same open proposals and changes.
+
+        With "fr" it takes read-backs in both languages, so a proposal that was read
+        back in English can be confirmed with "oui". An English one asks again after
+        a French read-back.
+        """
+        other = copy.copy(self)
+        other._french = _is_french(language)
+        return other
 
     @property
     def confirmed(self) -> tuple[ConfirmedChange, ...]:
@@ -324,6 +336,10 @@ class ToolPolicy:
             kind, essentials[0], _change(essentials), "" if date is None else date[1]
         )
         self._confirmed[(done.service, done.change, done.date)] = done
+
+
+def _is_french(language: str) -> bool:
+    return language.lower().split("-")[0] == "fr"
 
 
 def _summary_essentials(summary: str) -> _Essentials | None:
