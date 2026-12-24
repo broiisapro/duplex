@@ -18,8 +18,8 @@ from duplex.audio.levels import windowed_dbfs
 from duplex.core.cancel import CancelToken
 from duplex.models.host import ModelHost
 from duplex.models.registry import registry_from_env
-from duplex.tts import voice_for
 from duplex.testing.fakes import FakeTTS
+from duplex.tts import voice_for
 from duplex.tts.kokoro_mlx import DEFAULT_ALLOWLIST_PATH, KokoroTTS, load_allowlist
 
 FIXTURE_TEXT = "I'd like to book an appointment."
