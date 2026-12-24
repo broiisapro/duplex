@@ -9,7 +9,9 @@ per-turn latency table (the summary carries only per-scenario percentiles).
 
 :func:`readme_table` renders the README "Numbers" table from ``summary.json``
 against the Phase 1 gates, rounding against the reader (a maximum gate is
-rounded up, a minimum gate down).  :func:`latency_creep_warnings` flags a
+rounded up, a minimum gate down); :func:`load_asr_bench` reads an ``asr-bench``
+result so that the table can carry the LibriSpeech word error rate as well.
+:func:`latency_creep_warnings` flags a
 scenario whose per-turn voice-to-voice p50 rises by more than 20 ms per caller
 turn over at least six turns.
 
@@ -37,6 +39,7 @@ from duplex.schemas.eval_summary import (
     StagesMs,
 )
 from duplex.schemas.scenario import Scenario, ScenarioFamily
+from duplex_eval.asr_bench import ASR_BENCH_FORMAT, DEFAULT_MAX_WER
 from duplex_eval.check import load_thresholds
 from duplex_eval.metrics import (
     CallMetrics,
@@ -51,9 +54,12 @@ from duplex_eval.records import CallRecord, RunMeta, save_calls
 __all__ = [
     "CREEP_MIN_TURNS",
     "CREEP_THRESHOLD_MS_PER_TURN",
+    "LIBRISPEECH",
+    "AsrBenchRow",
     "RunPaths",
     "compute_summary",
     "latency_creep_warnings",
+    "load_asr_bench",
     "load_summary",
     "readme_table",
     "render_markdown",
@@ -70,6 +76,9 @@ CREEP_MIN_TURNS: Final = 6
 PHASE1_THRESHOLDS: Final = (
     Path(__file__).resolve().parents[2] / "evals" / "thresholds" / "phase1.toml"
 )
+
+#: The only dataset whose word error rate the README table quotes.
+LIBRISPEECH: Final = "librispeech-test-clean"
 
 #: Stage names the PRD's latency budget breaks down (FR-1.26), in order.
 STAGE_NAMES: tuple[str, ...] = (
@@ -532,9 +541,51 @@ def _load_average_note(load_avg: Sequence[float]) -> str:
     return f"load average {triple(load_avg[:3])} (1/5/15 min)"
 
 
+@dataclass(frozen=True)
+class AsrBenchRow:
+    """What the README quotes from one LibriSpeech ``asr-bench`` result."""
+
+    wer: float
+    n: int
+    seed: int
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def load_asr_bench(path: Path) -> AsrBenchRow:
+    """Read the result JSON written by ``duplex-eval asr-bench``.
+
+    Raises :class:`ValueError` for anything that must not reach the README: a
+    file of another kind, a benchmark of another dataset, or a missing or
+    impossible number.
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("format") != ASR_BENCH_FORMAT:
+        msg = f"{path}: not an asr-bench result"
+        raise ValueError(msg)
+    if data.get("dataset") != LIBRISPEECH:
+        msg = f"{path}: the README row needs {LIBRISPEECH} (got {data.get('dataset')!r})"
+        raise ValueError(msg)
+    wer, n, seed = data.get("wer"), data.get("n"), data.get("seed")
+    if not (isinstance(wer, float) or _is_int(wer)) or not math.isfinite(wer) or wer < 0:
+        msg = f"{path}: wer must be a number of at least 0 (got {wer!r})"
+        raise ValueError(msg)
+    if not _is_int(n) or n < 1:
+        msg = f"{path}: n must be a positive whole number (got {n!r})"
+        raise ValueError(msg)
+    if not _is_int(seed):
+        msg = f"{path}: seed must be a whole number (got {seed!r})"
+        raise ValueError(msg)
+    return AsrBenchRow(wer=float(wer), n=n, seed=seed)
+
+
 def readme_table(
     summary: EvalSummary,
     thresholds: Mapping[str, Any] | None = None,
+    *,
+    asr_bench: AsrBenchRow | None = None,
 ) -> str:
     """The README "Numbers" table: metric, value and gate, from ``summary.json``.
 
@@ -542,7 +593,9 @@ def readme_table(
     1199.96 ms p50 shows as 1200.0 ms, never 1199.9 ms) and a minimum gate down
     (79.99% success shows as 79.9%, never 80.0%).  The footnote carries the run
     id, git SHA and load average; the data is exactly ``summary.json``, not a
-    re-computation.
+    re-computation.  ``asr_bench`` adds one row after the callers' word error
+    rate, always against the project's LibriSpeech limit rather than whatever
+    ``--max-wer`` that benchmark ran with.
     """
     limits: Mapping[str, Any] = (
         thresholds if thresholds is not None else load_thresholds(PHASE1_THRESHOLDS)
@@ -560,6 +613,16 @@ def readme_table(
                 _display_value(_readme_value(summary, name), unit, comparison),
                 _display_gate(limit, unit, comparison),
             ]
+        )
+    if asr_bench is not None:
+        after = next(i for i, (_, name, _) in enumerate(_README_ROWS) if name == "caller_wer")
+        rows.insert(
+            after + 1,
+            [
+                f"LibriSpeech WER ({asr_bench.n} clips, seed {asr_bench.seed})",
+                _display_value(asr_bench.wer, "rate", "max"),
+                _display_gate(DEFAULT_MAX_WER, "rate", "max"),
+            ],
         )
     lines = _table(["Metric", "Value", "Gate"], rows)
     lines.extend(
