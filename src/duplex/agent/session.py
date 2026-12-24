@@ -136,6 +136,8 @@ logger = logging.getLogger(__name__)
 
 #: Internal bounded-queue capacities; drops are counted, never silent.
 OUTBOX_CAPACITY: Final = 256
+#: How long a closing session waits for its last messages to be sent.
+LAST_MESSAGES_MS: Final = 200
 ASR_QUEUE_CAPACITY: Final = 16
 EOT_QUEUE_CAPACITY: Final = 16
 CLIENT_QUEUE_CAPACITY: Final = 16
@@ -366,6 +368,7 @@ class AgentSession:
         #: Caller turns made only of backchannels so far: speech start -> last end.
         self._backchannel_turns: dict[int, int] = {}
         self._end_call_requested = False
+        self._sender_task: asyncio.Task[None] | None = None
         self._notice_tasks: set[asyncio.Task[None]] = set()
         #: The recording notice was cut off and has to be spoken again.
         self._notice_due = False
@@ -443,7 +446,7 @@ class AgentSession:
             try:
                 await self._transport.start()
                 self._asr_stream = self._asr.open(self._config.session_id)
-                group.create_task(self._sender_loop(), name="duplex-events")
+                self._sender_task = group.create_task(self._sender_loop(), name="duplex-events")
                 group.create_task(self._asr_loop(), name="duplex-asr")
                 group.create_task(self._client_loop(), name="duplex-client")
                 group.create_task(self._eot_loop(), name="duplex-eot")
@@ -1735,11 +1738,18 @@ class AgentSession:
             with contextlib.suppress(asyncio.CancelledError):
                 await notice
         self._notice_tasks.clear()
+        # A closed transport drops what it is sent, so the last messages go
+        # first: without session.end the caller waits for nothing.
+        self._post(self._outbox, None, "dropped_events")
+        sender = self._sender_task
+        if sender is not None:
+            await self._ends_within(sender, LAST_MESSAGES_MS)
         with contextlib.suppress(Exception):
             await self._transport.close()
+        if sender is not None:
+            sender.cancel()  # a dead connection must not keep the session open
         with contextlib.suppress(Exception):
             await self._playback.aclose()
-        self._post(self._outbox, None, "dropped_events")
         self._machine.handle("session_closed", self._clock.now_ns())
         try:
             self._tracer.close(session_end_reason=self._closing_reason)
