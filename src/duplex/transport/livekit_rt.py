@@ -261,7 +261,11 @@ class LiveKitTransport:
         await room.connect(self._url, self._token)
 
         source = rtc.AudioSource(_OUTBOUND_RATE, 1, queue_size_ms=SDK_QUEUE_MS, loop=loop)
-        track = rtc.LocalAudioTrack.create_audio_track("duplex-agent", source)
+        # In a thread: with several calls running it can block for 0.2 s, and that
+        # is all the sound the other calls have buffered.
+        track = await asyncio.to_thread(
+            rtc.LocalAudioTrack.create_audio_track, "duplex-agent", source
+        )
         options = rtc.TrackPublishOptions()
         options.source = rtc.TrackSource.SOURCE_MICROPHONE
         await room.local_participant.publish_track(track, options)
