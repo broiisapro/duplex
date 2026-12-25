@@ -12,6 +12,7 @@ import asyncio
 import random
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -562,3 +563,102 @@ async def test_fuzz_1000_seeded_sequences() -> None:
         assert anchors == sorted(set(anchors)), f"seed {seed}: anchors {anchors}"
         decided = [decision.decided_ns for decision in results]
         assert decided == sorted(decided), f"seed {seed}: decided {decided}"
+
+
+# -- asking the detector a second time ----------------------------------------
+
+TWICE = EndpointerConfig(eot_recheck_ms=400, p_complete_first=0.7)
+
+
+async def _silence_after_speech(
+    endpoint: Endpointer, clock: FakeClock
+) -> tuple[asyncio.Task[EndOfTurn], int]:
+    """Say 200 ms, stop, and bring the clock to the end of the speech."""
+    consumer = asyncio.create_task(endpoint.next_end_of_turn())
+    frames = _frames(10)
+    _start_turn(endpoint, frames, at=2)
+    speech_end_ns = frames[9].t_mono_ns  # 180 ms
+    endpoint.on_vad(SpeechEnd(t_mono_ns=speech_end_ns))
+    await _settle(clock)
+    await _advance(clock, 180)
+    return consumer, speech_end_ns
+
+
+@pytest.mark.parametrize(
+    ("answers", "waited_ms", "reason", "asked"),
+    [
+        ([0.7], 200, "semantic", 1),
+        ([0.69, 0.5], 400, "semantic", 2),
+        ([0.1, 0.9], 400, "semantic", 2),
+        ([0.69, 0.49], 1500, "cap", 2),
+    ],
+)
+async def test_an_unsure_detector_is_asked_once_more(
+    answers: list[float], waited_ms: int, reason: str, asked: int
+) -> None:
+    clock = FakeClock()
+    detector = FakeTurnDetector(answers)
+    consumer, speech_end_ns = await _silence_after_speech(Endpointer(detector, clock, TWICE), clock)
+    for _ in range(waited_ms // 20):
+        assert not consumer.done()
+        await _advance(clock, 20)
+    decision = await asyncio.wait_for(consumer, timeout=1.0)
+    assert decision.reason == reason
+    assert decision.p_complete == pytest.approx(answers[-1])
+    assert decision.decided_ns == speech_end_ns + waited_ms * 1_000_000
+    assert len(detector.calls) == asked
+    assert decision.detector_start_ns == speech_end_ns + (200 if asked == 1 else 400) * 1_000_000
+
+
+async def test_speech_between_the_two_questions_goes_on_with_the_turn() -> None:
+    clock = FakeClock()
+    detector = FakeTurnDetector([0.6, 0.9])
+    endpoint = Endpointer(detector, clock, TWICE)
+    consumer, speech_end_ns = await _silence_after_speech(endpoint, clock)
+    await _advance(clock, 300)
+    assert len(detector.calls) == 1
+    endpoint.on_vad(SpeechStart(t_mono_ns=speech_end_ns + 300_000_000))
+    await _advance(clock, 1500)
+    assert not consumer.done()
+    assert len(detector.calls) == 1  # nothing is asked while the caller speaks
+    second_end_ns = clock.now_ns()
+    endpoint.on_vad(SpeechEnd(t_mono_ns=second_end_ns))
+    await _settle(clock)
+    await _advance(clock, 200)
+    decision = await asyncio.wait_for(consumer, timeout=1.0)
+    assert decision.speech_end_ns == second_end_ns
+
+
+async def test_a_detector_that_failed_gets_a_second_chance() -> None:
+    class FailsOnce(FakeTurnDetector):
+        async def p_complete(self, audio_16k: Any) -> float:
+            answer = await super().p_complete(audio_16k)
+            if len(self.calls) == 1:
+                raise RuntimeError("busy")
+            return answer
+
+    clock = FakeClock()
+    consumer, speech_end_ns = await _silence_after_speech(
+        Endpointer(FailsOnce([0.9, 0.9]), clock, TWICE), clock
+    )
+    await _advance(clock, 200)
+    assert not consumer.done()
+    await _advance(clock, 200)
+    decision = await asyncio.wait_for(consumer, timeout=1.0)
+    assert decision.decided_ns == speech_end_ns + 400_000_000
+
+
+@pytest.mark.parametrize(
+    ("changes", "name"),
+    [
+        ({"eot_recheck_ms": 200}, "eot_recheck_ms"),
+        ({"eot_recheck_ms": 1500}, "eot_recheck_ms"),
+        ({"eot_recheck_ms": -1}, "eot_recheck_ms"),
+        ({"p_complete_first": 1.1}, "p_complete_first"),
+    ],
+)
+def test_the_second_question_must_fit_between_the_first_and_the_cap(
+    changes: dict[str, Any], name: str
+) -> None:
+    with pytest.raises(ValueError, match=name):
+        EndpointerConfig(**changes)

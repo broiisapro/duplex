@@ -29,9 +29,14 @@ min_speech_ms = 90
 min_silence_ms = 200
 
 [endpointer]
-# Wait 200 ms of silence, then ask Smart Turn; hard cap 1,500 ms.
+# Wait 200 ms of silence, then ask Smart Turn, and once more after 400 ms if it
+# wasn't sure; hard cap 1,500 ms.
 # eot_silence_ms: silence before the first Smart Turn call (>= 0).
 # p_complete_threshold: P(complete) at or above which the turn commits (0..1).
+# eot_recheck_ms: silence before the second Smart Turn call, between
+#   eot_silence_ms and max_silence_ms; 0 asks only once.
+# p_complete_first: P(complete) the first call has to reach when there is a
+#   second one (0..1). The second one has to reach p_complete_threshold.
 # max_silence_ms: hard cap on total silence before committing (>= eot_silence_ms).
 # max_detector_audio_s: the newest audio the detector sees (positive; the
 #   Smart Turn window is 8 s).
@@ -40,6 +45,8 @@ min_silence_ms = 200
 # mode: "semantic" (Smart Turn) or "silence" (fixed timeout).
 eot_silence_ms = 200
 p_complete_threshold = 0.5
+eot_recheck_ms = 400
+p_complete_first = 0.7
 max_silence_ms = 1500
 max_detector_audio_s = 8.0
 pre_roll_ms = 200

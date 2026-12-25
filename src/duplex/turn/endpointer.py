@@ -9,7 +9,8 @@ All timing comes from the injected :class:`~duplex.core.clock.Clock`, so tests
 drive the whole decision process with a :class:`~duplex.core.clock.FakeClock`:
 the driver waits for ``speech_end + eot_silence_ms``, asks the detector for
 P(complete) on the last ``max_detector_audio_s`` of the turn, and commits
-either semantically (``reason="semantic"``), at the hard cap
+either semantically (``reason="semantic"``), when it is asked again at
+``eot_recheck_ms`` (also ``"semantic"``), at the hard cap
 (``reason="cap"``) or — in ``"silence"`` mode, the ``--eot silence`` baseline —
 after ``silence_only_ms`` without ever calling the detector
 (``reason="silence"``). A newer VAD event cancels a pending decision and the
@@ -48,6 +49,10 @@ class EndpointerConfig:
 
     eot_silence_ms: int = 200
     p_complete_threshold: float = 0.5
+    #: Silence before the detector is asked a second time; 0 asks only once.
+    eot_recheck_ms: int = 0
+    #: What the first answer has to reach when there will be a second one.
+    p_complete_first: float = 0.7
     max_silence_ms: int = 1500
     max_detector_audio_s: float = 8.0
     pre_roll_ms: int = 200
@@ -60,6 +65,17 @@ class EndpointerConfig:
             raise ValueError(msg)
         if not 0.0 <= self.p_complete_threshold <= 1.0:
             msg = f"p_complete_threshold must be in [0, 1] (got {self.p_complete_threshold})"
+            raise ValueError(msg)
+        if not 0.0 <= self.p_complete_first <= 1.0:
+            msg = f"p_complete_first must be in [0, 1] (got {self.p_complete_first})"
+            raise ValueError(msg)
+        if self.eot_recheck_ms and not (
+            self.eot_silence_ms < self.eot_recheck_ms < self.max_silence_ms
+        ):
+            msg = (
+                "eot_recheck_ms must be 0 or lie between eot_silence_ms and max_silence_ms "
+                f"(got {self.eot_recheck_ms}, {self.eot_silence_ms} and {self.max_silence_ms})"
+            )
             raise ValueError(msg)
         for name, value in (
             ("eot_silence_ms", self.eot_silence_ms),
@@ -120,7 +136,15 @@ class Endpointer:
         self.detector = detector
         self.clock = clock
         self.config = config
-        self._eot_silence_ns = config.eot_silence_ms * _NS_PER_MS
+        #: When to ask the detector, and what its answer has to reach.
+        self._questions = [(config.eot_silence_ms * _NS_PER_MS, config.p_complete_threshold)]
+        if config.eot_recheck_ms:
+            # After a short line the detector is often unsure at first and sure
+            # a moment later. Asked only once, such a line waits for the cap.
+            self._questions = [
+                (config.eot_silence_ms * _NS_PER_MS, config.p_complete_first),
+                (config.eot_recheck_ms * _NS_PER_MS, config.p_complete_threshold),
+            ]
         self._max_silence_ns = config.max_silence_ms * _NS_PER_MS
         self._silence_only_ns = config.silence_only_ms * _NS_PER_MS
         self._pre_roll_limit_samples = SAMPLE_RATE * config.pre_roll_ms // 1000
@@ -217,17 +241,18 @@ class Endpointer:
                     continue
                 return self._commit("silence", None, anchor)
 
-            if await self._wait_or_change(anchor + self._eot_silence_ns, revision):
-                continue
-            if self._revision != revision:
-                continue
-
             cap = anchor + self._max_silence_ns
-            probability = await self._ask_detector(cap, revision)
+            probability: float | None = None
+            for silence_ns, threshold in self._questions:
+                if await self._wait_or_change(anchor + silence_ns, revision):
+                    break
+                probability = await self._ask_detector(cap, revision)
+                if self._revision != revision:
+                    break
+                if probability is not None and probability >= threshold:
+                    return self._commit("semantic", probability, anchor)
             if self._revision != revision:
                 continue
-            if probability is not None and probability >= self.config.p_complete_threshold:
-                return self._commit("semantic", probability, anchor)
             if self.clock.now_ns() < cap and await self._wait_or_change(cap, revision):
                 continue
             if self._revision != revision:
