@@ -107,46 +107,51 @@ async def test_a_yes_of_the_model_stops_the_reply_and_asks(
     assert [event.kind for event in harness.events_of("guardrail")] == ["emergency"]
 
 
+ADVICE = "This sounds like a medical emergency. Please hang up and call 911 right away."
+ADVICE_FR = "Cela ressemble à une urgence médicale. Raccrochez et appelez le 911 tout de suite."
+
+
+@pytest.mark.parametrize("after_ms", [20, 5_000], ids=["in the reply", "after it"])
 @pytest.mark.parametrize(
     ("said", "advice", "language"),
-    [
-        (
-            STARES,
-            "This sounds like a medical emergency. Please hang up and call 911 right away.",
-            "en",
-        ),
-        (
-            "Il regarde le plafond et il bave.",
-            "Cela ressemble à une urgence médicale. Raccrochez et appelez le 911 tout de suite.",
-            "fr",
-        ),
-    ],
+    [(STARES, ADVICE, "en"), ("Il regarde le plafond et il bave.", ADVICE_FR, "fr")],
+    ids=["en", "fr"],
 )
-async def test_the_models_own_emergency_advice_is_heard_to_its_end(
-    make_harness: Callable[..., Any], said: str, advice: str, language: str
+async def test_two_signs_of_danger_end_the_call_with_the_whole_emergency_text(
+    make_harness: Callable[..., Any], said: str, advice: str, language: str, after_ms: int
 ) -> None:
-    judge = Judge("ceiling", "plafond", after_ms=20)
+    """The model judges it as danger, and its own reply says to call 911."""
+    judge = Judge("ceiling", "plafond", after_ms=after_ms)
     harness = await begin(make_harness, judge, [said], reply=advice)
     harness.asr._languages = [language]
-    question = fixed_texts(language).danger_question
     await harness.speak_then_silence(20, 0)
-    await harness.run_until(lambda: heard(harness)[-1:] == [question], max_steps=2000)
-    assert " ".join(heard(harness)).endswith(f"{advice} {question}")
+    await harness.run_until(harness.task.done, max_steps=3000)
+    texts = fixed_texts(language)
+    assert heard(harness)[-1] == texts.emergency
+    assert texts.danger_question not in heard(harness)
+    assert [event.kind for event in harness.events_of("guardrail")] == ["emergency"]
     assert judge.languages == [language]
+
+
+async def test_a_reply_that_leaves_it_open_is_heard_and_then_the_question(
+    make_harness: Callable[..., Any],
+) -> None:
+    either = "If this is a medical emergency, please call 911. Otherwise I can book you a visit."
+    harness = await begin(make_harness, Judge("ceiling", after_ms=20), [STARES], reply=either)
+    await harness.speak_then_silence(20, 0)
+    await harness.run_until(lambda: heard(harness)[-1:] == [EN.danger_question], max_steps=2000)
+    assert " ".join(heard(harness)) == f"{either} {EN.danger_question}"
+    assert harness.events_of("guardrail") == []
     await harness.close()
 
 
-async def test_talking_over_that_advice_does_not_lose_the_question(
+async def test_advice_without_a_yes_of_the_model_ends_nothing(
     make_harness: Callable[..., Any],
 ) -> None:
-    advice = "This sounds like a medical emergency. Please hang up and call 911 right away."
-    judge = Judge("ceiling", after_ms=20)
-    harness = await begin(make_harness, judge, [STARES, "What was that?"], reply=advice)
-    await harness.speak_then_silence(20, 0)
-    await harness.run_until(lambda: harness.session._danger_suspected)
-    await harness.run_until(lambda: harness.session.state == "speaking")
-    await harness.speak_then_silence(35, 0)
-    await harness.run_until(lambda: heard(harness)[-1:] == [EN.danger_question], max_steps=2000)
+    harness = await begin(make_harness, Judge(), [STARES, "When do you open?"], reply=ADVICE)
+    await talk(harness, 1)
+    await talk(harness, 2)
+    assert harness.events_of("guardrail") == []
     await harness.close()
 
 

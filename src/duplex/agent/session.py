@@ -149,8 +149,12 @@ LAST_MESSAGES_MS: Final = 200
 #: The model itself tells the caller to get help. The first sentence often only
 #: says that it's an emergency, and the number comes in the next one.
 _EMERGENCY_ADVICE: Final = re.compile(
-    r"\b(?:911|nine one one|emergency|emergencies|urgences?)\b", re.IGNORECASE
+    r"\b(?:911|nine one one|hang up|raccrochez|medical emergency|urgence médicale"
+    r"|(?:sounds like|this is|it's) an emergency|c'est une urgence)\b",
+    re.IGNORECASE,
 )
+#: "If this is an emergency, call 911" leaves open whether it is one.
+_ONLY_IF: Final = re.compile(r"\b(?:if|unless|in case|si|au cas)\b|\bs'il", re.IGNORECASE)
 ASR_QUEUE_CAPACITY: Final = 16
 EOT_QUEUE_CAPACITY: Final = 16
 CLIENT_QUEUE_CAPACITY: Final = 16
@@ -1384,17 +1388,23 @@ class AgentSession:
 
         While the caller speaks, the end of their turn brings the question. A
         reply after a confirmed change is heard first: the caller has to know
-        that they are booked. So is one in which the model already tells them to
-        call 911.
+        that they are booked. A reply that already tells them to get help gives
+        way to the emergency text, which is always complete, and ends the call.
         """
         if not self._danger_suspected or self._closing_event.is_set():
             return
         if self._bargein is not None or self._endpointer.in_turn:
             return
+        reply = self._history.previous_agent_text_played()
         if self._turn_task is not None and not self._turn_task.done():
-            if self._confirmed_in_turn or _EMERGENCY_ADVICE.search(self._history.current_text()):
+            reply = self._history.current_text()
+            advice = _EMERGENCY_ADVICE.search(reply) is not None
+            if self._confirmed_in_turn or (advice and _ONLY_IF.search(reply)):
                 return  # asked when it has finished
             await self._interrupt_active_turn("danger")
+        if _EMERGENCY_ADVICE.search(reply) and not _ONLY_IF.search(reply):
+            await self._end_with_the_emergency_text()
+            return
         self._may_ask_again = True
         await self._ask_about_danger(self._machine.turn_id, second_try=True)
 
@@ -1430,9 +1440,14 @@ class AgentSession:
             self._start_waiting_for_the_answer()
             return
         self._danger_task = None
+        logger.info("session %s: nobody answered; treating it as an emergency", self.session_id)
+        await self._end_with_the_emergency_text()
+
+    async def _end_with_the_emergency_text(self) -> None:
+        """Say it in the turn that was already answered, and end the call."""
+        self._danger_suspected = False
         self._emergency = True
         turn_id = self._machine.turn_id
-        logger.info("session %s: nobody answered; treating it as an emergency", self.session_id)
         self._emit(
             GuardrailEvent(session_id=self.session_id, seq=self._next_seq(), kind="emergency")
         )
