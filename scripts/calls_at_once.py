@@ -25,10 +25,10 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import IO, Any, Final
 
 from duplex.config_ports import port_base_from_env, resolve_ports
 from duplex_eval.official import Machine, ServiceError, SystemMachine
@@ -152,6 +152,25 @@ def _finished(out: Path) -> dict[str, Any]:
     return {}
 
 
+@contextlib.contextmanager
+def hears_interrupt() -> Iterator[None]:
+    """What is started in here can be stopped with SIGINT.
+
+    A script that starts a command with ``&`` makes it ignore SIGINT, so that a
+    Ctrl-C reaches only what runs in front. Everything the command starts would
+    ignore it too, also when it comes from ``_stop``.
+    """
+    before = signal.getsignal(signal.SIGINT)
+    if before is not signal.SIG_IGN:
+        yield
+        return
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
 def _stop(process: subprocess.Popen[bytes]) -> None:
     """Stop the calls as Ctrl-C would, so that they hang up first."""
     if process.poll() is not None:
@@ -270,11 +289,16 @@ def run(
         *("--transport", "livekit", "--sessions", ",".join(sessions), "--seed", "1234"),
         *("--out", str(out)),
     ]
+
+    def start(log: IO[bytes]) -> subprocess.Popen[bytes]:
+        with hears_interrupt():
+            return subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+
     try:
         with (
             machine.services(logs) as settings,
             (logs / "run.log").open("wb") as log,
-            subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT) as process,
+            start(log) as process,
         ):
             try:
                 with contextlib.suppress(FileNotFoundError):
