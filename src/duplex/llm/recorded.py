@@ -27,7 +27,15 @@ from typing import Final, Literal, cast
 
 from duplex.core.cancel import CancelToken
 from duplex.core.protocols import LLMProvider
-from duplex.core.types import Done, LLMEvent, Message, TextDelta, ToolCallEvent, ToolSpec
+from duplex.core.types import (
+    Done,
+    LLMEvent,
+    Message,
+    TextDelta,
+    ToolCallEvent,
+    ToolCallStarted,
+    ToolSpec,
+)
 from duplex.schemas.recorded_llm import (
     RecordedDone,
     RecordedEvent,
@@ -177,7 +185,7 @@ class RecordingProvider:
             if isinstance(event, Done):
                 complete = True
                 recorded.append(_done_event(event, recorded))
-            else:
+            elif not isinstance(event, ToolCallStarted):  # the whole call follows
                 recorded.append(_to_recorded_event(event))
             yield event
         if not complete:

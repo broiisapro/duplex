@@ -12,7 +12,7 @@ from collections.abc import Sequence
 
 import pytest
 
-from duplex.core.types import LLMEvent, TextDelta, ToolCallEvent
+from duplex.core.types import LLMEvent, TextDelta, ToolCallEvent, ToolCallStarted
 from duplex.llm.toolcall_parse import ToolCallParseError, ToolCallParser, parse_tool_calls
 
 
@@ -387,6 +387,43 @@ def test_a_tagged_call_still_works_next_to_a_written_one() -> None:
         "call_2",
     ]
     assert spoken(events) == ""
+
+
+TAGGED = '<tool_call>\n{"name": "find_slots", "arguments": {"day": "friday"}}\n</tool_call>'
+
+
+@pytest.mark.parametrize("step", [0, 1, 3, 7])
+@pytest.mark.parametrize("text", [TAGGED, 'find_slots({"day": "friday"})', 'find_slots{"day": 1}'])
+def test_a_call_is_announced_once_and_before_it_is_complete(text: str, step: int) -> None:
+    parser = ToolCallParser(tool_names=NAMES, announce=True)
+    pieces = [text[i : i + step] for i in range(0, len(text), step)] if step else [text]
+    told = [parser.feed(piece) for piece in pieces]
+    events = [event for some in told for event in some]
+    assert events[0] == ToolCallStarted("find_slots")
+    assert [type(event) for event in events[1:]] == [ToolCallEvent]
+    if step:
+        at = next(i for i, some in enumerate(told) if some)
+        assert "friday" not in "".join(pieces[: at + 1])
+
+
+def test_every_call_of_an_answer_is_announced() -> None:
+    parser = ToolCallParser(tool_names=NAMES, announce=True)
+    events = parser.feed(f"{TAGGED}{TAGGED}")
+    assert [type(event) for event in events] == [ToolCallStarted, ToolCallEvent] * 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<tool_call>{"name": "find_',  # not complete yet
+        '<tool_call>{"name": "make_coffee", "arguments": {',  # no such tool
+        '<tool_call>{"arguments": {"name": "find_slots"',  # an argument
+        "Shall I find another time?",
+    ],
+)
+def test_only_a_whole_name_of_an_offered_tool_is_announced(text: str) -> None:
+    events = ToolCallParser(tool_names=NAMES, announce=True).feed(text)
+    assert not [event for event in events if isinstance(event, ToolCallStarted)]
 
 
 def test_without_tool_names_text_stays_text() -> None:

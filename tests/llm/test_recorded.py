@@ -9,7 +9,15 @@ import pytest
 
 from duplex.core.cancel import CancelToken
 from duplex.core.protocols import LLMProvider
-from duplex.core.types import Done, LLMEvent, Message, TextDelta, ToolCallEvent, ToolSpec
+from duplex.core.types import (
+    Done,
+    LLMEvent,
+    Message,
+    TextDelta,
+    ToolCallEvent,
+    ToolCallStarted,
+    ToolSpec,
+)
 from duplex.llm.recorded import (
     RecordedProvider,
     RecordedRequestNotFound,
@@ -69,6 +77,14 @@ async def test_recording_then_replaying_round_trips_the_events(tmp_path: Path) -
     assert replayed.name == "recorded"
     assert replayed.source == out
     assert await collect(replayed, USER_TUESDAY, TOOLS) == SCRIPT_TEXT
+
+
+async def test_the_start_of_a_call_is_passed_on_but_not_recorded(tmp_path: Path) -> None:
+    out = tmp_path / "recorded.jsonl"
+    script: list[LLMEvent] = [ToolCallStarted("find_slots"), *SCRIPT_TOOL]
+    recorder = RecordingProvider(ScriptedProvider([script]), out)
+    assert await collect(recorder, USER_TUESDAY, TOOLS) == script
+    assert await collect(RecordedProvider(out), USER_TUESDAY, TOOLS) == SCRIPT_TOOL
 
 
 async def test_recorded_file_line_is_the_contract_shape(tmp_path: Path) -> None:

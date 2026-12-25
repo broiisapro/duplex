@@ -9,7 +9,7 @@ import json
 import threading
 import time
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 import pytest
 
@@ -23,6 +23,7 @@ from duplex.core.types import (
     TextDelta,
     ToolCall,
     ToolCallEvent,
+    ToolCallStarted,
     ToolSpec,
 )
 from duplex.llm.mlx_local import (
@@ -251,6 +252,42 @@ async def test_a_call_written_as_text_is_not_spoken() -> None:
     events = await _collect(provider, [Message(role="user", content="Tuesday?")], FIND_SLOTS_TOOLS)
     assert not [event for event in events if isinstance(event, TextDelta)]
     assert [event.name for event in events if isinstance(event, ToolCallEvent)] == ["find_slots"]
+
+
+class _WritingProvider(MLXLocalProvider):
+    """The real provider with the model's answers replaced, one per attempt."""
+
+    answers: ClassVar[list[list[str]]] = []
+
+    def _generate(self, pair: Any, **kwargs: Any) -> None:
+        for piece in self.answers.pop(0):
+            kwargs["bridge"].put(piece)
+        kwargs["bridge"].put(_Finished(1, 1, "stop"))
+
+
+BEGUN = '<tool_call>{"name": "find_slots", "arguments": '
+
+
+async def _events_of(*answers: list[str]) -> list[LLMEvent]:
+    provider = _WritingProvider(host=cast("Any", _InlineHost()))
+    provider.answers[:] = answers
+    asked = [Message(role="user", content="Hm, Tuesday?")]
+    return await _collect(provider, asked, FIND_SLOTS_TOOLS)
+
+
+async def test_a_call_the_model_writes_is_announced() -> None:
+    events = await _events_of([BEGUN, '{"day": "tuesday"}}</tool_call>'])
+    assert [type(event) for event in events] == [ToolCallStarted, ToolCallEvent, Done]
+    assert events[-1] == Done(
+        usage={"prompt_tokens": 1, "completion_tokens": 1}, finish_reason="tool_calls"
+    )
+
+
+async def test_an_unreadable_call_is_still_tried_again_and_announced_once() -> None:
+    events = await _events_of(
+        [BEGUN, "tuesday or so</tool_call>"], [BEGUN, '{"day": "tuesday"}}</tool_call>']
+    )
+    assert [type(event) for event in events] == [ToolCallStarted, ToolCallEvent, Done]
 
 
 async def test_call_ids_stay_unique_within_a_conversation() -> None:

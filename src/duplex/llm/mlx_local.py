@@ -61,6 +61,7 @@ from duplex.core.types import (
     Priority,
     TextDelta,
     ToolCallEvent,
+    ToolCallStarted,
     ToolSpec,
 )
 from duplex.llm.lookup import clinic_answer, clinic_lookup
@@ -316,9 +317,14 @@ class MLXLocalProvider:
         yielded = 0
         emitted_tool_call = False
         emitted_text = False
+        announced = False
         while True:
             attempt += 1
-            parser = ToolCallParser(first_id=first_id, tool_names=[tool.name for tool in tools])
+            parser = ToolCallParser(
+                first_id=first_id,
+                tool_names=[tool.name for tool in tools],
+                announce=not announced,
+            )
             bridge = _TokenBridge(loop, self._queue_capacity)
             started = threading.Event()
             runner = functools.partial(
@@ -356,6 +362,11 @@ class MLXLocalProvider:
                     for event in events:
                         if _is_cancelled(cancel):
                             return
+                        if isinstance(event, ToolCallStarted):
+                            # Changes nothing, so an unreadable call can be tried again.
+                            announced = True
+                            yield event
+                            continue
                         if isinstance(event, ToolCallEvent):
                             emitted_tool_call = True
                         elif isinstance(event, TextDelta):

@@ -24,6 +24,9 @@ The local model sometimes writes a call out as text, ``confirm_booking({...})`` 
 ``end_call{}``.
 With ``tool_names`` given, that is parsed as the call it is: a caller must never
 hear it.
+
+With ``announce``, a :class:`~duplex.core.types.ToolCallStarted` comes as soon as the
+name of an offered tool is complete, long before the arguments are.
 """
 
 from __future__ import annotations
@@ -33,7 +36,7 @@ import re
 from collections.abc import Iterable
 from typing import Final
 
-from duplex.core.types import LLMEvent, TextDelta, ToolCallEvent
+from duplex.core.types import LLMEvent, TextDelta, ToolCallEvent, ToolCallStarted
 
 __all__ = [
     "CLOSE_TAG",
@@ -47,6 +50,8 @@ __all__ = [
 OPEN_TAG: Final[str] = "<tool_call>"
 CLOSE_TAG: Final[str] = "</tool_call>"
 
+#: The start of a block, up to the end of the tool's name.
+_NAMED: Final[re.Pattern[str]] = re.compile(r'\s*\{\s*"name"\s*:\s*"([^"]+)"')
 _TRAILING_COMMA: Final[re.Pattern[str]] = re.compile(r",\s*(?=[}\]])")
 
 
@@ -74,7 +79,9 @@ class ToolCallParser:
     noise, not speech).
     """
 
-    def __init__(self, *, first_id: int = 1, tool_names: Iterable[str] = ()) -> None:
+    def __init__(
+        self, *, first_id: int = 1, tool_names: Iterable[str] = (), announce: bool = False
+    ) -> None:
         if first_id < 1:
             msg = f"first_id must be >= 1 (got {first_id})"
             raise ValueError(msg)
@@ -86,6 +93,9 @@ class ToolCallParser:
         self._written_re = re.compile(rf"\b({choices})\s*([({{])") if choices else None
         #: The tool whose written-out call is being read, and what came from its bracket on.
         self._written: tuple[str, str] | None = None
+        self._announce = announce
+        #: Whether the call that is being read has been announced.
+        self._announced = False
         #: Whether the text passed on so far ends inside a word.
         self._mid_word = False
 
@@ -118,12 +128,14 @@ class ToolCallParser:
                     _emit_text(events, self._pending[: call.start()])
                     self._mid_word = False
                     self._written = (call[1], call[2])
+                    self._start(events, call[1])
                     self._pending = self._pending[call.end() :]
                     continue
                 if index >= 0:
                     _emit_text(events, self._pending[:index])
                     self._mid_word = False
                     self._inside = ""
+                    self._announced = False
                     self._pending = self._pending[index + len(OPEN_TAG) :]
                     continue
                 hold = max(_partial_tag_length(self._pending), self._partial_name_length())
@@ -134,6 +146,8 @@ class ToolCallParser:
                 self._pending = self._pending[cut:]
                 return events
             combined = f"{self._inside}{self._pending}"
+            if not self._announced and (named := _NAMED.match(combined)) is not None:
+                self._start(events, named[1])
             index = combined.find(CLOSE_TAG)
             if index < 0:
                 self._inside = combined
@@ -162,6 +176,11 @@ class ToolCallParser:
             _emit_text(events, self._pending)  # held back in case it became a call
         self._pending = ""
         return events
+
+    def _start(self, events: list[LLMEvent], name: str) -> None:
+        self._announced = True
+        if self._announce and name in self._names:
+            events.append(ToolCallStarted(name))
 
     def _find_written(self) -> re.Match[str] | None:
         """The first ``name(`` in the text; the end of a longer word is no name."""
