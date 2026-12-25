@@ -263,7 +263,7 @@ _TAKES_IT: Final = re.compile(
     r"|(?:je )?confirme[rz]? (?:le|mon|ce) rendez vous|(?:je )?confirme[rz]? la reservation)\b"
 )
 _CONFIRMS_THE_CANCELLATION: Final = re.compile(r"\b(?:je )?confirme[rz]? l annulation\b")
-_IT: Final = r"(?: (?:le|la|l|ca|cela|(?:le|mon|ce) rendez vous))?"
+_IT: Final = r"(?: (?:(?:le|mon|ce) rendez vous|le|la|l|ca|cela))?"
 _BOOK: Final = re.compile(rf"\b(?:l )?reserve[rz]?{_IT}\b")
 _CANCEL: Final = re.compile(rf"\b(?:l )?(?:annule|supprime)[rz]?{_IT}(?: de(?= (?:{_DAYS})\b))?")
 _MOVE: Final = re.compile(rf"\b(?:l )?(?:deplace|change|reporte)[rz]?{_IT}\b")
@@ -308,8 +308,12 @@ _CUT_OFF: Final = re.compile(
 )
 #: "Vous confirmez mardi" asks, also without a question mark.
 _ASKS: Final = re.compile(r"\bvous (?:me |le )?(?:confirmez|reservez|annulez|deplacez)\b")
-#: Said about the appointment itself, these keep it: "Jeudi, c'est parfait."
-_KEEPS: Final = re.compile(r"\b(?:parfait|excellent|confirme[rz]?)\b")
+#: "Oui, jeudi à treize heures." agrees; "Jeudi, c'est parfait." and "À jeudi." keep it.
+_ONLY_YES: Final = re.compile(
+    r"(?:oui|c est ca)\b(?!.*\b(?:parfait|excellent|pour|confirme[rz]?|d accord|ok|okay)\b)(?! a (?:lundi|mardi|mercredi|jeudi|vendredi)\b)"
+)
+#: After "je vais annuler ...", as likely "fine, leave it" as a yes.
+_POLITE_NO: Final = re.compile(r"(?:c est )?(?:parfait|excellent)(?: merci(?: beaucoup)?)?")
 _AROUND: Final = re.compile(r"\b(?:avec|(?:en |dans l |l )?apres midi|(?:le |au )?matin)\b")
 
 
@@ -349,8 +353,13 @@ def agrees_in_french(
     words = set(_AROUND.sub(" ", rest).split())
     if _ASKS.search(said) or _CUT_OFF.search(said):
         return False
-    names_it = re.search(rf"\b(?:{_DAYS})\b", said) and not echo.search(said)
-    if cancels and moves_from is None and names_it and _KEEPS.search(said):
+    if cancels and moves_from is None and not echo.search(said):
+        # Besides a plain yes, words about the appointment itself keep it.
+        kept = any(p.search(said) for p in (_CLOCK, _NOON, _DATE, _DAY_ALONE, _WEEKDAY))
+        kept = kept or bool(set(said.split()) & set(_plain(change.practitioner).split()))
+        if (kept or "rendez vous" in said) and not _ONLY_YES.match(said):
+            return False
+    if cancels and moves_from is None and _POLITE_NO.fullmatch(said):
         return False
     if re.search(r"\bc est (?:moi|tout|vous)\b", said):
         return False

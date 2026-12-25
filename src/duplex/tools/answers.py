@@ -228,7 +228,7 @@ _BOOKING_WORDS: Final = _PICKING | frozenset(
 _BOOKING_PHRASES: Final = re.compile(
     r"\bwith pleasure\b|\bi'll keep (?:it|that|this)(?: one)?$|\bthat's a good time$|\byou can book it$"
     r"|\bi'd (?:like|love) (?:(?:you )?to (?:book|take|have) (?:it|that)|that)$"
-    r"|\bput me down(?: for (?:it|that))?$|\bsign me up$|^i'm sure$|\bi want(?: that)?$|^why not$|\b(?:that'll|that would|that should) work$"
+    r"|\bput me down(?: for (?:it|that))?$|\bsign me up$|^i'm sure$|\bi want that$|(?<=the one )i want$|^why not$|\b(?:that'll|that would|that should) work$"
     r"|\beverything(?: is|'s) (?:right|correct|good|fine)$"
     r"|^(?:yes )?(?:ma'am|sir)$|\bthat suits me$|^(?:yes )?you can$"
 )
@@ -240,7 +240,7 @@ _NO_YES: Final = re.compile(
 )
 #: A clause that ends here was cut off: "Yes, and ..."
 _CUT_OFF: Final = re.compile(
-    r"\b(?:and|(?<!do )so|the|for|with|i|i'd|i'll|would|on|at|(?<!me )in|is|it's|that's|let's|very)$"
+    r"\b(?:i want|i'd like|and|(?<!do )so|the|for|with|i|i'd|i'll|would|on|at|(?<!me )in|is|it's|that's|let's|very)$"
 )
 #: May come before a yes to a booking, as a sentence of its own.
 _OPENER: Final = re.compile(
@@ -249,17 +249,25 @@ _OPENER: Final = re.compile(
     r"|the first (?:one|option|slot|time)(?: you have)? (?:works|is (?:fine|good|great|perfect))"
 )
 #: Said about the appointment itself: "Thursday works for me." keeps it.
-_FITS: Final = re.compile(r"\b(?:works|fine|good|great|perfect|right)\b")
+#: So does "Thursday is okay." or "Go ahead with Dana.".
+_FITS: Final = re.compile(
+    r"\b(?:works|fine|good|great|perfect|right|okay|alright|sounds|do|go|confirm|confirmed|absolutely|definitely)\b"
+)
+#: "Confirm it" may mean the appointment.
+_CONFIRMS: Final = re.compile(r"\bconfirm(?:ed)?\b(?! the cancellation)")
 _THAT_ONE: Final = re.compile(r"\b(?:that|this|the) (?:one|appointment|time)\b|\bnow\b")
 #: "with me" is about the caller, not about a practitioner.
 _NOT_A_NAME: Final = frozenset(
     {"me", "that", "this", "it", "you", "us", "the", "my", "a", "an", "pleasure"}
 )
 
+_LISTENING: Final = re.compile(r"(?:mm hm|uh huh)(?: |$)")
 _LEAD: Final = r"(?P<yes>(?:yes|yeah|yep|sure|okay|correct|right) )?(?:please )?(?:go ahead and )?"
 _TAIL: Final = r"(?: (?:please|thanks|thank you|for me|now))*"
 _OBJECT: Final = r"(?:it|that|this|(?:the|my|that|this) (?:appointment|booking))"
-_CANCEL_ECHO: Final = re.compile(rf"{_LEAD}cancel {_OBJECT}{_TAIL}")
+_CANCEL_ECHO: Final = re.compile(
+    rf"{_LEAD}(?:i(?:'d like| would like| want) to )?cancel(?: {_OBJECT})?{_TAIL}"
+)
 #: "No, I don't want to rebook. Just cancel it.": the no is about something else by
 #: name. This is the whole answer; one word more or less and it's an ordinary no.
 _ONLY_CANCELS: Final = re.compile(
@@ -343,8 +351,10 @@ def agrees(answer: str, change: Change, *, cancels: bool, moves_from: Change | N
             return False
         if (cancels or moves_from is not None) and _KEEP_IT.search(clause):
             return False
-        if cancels and moves_from is None and _FITS.search(clause) and _is_about(clause, change):
-            return False
+        if cancels and moves_from is None:
+            fits = _FITS.search(clause) and _is_about(clause, change)
+            if fits or _CONFIRMS.search(clause):
+                return False
         kept.append(clause)
     if repeated or cancels or moves_from is not None:
         # What's left without the repeated change must still be a yes.
@@ -357,7 +367,7 @@ def agrees(answer: str, change: Change, *, cancels: bool, moves_from: Change | N
 
 def _is_about(clause: str, change: Change) -> bool:
     """Whether ``clause`` names something of ``change``, or calls it "that one"."""
-    names = set(change.practitioner.split()) & set(clause.split())
+    names = {*change.practitioner.split(), *change.service.split()} & set(clause.split())
     patterns = (*_DATES, *_TIMES, re.compile(rf"\b{_WEEKDAY}\b"), _THAT_ONE)
     return bool(names) or any(pattern.search(clause) for pattern in patterns)
 
@@ -368,7 +378,7 @@ def _is_clear(clauses: list[str], change: Change, others: frozenset[str] = froze
     A lone "right" only shows that the caller is listening: "Right, Tuesday at two."
     """
     clauses = [clause for clause in clauses if clause]
-    if _NO_YES.search(" ".join(clauses)):
+    if _NO_YES.search(" ".join(clauses)) or clauses[-1:] in (["um"], ["uh"], ["hmm"]):
         return False
     for clause in clauses:
         if _CUT_OFF.search(clause) or _ASKS.match(clause):
@@ -524,10 +534,17 @@ def _is_this_move(echo: re.Match[str], new: Change, old: Change) -> bool:
 
 
 def _clauses(text: str) -> list[str]:
-    """The answer's clauses, normalised; "2 p.m." and "2:30" stay whole."""
+    """The answer's clauses, normalised; "2 p.m." and "2:30" stay whole.
+
+    Without the "mm-hm" of a caller who was still listening: it's no yes, but no reason
+    to doubt the one after it either.
+    """
     whole = re.sub(r"\b([ap])\.\s?m\b\.?", r"\1m", text, flags=re.IGNORECASE)
-    parts = (normalize_en(part) for part in re.split(r"[.,;!?]+", whole))
-    return [part for part in parts if part]
+    parts = [part for part in map(normalize_en, re.split(r"[.,;!?]+", whole)) if part]
+    while parts and (listening := _LISTENING.match(parts[0])):
+        parts[0] = parts[0][listening.end() :]
+        parts = parts if parts[0] else parts[1:]
+    return parts
 
 
 def _times(text: str) -> Iterator[_Time]:
