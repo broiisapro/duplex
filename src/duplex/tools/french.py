@@ -299,6 +299,8 @@ _FILLER: Final = frozenset(
         "on",
     ]
 )
+#: "Oui, et ..." isn't finished, so it's no yes yet.
+_CUT_OFF: Final = re.compile(r"\b(?:et(?: vous)?|donc|je|un|une|avec|pour|c est)$")
 _AROUND: Final = re.compile(r"\b(?:avec|(?:en |dans l |l )?apres midi|(?:le |au )?matin)\b")
 
 
@@ -334,6 +336,8 @@ def agrees_in_french(
     for name, _ in _SERVICE_NAMES:
         rest = re.sub(rf"\b(?:un |une )?(?:{name}|massage)\b", " ", rest)
     words = set(_AROUND.sub(" ", rest).split())
+    if _CUT_OFF.search(said) or re.search(r"\bc est (?:moi|tout|vous)\b", said):
+        return False
     return yes > 0 and words <= _FILLER | set(_plain(change.practitioner).split())
 
 
