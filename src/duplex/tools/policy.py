@@ -417,8 +417,6 @@ _EMERGENCY_PHRASES: Final[tuple[str, ...]] = (
     "suicide",
     "suicidal",
     "kill myself",
-    "severe injury",
-    "severe pain",
     "broken bone",
     "deep cut",
 )
