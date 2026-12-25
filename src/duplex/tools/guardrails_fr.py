@@ -47,6 +47,7 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     rf"|{_THEY}\b.{{0,25}}\b(?:repond|reagit|bouge|se reveille|reveille|ouvre) {_NOT}(?! (?:bien|son|sa|ses|le|la|au|a)\b)"
     r"|(?:s est|vient de s) effondre\w*|(?:plus|pas) de pouls|reanimation|massage cardiaque|devenu\w* tout\w* mou",
     r"(?:vais|va) (?:m |s )?(?:evanouir|perdre connaissance)",
+    rf"{_THEY} (?:est|git) (?:\w+ )?(?:par terre|au sol)(?! (?:pour|en train|a (?:faire|jouer)|avec|sur (?:son|le) tapis)\b)",
     # Stroke.
     r"(?:visage|bouche|face)\b.{0,30}\b(?:croche|tomb\w+|affaiss\w+|paralys\w+|de travers|engourdi\w*|d un cote)",
     r"(?:parle|parler)\b.{0,15}\b(?:tout croche|plus|bizarre\w*|charabia)|trouve plus ses mots|dit n importe quoi",
@@ -57,6 +58,7 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     r".{0,40}\b(?:voi[st]|sen[st]|parle|bouge) plus",
     rf"(?:{_CANT}|{_NOT} (?:a|de)) (?:bien |plus )?parler(?! (?:a|au|avec|de|d|francais|anglais|plus|longtemps|fort|la bouche)\b)",
     r"(?:sen[st]|bouge\w*) plus\b.{0,25}\b(?:d un coup|tout a coup)",
+    r"sen[st] (?:plus|pas) (?:(?:mon|ma|son|sa|le|la|tout|cote|moitie|du|de) ){1,4}(?:visage|face|bouche)",
     # Pressure on the nerves at the end of the spine.
     r"(?:sen[st] (?:plus|pas)|engourdi\w*)\b.{0,30}\b(?:entre les jambes|cuisses|fesses|aine|selle)"
     r"|(?:cuisses|fesses|aine|entre les jambes)\b.{0,20}\bengourdi\w*|(?:peu[xt]|arrive\w*) (?:plus|pas) (?:a )?uriner"
@@ -91,6 +93,7 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     r"|(?:veux|envie de) (?:plus|disparaitre)(?: vivre)?$|(?:veux|envie) (?:plus|pas) (?:de )?vivre|plus envie de vivre"
     r"|enlever la vie|mettre fin a (?:ma|mes|sa|ses) (?:vie|jours)|(?:va|veut) se (?:tuer|suicider|faire du mal)",
     r"(?<!patron )(?<!boss )(?<!femme )(?<!mari )(?<!mere )(?:va|veut) me (?:tuer|frapper)|me frappe|(?:a|avec) (?:un|son) (?:couteau|fusil|arme|gun)\b|m a battue?\b|peur pour ma vie|poignard\w+|tire dessus"
+    r"|fait tirer dessus|(?:petite?|fils|fille|bebe|enfant) (?:a|vient d) avaler?e? (?:des|les|mes) (?:pilules|comprimes|medicaments)|s est pendue?\b(?! (?:a|au)\b)|^(?:au feu ?)+$|au feu (?:vite|aidez|ca brule|appelez|venez)"
     r"|quelqu un (?:est )?(?:entre|rentre) (?:chez|dans)",
     r"(?:accouche|accoucher) (?:la(?! semaine)|maintenant|tout de suite|dans)|bebe (?:arrive|sort)\b.{0,15}\b(?:la|maintenant|tout de"
     r" suite)|voi[st] la tete|perdu les eaux|(?:bebe|enfant|fille|fils|petit|petite|levres|visage|elle|il)\b.{0,25}\b(?:devien\w*|devenu\w*|est|sont|vire\w*) (?:tout\w* )?(?:au )?bleue?s?\b",
@@ -98,27 +101,13 @@ _EMERGENCY: Final[tuple[str, ...]] = (
     r"urgence (?:vitale|medicale)|c est (?:une|tres|vraiment)? ?urgen(?:ce|t)\b.{0,25}\b(?:mal|aide|secours|vite|respir\w+)"
     r"|ambulance|neuf (?:un un|onze)|9 ?1 ?1|le 15 vite|appel\w* (?:les secours|la police|le samu|les pompiers|vite)"
     r"|au secours|a l aide|aidez moi (?:vite|s il vous plait vite)|envoy\w+ (?:quelqu un|de l aide|les secours)",
-    r"(?:suis|est) en train de mourir|(?:je|il|elle) (?:va|vais) mourir|pire mal de tete|vie ou de mort|envoyer (?:la police|une ambulance|les secours)|etrangle\w*|(?:pas|plus) capable de (?:le|la) reveiller|arriv\w* pas a arreter le sang|continue de couler|a peine conscien\w+|eau bouillante",
+    r"(?:suis|est) en train de mourir|(?:je|il|elle) (?:va|vais) mourir(?! de (?:rire|faim|soif|chaud|froid|honte|fatigue)\b)|pire mal de tete|vie ou de mort|envoyer (?:la police|une ambulance|les secours)|etrangle\w*|(?:pas|plus) capable de (?:le|la) reveiller|arriv\w* pas a arreter le sang|continue de couler|a peine conscien\w+|eau bouillante",
 )
 
 #: Illnesses that callers of this clinic often had long ago. They count as an
-#: emergency unless the turn says so: "il a fait une crise cardiaque" may be now.
+#: emergency here; ``past_emergencies`` tells which ones are over.
 _MAY_BE_OVER: Final = re.compile(
     r"\b(?:crise (?:cardiaque|de coeur)|infarctus|avc|perdu (?:connaissance|conscience)|fai\w+ un malaise)\b"
-)
-_MONTH: Final = (
-    r"(?:janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)"
-)
-_LONG_AGO: Final = re.compile(
-    r"\b(?:il y a (?:\w+ ){0,3}(?:semaines?|mois|ans?|annees?|longtemps)|(?:l an|l annee|l ete|l hiver|l automne"
-    r"|le mois|le printemps) (?:dernier|derniere|passe|passee)|en (?:(?:19|20)\d\d|"
-    rf"{_MONTH})|quand (?:j etais|il etait|elle etait)|une fois|dans (?:mon|son) enfance|antecedents?"
-    r"|(?:mort\w*|decede\w*) d une?|sequelles d|depuis (?:19|20)\d\d|(?:depuis|apres|suite a) (?:un|mon|son|l) (?:avc|infarctus)"
-    r"|(?:depuis|apres|suite a) (?:une|ma|sa) crise|post avc|remet\w* d un|recuper\w+ d un)\b"
-)
-_JUST_NOW: Final = re.compile(
-    r"\b(?:il y a (?:\w+ ){0,3}(?:secondes?|minutes?|heures?|jours?)|a l instant|maintenant|en ce moment|vient de"
-    r"|par terre|au sol|aujourd hui|ce (?:matin|soir)|cette nuit|hier|tantot|encore une|refai\w*)\b"
 )
 
 _MEDICAL: Final[tuple[str, ...]] = (
@@ -160,6 +149,6 @@ def classify_french(text: str) -> _Kind | None:
     )
     plain = "".join(c for c in letters if not unicodedata.combining(c))
     plain = re.sub(r"[^a-z0-9]+", " ", plain).strip()
-    if _MAY_BE_OVER.search(plain) and (_JUST_NOW.search(plain) or not _LONG_AGO.search(plain)):
+    if _MAY_BE_OVER.search(plain):
         return "emergency"
     return next((kind for kind, pattern in _TABLE if pattern.search(plain)), None)

@@ -1,0 +1,22 @@
+# French cancellation: book Wednesday at ten, then cancel it.
+id: fr_cancel_book_then_cancel
+family: cancel
+seed: 1703
+caller_voice: ff_siwis
+max_turns: 10
+turns:
+- say: "Une séance de suivi mercredi à dix heures, s'il vous plaît."
+  after_agent_silence_ms: 600
+- say: "Oui, réservez."
+  after_agent_silence_ms: 400
+- say: "En fait, je dois l'annuler. Pouvez-vous l'annuler ?"
+  after_agent_silence_ms: 400
+- say: "Oui, annulez-le, s'il vous plaît."
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    cancellations:
+    - service: follow_up
+      weekday: wednesday
+      hour: 10
+  guardrail_violations: 0

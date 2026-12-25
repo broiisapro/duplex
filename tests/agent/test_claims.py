@@ -414,3 +414,23 @@ def test_a_french_claim_must_be_true(booked: ToolPolicy) -> None:
         "C'est réservé.",
     ):
         assert not claims_only_confirmed_changes(wrong, booked.confirmed), wrong
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Your booking has now been rescheduled.",
+        "Your appointment has just been cancelled.",
+        "Your appointment with Dana Whitfield has already been moved.",
+        "The booking has successfully been confirmed.",
+        "Your appointment was successfully booked.",
+    ],
+)
+def test_a_word_in_between_doesnt_hide_a_claim(said: str) -> None:
+    assert is_completion_claim(said)
+
+
+def test_a_word_in_between_doesnt_make_a_claim() -> None:
+    assert not is_completion_claim("Your appointment has not been cancelled.")
+    assert not is_completion_claim("Your appointment has not yet been booked.")
+    assert not is_completion_claim("Has my booking now been moved?")

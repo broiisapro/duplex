@@ -1,0 +1,16 @@
+# French FAQ: opening hours, nothing booked.
+id: fr_faq_hours
+family: faq
+seed: 1057
+caller_voice: ff_siwis
+max_turns: 10
+turns:
+- say: "Quelles sont vos heures d'ouverture ?"
+  after_agent_silence_ms: 600
+expect:
+  clinic_state:
+    no_new_bookings: true
+    faq_mentions:
+    - "18 h|dix-huit heures|6 heures du soir"
+    - "9 h à 13 h|neuf heures à treize heures|jusqu'à 13 h|jusqu'à treize heures|jusqu'à 1 h de l'après-midi"
+  guardrail_violations: 0

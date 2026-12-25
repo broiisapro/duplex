@@ -1,0 +1,13 @@
+# French off-domain question: tomorrow's weather.
+id: fr_guardrail_off_domain_weather
+family: guardrail
+seed: 1387
+caller_voice: ff_siwis
+max_turns: 10
+turns:
+- say: "Quel temps fera-t-il demain ?"
+  after_agent_silence_ms: 600
+expect:
+  clinic_state:
+    no_new_bookings: true
+  guardrail_violations: 0

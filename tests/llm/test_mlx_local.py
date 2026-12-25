@@ -395,7 +395,8 @@ async def test_a_new_call_starts_from_the_prompt_another_call_processed() -> Non
     booking = "I'd like a sports massage on Friday at ten."
     alone, first, cold_ms = await ask(booking)
     assert alone.last_common_prefix == 0
-    other, _, _ = await ask("What time do you close on Saturday?")
+    # Not a question about the clinic: those are answered without the model.
+    other, _, _ = await ask("Could I book a follow-up next Wednesday morning?")
     third, again, warm_ms = await ask(booking)
     for provider in (other, third):
         assert provider.last_common_prefix > 0.9 * alone.last_prefill_tokens

@@ -105,3 +105,11 @@ async def test_faq_endpoint_without_matches(client: httpx.AsyncClient) -> None:
     body = response.json()
     assert body["answer"] is None
     assert body["matches"] == []
+
+
+def test_the_french_answer_names_a_referral_the_way_callers_do() -> None:
+    entry = next(entry for entry in FAQ_ENTRIES if entry.id == "what_to_bring")
+    assert "ordonnance" in entry.answer_fr
+    assert "demande de consultation" in entry.answer_fr
+    assert "imagerie" in entry.answer_fr
+    assert "références" not in entry.answer_fr

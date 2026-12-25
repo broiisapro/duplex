@@ -91,7 +91,7 @@ def test_the_committed_file_carries_the_prd_defaults() -> None:
     assert session.voice == DEFAULT_VOICE
     assert session.today_iso is None
     assert config.asr.partial_cadence_ms == 300
-    assert config.asr.max_turn_seconds == 15.0
+    assert config.asr.max_turn_seconds == 45.0
     assert config.llm.model == "qwen3-4b"
     assert config.llm.max_tokens == 256
     assert config.llm.temperature == 0.0
