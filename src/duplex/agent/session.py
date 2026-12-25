@@ -770,13 +770,14 @@ class AgentSession:
             self._pauses_for_nothing = 0
         elif said != "unclear":
             self._pauses_for_nothing += 1
-        if self._pauses_for_nothing < PAUSES_FOR_NOTHING:
+        cancelling = self._echo_canceller is not None
+        if self._pauses_for_nothing < (1 if cancelling else PAUSES_FOR_NOTHING):
             return
         self._pauses_for_nothing = 0
-        if self._echo_canceller is None and not self._hears_itself:
+        if not cancelling and not self._hears_itself:
             logger.info("session %s: the agent hears itself; cancelling echo", self.session_id)
             self._start_cancelling_echo()
-        else:
+        elif not self._needs_words:
             # Cancelling needs a second or so of echo to adjust to a new delay,
             # and pausing at every sound never gives it that.
             logger.info("session %s: echo gets through; only words interrupt", self.session_id)
@@ -871,10 +872,16 @@ class AgentSession:
             await self._finish_without_pause(bargein, event.t_mono_ns)
             return
         verdict = decide_at_speech_end(self._backchannels, bargein.last_text, duration_s)
+        if self._may_be_echo(bargein):
+            verdict = "resume"
         if verdict == "resume" and not self._answers_the_question(bargein):
             self._reject_bargein(event.t_mono_ns)
         else:
             await self._confirm_bargein()
+
+    def _may_be_echo(self, bargein: BargeIn) -> bool:
+        """Whether a sound without words must not end the agent's reply."""
+        return self._echo_canceller is not None and not bargein.last_text.strip()
 
     async def _finish_without_pause(self, bargein: BargeIn, speech_end_ns: int) -> None:
         """The sound that didn't pause the agent ended: interrupt it only for words."""
@@ -935,6 +942,11 @@ class AgentSession:
             return
         if bargein.last_text.strip() and may_still_be_backchannel(bargein.last_text):
             return  # a drawled backchannel may last up to 1.2 s (FR-1.12)
+        if self._may_be_echo(bargein):
+            # Go on, and leave it to the words to interrupt, if any come.
+            self._reject_bargein(self._clock.now_ns())
+            self._bargein = BargeIn(start_ns=bargein.start_ns, needs_words=True)
+            return
         await self._confirm_bargein()
 
     async def _confirm_bargein(self) -> None:
@@ -1141,7 +1153,9 @@ class AgentSession:
         self._last_partial = None
         self._quiet_since_ns = None
         final: ASREvent | None = None
-        if self._is_suppressed(eot):
+        speaking = self._needs_words and self._machine.state == "speaking"
+        self._sound_ended_over_agent = self._sound_ended_over_agent or speaking
+        if self._is_suppressed(eot) or speaking:
             self._drop_early()
             final = await self._discard_transcript()
             if not (self._needs_words and final and self._still_counts(eot, final.text)):

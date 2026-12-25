@@ -211,7 +211,12 @@ async def test_the_caller_can_still_interrupt_over_the_echo(
 ) -> None:
     caller = clip("hours")
     harness, paused_at_ms = await call_in_an_echoing_room(
-        make_harness, silero, server_aec=True, caller=caller, caller_at_ms=5000
+        make_harness,
+        silero,
+        server_aec=True,
+        caller=caller,
+        caller_at_ms=5000,
+        transcripts=["What are your opening hours?"],
     )
     assert paused_at_ms is not None
     assert 5000 < paused_at_ms <= 5000 + len(caller) // 16
@@ -330,7 +335,7 @@ async def test_an_echo_that_moves_does_not_stop_the_agent_for_good(
         scripts=[[TextDelta("Sure, that works."), Done({}, "stop")]] * 5,
     )
     assert paused_at_ms is not None
-    assert harness.playback.pauses == 3
+    assert harness.playback.pauses == 1
     assert any(event.played for event in harness.events_of("agent.text"))
     await harness.close()
 
@@ -344,13 +349,13 @@ async def still_hearing_itself(
     ]
     harness = make_harness(
         config=config(server_aec=True),
-        transcripts=["", "", "", *transcripts],
+        transcripts=["", *transcripts],
         tts_frame_delay_ms=5.0,
         scripts=scripts or long * 9,
     )
     await join(harness, hello())
-    await interrupt(harness, 3, frames=5)
-    assert harness.playback.pauses == 3
+    await interrupt(harness, 1, frames=5)
+    assert harness.playback.pauses == 1
     return harness
 
 
@@ -363,10 +368,82 @@ async def test_then_only_words_of_the_caller_stop_it(
     await harness.run_until(lambda: harness.session.state == "speaking")
     await harness.speak_then_silence(45, 40)
     await harness.run_until(lambda: harness.session.state == "listening")
-    assert harness.playback.pauses == 3
+    assert harness.playback.pauses == 1
     assert harness.session.bargeins_confirmed == 0
     assert harness.session.turns_committed == 0
     assert harness.events_of("agent.text")[-1].played
+    await harness.close()
+
+
+@pytest.mark.usefixtures("cancellers")
+@pytest.mark.parametrize("bursts", [[25], [50], [5, 5, 5], [5, 40, 5]], ids=str)
+async def test_without_words_no_sound_ends_a_reply_while_echo_is_cancelled(
+    make_harness: Callable[..., Any], bursts: list[int]
+) -> None:
+    """Neither a long one nor several that the end-of-turn detection joins."""
+    harness = make_harness(
+        config=config(server_aec=True), transcripts=[""] * 3, tts_frame_delay_ms=5.0
+    )
+    await join(harness, hello())
+    await harness.run_until(lambda: harness.session.state == "speaking")
+    for frames in bursts:
+        await harness.speak_then_silence(frames, 5)
+    await harness.speak_then_silence(0, 60)
+    assert harness.playback.pauses == 1
+    assert [event.played for event in harness.events_of("agent.text")] == [True]
+    assert harness.session.turns_committed == 0
+    assert harness.session.bargeins_confirmed == 0
+    await harness.close()
+
+
+@pytest.mark.usefixtures("cancellers")
+async def test_a_sound_from_before_the_reply_does_not_end_it_either(
+    make_harness: Callable[..., Any],
+) -> None:
+    harness = make_harness(
+        config=config(server_aec=True),
+        transcripts=["", "What time do you open?", ""],
+        scripts=[[TextDelta("We open at eight on every weekday. " * 6), Done({}, "stop")]] * 3,
+        token_delay_ms=200.0,
+        tts_frame_delay_ms=5.0,
+    )
+    await join(harness, hello())
+    await interrupt(harness, 1, frames=5)
+    await harness.run_until(lambda: harness.session.state == "listening")
+    await harness.speak_then_silence(20, 0)
+    await harness.run_until(lambda: harness.session.state == "thinking")
+    await harness.speak_then_silence(30, 60)
+    await harness.run_until(lambda: harness.session.state == "listening")
+    assert harness.session.turns_committed == 1
+    assert all(event.played for event in harness.events_of("agent.text"))
+    await harness.close()
+
+
+@pytest.mark.usefixtures("cancellers")
+async def test_words_that_come_after_the_agent_went_on_interrupt_it(
+    make_harness: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recogniser needs longer than the agent waits, and the caller goes on speaking."""
+    harness = make_harness(
+        config=config(server_aec=True),
+        transcripts=["What time do you open on Friday?"],
+        scripts=[[TextDelta("At eight."), Done({}, "stop")]] * 3,
+        tts_frame_delay_ms=5.0,
+    )
+    hears = harness.session._on_asr_event
+    monkeypatch.setattr(harness.session, "_on_asr_event", no_partials)
+    await join(harness, hello())
+    await harness.run_until(lambda: harness.session.state == "speaking")
+    for _ in range(35):
+        harness.inject_speech()
+        await harness.pump()
+    assert harness.session.false_pauses == 1
+    assert harness.session.state == "speaking"
+    monkeypatch.setattr(harness.session, "_on_asr_event", hears)
+    for _ in range(20):
+        harness.inject_speech()
+        await harness.pump()
+    assert harness.session.bargeins_confirmed == 1
     await harness.close()
 
 
