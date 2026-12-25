@@ -3,7 +3,7 @@ import pytest
 R = pathlib.Path(__file__).parents[2]
 def sh(*c, cwd=R, **e):
     p = subprocess.run(c, cwd=cwd, env={**os.environ, **e}, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT); print("$", *c, "->", p.returncode, "\n", p.stdout[-90000:] if "run.mjs" in c[-1] else p.stdout[-1500:], flush=True); return p.returncode
-@pytest.mark.parametrize("only", ["A,B,C,D,E", "F,G,H,I,J,K,L"])
+@pytest.mark.parametrize("only", ["A,B,C,D,E", "F,G,H,I,J,K,L"], ids=["firsthalf", "secondhalf"])
 def test_rehearsal(only):
     out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "on-demand" / "rehearsal"
     sh("node", "-v"); assert sh("npm", "install", "--global", "--prefix", os.environ["RUNNER_TEMP"] + "/npm", "pnpm@12.14.0") == 0
