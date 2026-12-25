@@ -361,9 +361,16 @@ _DATES = (
 
 
 @pytest.mark.mlx
-async def test_a_booking_starts_with_find_slots_on_any_date() -> None:
-    """The date in the prompt must not decide which tool the model calls first."""
-    said = "Hi, I'd like to book an initial assessment for next Tuesday afternoon."
+@pytest.mark.parametrize(
+    "said",
+    [
+        # Plain enough for a search without the model, and one for the model itself.
+        "Hi, I'd like to book an initial assessment for next Tuesday afternoon.",
+        "Hi, I'd like to book an initial assessment with Dana for next Tuesday afternoon.",
+    ],
+)
+async def test_a_booking_starts_with_find_slots_on_any_date(said: str) -> None:
+    """The date in the prompt must not decide which tool is called first."""
     first: dict[str, list[str]] = {}
     for today in _DATES:
         provider = MLXLocalProvider(max_tokens=128)
@@ -426,11 +433,11 @@ async def test_a_new_call_starts_from_the_prompt_another_call_processed() -> Non
         assert provider._prompt_cache[0].offset == provider.cached_prompt_tokens
         return provider, events, (time.monotonic_ns() - start_ns) / 1e6
 
-    booking = "I'd like a sports massage on Friday at ten."
+    # Plain requests and questions about the clinic are answered without the model.
+    booking = "I'd like a sports massage with Marcus on Friday at ten."
     alone, first, cold_ms = await ask(booking)
     assert alone.last_common_prefix == 0
-    # Not a question about the clinic: those are answered without the model.
-    other, _, _ = await ask("Could I book a follow-up next Wednesday morning?")
+    other, _, _ = await ask("Could I book a follow-up with Dana next Wednesday morning?")
     third, again, warm_ms = await ask(booking)
     for provider in (other, third):
         assert provider.last_common_prefix > 0.9 * alone.last_prefill_tokens
