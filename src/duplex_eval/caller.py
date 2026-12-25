@@ -454,8 +454,13 @@ class LiveKitCaller:
         agent_audio_path: Path | None = None,
         timeout_s: float = 120.0,
         tail_silence_ms: float | None = None,
+        echo: bool | None = None,
     ) -> CallRecord:
-        """Call the agent through LiveKit and return the call record."""
+        """Call the agent through LiveKit and return the call record.
+
+        ``echo``: whether the caller's device sends the agent's voice back;
+        ``None`` leaves it to the scenario.
+        """
         script = (
             eval_script_for(scenario, llm_fixtures_dir=self._llm_fixtures_dir)
             if self._eval_scripts
@@ -482,6 +487,7 @@ class LiveKitCaller:
                 turn_source=turn_source,
                 hearer=hearer,
                 tail_silence_ms=1_500.0 if tail_silence_ms is None else tail_silence_ms,
+                echo=echo,
             )
             outcome = await driver.run(channel)
         finally:

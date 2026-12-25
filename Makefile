@@ -11,7 +11,7 @@ SCHEMA_BANNER = /* This file is produced by make schemas from schemas/*.json; do
 
 .DEFAULT_GOAL := setup
 
-.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency eval-sip eval-netem bench-s2s bench-lk-agents bench-speculative _eval-run schemas schemas-check
+.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake models-smoke eval-ci eval-full eval-concurrency eval-sip eval-fr eval-aec eval-netem bench-s2s bench-lk-agents bench-speculative _eval-run schemas schemas-check
 
 # Install the Python workspace and the web app.
 setup:
@@ -166,11 +166,28 @@ eval-sip:
 	$(MAKE) --no-print-directory _eval-run SUITE=sip-core SESSIONS=1 OUT=evals/results/sip-webrtc || failed=1; \
 	exit $$failed
 
-# Internal: one suite run. `SUITE`, `SESSIONS` and `OUT` are set by `eval-full`
-# and `eval-sip`.
+# The French suite, and then its limits. Needs `make infra-up`.
+eval-fr:
+	@failed=0; \
+	$(MAKE) --no-print-directory _eval-run SUITE=fr SESSIONS=1 OUT=evals/results/fr || failed=1; \
+	$(UV) run duplex-eval check evals/results/fr/summary.json --thresholds evals/thresholds/phase4-fr.toml || failed=1; \
+	exit $$failed
+
+# The echo scenarios with callers whose device leaves the echo in and an agent
+# that cancels it, and then their limits. Needs `make infra-up`.
+eval-aec:
+	@failed=0; \
+	DUPLEX_AGENT_CONFIG=scripts/server-aec.toml $(MAKE) --no-print-directory _eval-run SUITE=full SESSIONS=1 OUT=evals/results/aec \
+	  OPTIONS="--only echo_leak_booking_flow,echo_leak_faq_flow --client-aec off --server-aec on" || failed=1; \
+	$(UV) run duplex-eval check evals/results/aec/summary.json --thresholds evals/thresholds/phase4-aec.toml || failed=1; \
+	exit $$failed
+
+# Internal: one suite run. `SUITE`, `SESSIONS`, `OUT` and further `OPTIONS` of
+# `duplex-eval run` are set by the targets above.
 ENGINES ?= real
 TRANSPORT ?= livekit
 SERVE ?=
+OPTIONS ?=
 _eval-run:
 	@sh -c 'set -eu; \
 	  eval "$$(sh infra/ports.sh)"; \
@@ -200,7 +217,7 @@ _eval-run:
 	  $(UV) run duplex serve --engines $(ENGINES) $(SERVE) > "$$server_log" 2>&1 & server_pid=$$!; \
 	  wait_for "http://127.0.0.1:$$AGENT_PORT/api/health" "the agent"; \
 	  $(UV) run duplex-eval run --suite $(SUITE) --engines $(ENGINES) --llm mlx --transport $(TRANSPORT) \
-	    --sessions $(SESSIONS) --seed 1234 --out $(OUT)'
+	    --sessions $(SESSIONS) --seed 1234 --out $(OUT) $(OPTIONS)'
 
 # Put a screen recording and the sound of a recorded call together:
 #   make demo-video SCREEN="$HOME/Desktop/Screen Recording.mov" CALL=recordings/<call> SOUND_AT=4.5
