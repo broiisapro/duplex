@@ -78,3 +78,11 @@ def test_run_respects_an_explicit_port_and_base(monkeypatch: pytest.MonkeyPatch)
     server.run(seed=1)
     server.run(seed=1, port=9999)
     assert ports == [13100, 9999]
+
+
+def test_no_request_is_logged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A clinic question holds the caller's own words, and the log would show them."""
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(uvicorn, "run", lambda _app, **options: seen.update(options))
+    server.run(seed=1)
+    assert seen["access_log"] is False

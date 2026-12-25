@@ -61,6 +61,7 @@ from duplex.agent.claims import (
     is_completion_claim,
 )
 from duplex.agent.config import SessionConfig, resolve_today_iso
+from duplex.agent.danger import is_no_answer_yet, without_asking_back
 from duplex.agent.history import History
 from duplex.agent.playback import Playback
 from duplex.agent.ports import (
@@ -130,7 +131,8 @@ from duplex.core.types import (
     VADEvent,
 )
 from duplex.tools.guardrails_fr import classify_french
-from duplex.tools.policy import TurnContext, classify_user_text
+from duplex.tools.past_emergencies import nobody_in_danger
+from duplex.tools.policy import TurnContext, classify_user_text, emergency_is_over
 from duplex.tools.registry import LOCAL_TOOLS, SLOW_TOOLS, TOOL_SPECS
 from duplex.tts import SentenceChunker, voice_for
 from duplex.turn.backchannel import BackchannelClassifier
@@ -172,6 +174,9 @@ _SAME_IN_BOTH: Final = re.compile(
 #: How long nothing may move in an agent turn (no word from the model, no tool
 #: result, no sound) before the session gives it up and says so.
 STUCK_TURN_MS: Final = 10_000
+#: How long the caller may stay silent after "Is anyone in danger right now?".
+#: Then the emergency text follows: someone in danger may not be able to answer.
+DANGER_ANSWER_MS: Final = 8_000
 #: Early replies started per caller turn at most. Someone who pauses again and
 #: again would otherwise keep the shared model busy with answers nobody hears.
 EARLY_REPLIES_PER_TURN: Final = 3
@@ -238,6 +243,11 @@ class _StuckTurn:
     """Control event: nothing has moved for too long in the turn with this token."""
 
     cancel: CancelToken
+
+
+@dataclass(frozen=True, slots=True)
+class _NoAnswer:
+    """Control event: nobody answered the question about danger."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,6 +413,10 @@ class AgentSession:
         #: The caller reported an emergency. Every later turn gets the emergency
         #: text too, until one is heard to its end, which also ends the call.
         self._emergency = False
+        #: Runs while the question about danger is open, and ends the wait.
+        self._danger_task: asyncio.Task[None] | None = None
+        self._danger_question = ""
+        self._may_ask_again = False  # it's asked twice at most
         #: Turns whose first TTS frame has already been marked (one per turn).
         self._tts_marked: set[int] = set()
         #: What a confirm_* tool did in the current agent turn: "booking", "cancellation".
@@ -696,6 +710,8 @@ class AgentSession:
             await self._on_bargein_deadline()
         elif isinstance(item, _StuckTurn):
             await self._on_stuck_turn(item)
+        elif isinstance(item, _NoAnswer):
+            await self._on_no_answer()
 
     async def _on_frame(self, frame: AudioFrame) -> None:
         await self._caller_joined(via_hello=False)
@@ -874,7 +890,9 @@ class AgentSession:
         verdict = decide_at_speech_end(self._backchannels, bargein.last_text, duration_s)
         if self._may_be_echo(bargein):
             verdict = "resume"
-        if verdict == "resume" and not self._answers_the_question(bargein):
+        if verdict == "resume" and not (
+            self._answers_the_question(bargein) or self._answers_about_danger(bargein)
+        ):
             self._reject_bargein(event.t_mono_ns)
         else:
             await self._confirm_bargein()
@@ -899,13 +917,20 @@ class AgentSession:
 
     def _is_the_callers(self, text: str, *, over_agent: bool) -> bool:
         """Whether these are words of the caller that the agent has to answer."""
-        said = whose_words(text, self._own_words())
+        open_question = self._danger_task is not None
+        said = whose_words(text, self._own_words(), one_word_at_most=open_question)
         if not over_agent:
             return said in ("caller", "unclear")  # it may be the answer
+        if open_question:
+            return said == "caller"  # an "mm-hm" is a yes to that question
         return said == "caller" and not may_still_be_backchannel(text)
 
     def _still_counts(self, eot: EndOfTurnPort, text: str) -> bool:
         """Whether a sound that didn't stop the agent was the caller after all."""
+        if not self._needs_words:
+            # Only a "yeah" or "mm-hm" comes here, and it may answer the question
+            # about danger, even if its words came late.
+            return self._danger_task is not None and bool(text.strip())
         over_agent = self._sound_ended_over_agent
         finished_ns = self._agent_finished_ns
         if text.strip() and not over_agent and finished_ns is not None:
@@ -936,12 +961,20 @@ class AgentSession:
         left_ms = self._playback.unheard_ms(turn_id)
         return left_ms is not None and left_ms <= ANSWER_OVERLAP_MS
 
+    def _answers_about_danger(self, bargein: BargeIn) -> bool:
+        """While that question is open, "yeah" is an answer from its first word on."""
+        return self._danger_task is not None and bool(bargein.last_text.strip())
+
     async def _on_bargein_deadline(self) -> None:
         """Time is up: confirm unless the text is still a backchannel."""
         bargein = self._bargein
         if bargein is None:
             return
-        if bargein.last_text.strip() and may_still_be_backchannel(bargein.last_text):
+        if (
+            bargein.last_text.strip()
+            and may_still_be_backchannel(bargein.last_text)
+            and not self._answers_about_danger(bargein)
+        ):
             return  # a drawled backchannel may last up to 1.2 s (FR-1.12)
         if self._may_be_echo(bargein):
             # Go on, and leave it to the words to interrupt, if any come.
@@ -1130,14 +1163,15 @@ class AgentSession:
                 self._tts.synthesize(text, self._voice, cancel),
                 part_of_reply=False,
             )
-        except Exception:  # pragma: no cover - a notice must never kill the call
+            played = result.played
+        except Exception:  # a notice must never kill the call
             logger.exception("session %s: could not speak the notice", self.session_id)
-            return
-        if not result.played and about_ai:
+            played = False
+        # The caller interrupted the turn it was queued in, or the voice failed.
+        # They still have to hear it, so the next reply opens with it.
+        if not played and about_ai:
             self._introduction_due = True
-        elif not result.played and self._recording:
-            # The caller interrupted the turn it was queued in. They still have
-            # to hear it, so the next reply opens with it.
+        elif not played and self._recording:
             self._notice_due = True
         self._emit(
             AgentTextEvent(
@@ -1146,7 +1180,7 @@ class AgentSession:
                 turn_id=turn_id,
                 chunk_index=index,
                 text=text,
-                played=result.played,
+                played=played,
             )
         )
 
@@ -1161,7 +1195,7 @@ class AgentSession:
         if self._is_suppressed(eot) or speaking:
             self._drop_early()
             final = await self._discard_transcript()
-            if not (self._needs_words and final and self._still_counts(eot, final.text)):
+            if final is None or not self._still_counts(eot, final.text):
                 return
         if self._turn_task is not None and not self._turn_task.done():
             await self._interrupt_active_turn("superseded")
@@ -1258,6 +1292,24 @@ class AgentSession:
         self._mark_end_of_turn(turn_id, eot)
         self._tracer.mark("asr_final", turn_id, asr_final_ns)
         kind = classify_user_text(text)
+        asked, self._danger_task = self._danger_task, None
+        if asked is not None:
+            asked.cancel()
+            nobody = nobody_in_danger(without_asking_back(text))
+            if (
+                self._may_ask_again
+                and not nobody
+                and is_no_answer_yet(text, heard_it_all=self._heard_the_danger_question())
+            ):
+                self._may_ask_again = False
+                await self._ask_about_danger(turn_id)
+                return
+            # The answer decides alone: "No, there's no emergency." is a no.
+            kind = None if nobody else "emergency"
+        elif kind == "emergency" and not self._emergency and emergency_is_over(text):
+            self._may_ask_again = True
+            await self._ask_about_danger(turn_id)
+            return
         if kind is not None:
             self._emit(
                 GuardrailEvent(
@@ -1274,6 +1326,46 @@ class AgentSession:
         # Asked about nothing, the model would make up what the caller wants.
         no_words = not text.strip()
         await self._start_turn(turn_id, fixed_text=self._texts.no_reply if no_words else None)
+
+    async def _ask_about_danger(self, turn_id: int) -> None:
+        logger.info("session %s: asking whether anyone is in danger", self.session_id)
+        self._danger_question = self._texts.danger_question
+        await self._start_turn(turn_id, fixed_text=self._danger_question)
+        self._start_waiting_for_the_answer()
+
+    def _heard_the_danger_question(self) -> bool:
+        return self._danger_question in self._history.previous_agent_text_played()
+
+    def _start_waiting_for_the_answer(self) -> None:
+        self._danger_task = asyncio.create_task(self._wait_for_the_answer(), name="duplex-danger")
+
+    async def _wait_for_the_answer(self) -> None:
+        """Report it when both sides have been silent for too long."""
+        silent_ms = 0
+        while silent_ms < DANGER_ANSWER_MS:
+            await self._clock.sleep(0.1)
+            speaking = self._turn_task is not None and not self._turn_task.done()
+            silent_ms = 0 if speaking or self._endpointer.in_turn else silent_ms + 100
+        await self._ctl_q.put(_NoAnswer())
+
+    async def _on_no_answer(self) -> None:
+        """Say the emergency text to a caller who doesn't answer, and end the call."""
+        if self._danger_task is None or self._closing_event.is_set():
+            return  # an answer has come, or the call is over
+        if self._endpointer.in_turn:
+            # The caller has just begun to speak. If it's only noise, keep waiting.
+            self._start_waiting_for_the_answer()
+            return
+        self._danger_task = None
+        self._emergency = True
+        turn_id = self._machine.turn_id
+        logger.info("session %s: nobody answered; treating it as an emergency", self.session_id)
+        self._emit(
+            GuardrailEvent(session_id=self.session_id, seq=self._next_seq(), kind="emergency")
+        )
+        await self._start_turn(
+            turn_id, fixed_text=self._texts.emergency, end_call_after=True, second_try=True
+        )
 
     def _speak(self, language: str) -> None:
         """Answer in ``language`` from now on, or in English if the agent can't.
@@ -1311,7 +1403,8 @@ class AgentSession:
     ) -> None:
         """Open ``turn_id``: a fresh token, history turn and worker task.
 
-        ``second_try`` answers a turn once more after the first try got stuck.
+        ``second_try`` speaks once more in a turn that was already answered or
+        got stuck.
         """
         if fixed_text is not None:
             self._drop_early()
@@ -1731,7 +1824,7 @@ class AgentSession:
         self._playback.forget(turn_id)
         greeting = self._texts.disclosure
         if self._fixed_text == greeting:
-            self._introduction_due = interrupted and introduction(greeting) not in played
+            self._introduction_due = introduction(greeting) not in played
         return played
 
     def _emit_turn_metrics(self, data: TurnMetricsData) -> None:
@@ -1866,6 +1959,8 @@ class AgentSession:
         self._cancel_decide_task()
         self._stop_watching()
         self._drop_early()
+        if self._danger_task is not None:
+            self._danger_task.cancel()
         cancel = self._turn_cancel
         if cancel is not None:
             cancel.set()

@@ -14,10 +14,12 @@ A Cloudflare Worker that checks that a visitor is human, applies the limits and 
 
 They are at the top of `src/calls.ts`.
 
-- **3 calls per address per day** (UTC). An IPv6 network (/64) counts as one address. Addresses are never stored, only a hash whose key is deleted when the next day's first visitor comes.
+- **3 calls per address per day** (UTC). An IPv6 network (/64) counts as one address. Addresses are never stored, only a hash. Its key and the day's calls are deleted just after midnight (UTC). Cloudflare can put the storage back to any point of the last 30 days, so only then are they gone for good.
 - **2 calls at once.** A place is free again up to 10 seconds after LiveKit closes the room, which it does about 20 seconds after the last person has left. Without a visit, it is free when the token expires.
 - **5 minutes** to join with a token, **3 minutes** per call. A token's expiry doesn't end a running call, so the Worker deletes the room.
 - **4,000 participant-minutes per month.** A call reserves 6 (two people, three minutes) and gives back what it didn't use. LiveKit's free plan stops at 5,000.
+
+Cloudflare's own request log is off in `wrangler.jsonc`, because it would keep every visitor's address for up to 7 days. To see errors while they happen, run `pnpm exec wrangler tail`.
 
 If LiveKit or the human check can't be reached, there are no new calls rather than too many.
 

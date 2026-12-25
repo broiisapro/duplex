@@ -101,13 +101,18 @@ def may_still_be_backchannel(text: str) -> bool:
     return True
 
 
-def whose_words(said: str, own: str) -> Literal["nobody", "agent", "unclear", "caller"]:
+def whose_words(
+    said: str, own: str, *, one_word_at_most: bool = False
+) -> Literal["nobody", "agent", "unclear", "caller"]:
     """Who said ``said`` while the agent was saying ``own``.
 
     The recogniser gets a word of an echo wrong now and then, mostly the last
     one, which is cut off, so one word may differ, or three in ten. One or two words are unclear
     if the agent said any of them, because callers repeat a word too. A yes, no
     or stop that the agent isn't saying is always the caller's.
+
+    With ``one_word_at_most`` a second word that differs makes it the caller's:
+    "Mon mari est en danger en ce moment" repeats most of the question about danger.
     """
     words, own_words = normalize_en(said).split(), normalize_en(own).split()
     if not words:
@@ -119,7 +124,7 @@ def whose_words(said: str, own: str) -> Literal["nobody", "agent", "unclear", "c
     blocks = SequenceMatcher(None, words, own_words, autojunk=False).get_matching_blocks()
     matched = sum(block.size for block in blocks)
     # Four in six is "we have an opening no Wednesday", the caller's own answer.
-    is_echo = len(words) - matched <= 1 or matched >= 0.7 * len(words)
+    is_echo = len(words) - matched <= 1 or (matched >= 0.7 * len(words) and not one_word_at_most)
     return "agent" if is_echo else "caller"
 
 
