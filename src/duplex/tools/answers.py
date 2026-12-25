@@ -10,8 +10,8 @@ can't know what was asked, which goes wrong in three ways:
 * "Four thirty works. Yes." sounds like a yes, but not to two o'clock. An answer
   that names another service, date, day, time or practitioner never counts, and
   neither does one that asks for "next week" or "the other one".
-* "Leave it, that's fine." and "Sure, I'll be there." sound like a yes, but not to
-  cancelling or moving. There, a yes may hold nothing but agreement.
+* "My right knee hurts more." has a yes-word in it. So a yes may hold nothing but
+  agreement and the words of the appointment; any other word means asking again.
 """
 
 from __future__ import annotations
@@ -196,6 +196,28 @@ _AGREEMENT: Final = frozenset(
 )
 #: What else a caller may say who takes one of two times.
 _PICKING: Final = frozenset({"book", "i'd", "i'll", "take", "like", "slot", "appointment"})
+#: What else a yes to a booking may have in it.
+_BOOKING_WORDS: Final = _PICKING | {"time", "um", "uh", "oh", "no", "problem", "worries"}
+_BOOKING_PHRASES: Final = re.compile(
+    r"\bwith pleasure\b|\bi'll keep (?:it|that|this)(?: one)?$|\bthat's a good time$|\byou can book it$"
+    r"|\bi'd (?:like|love) (?:to (?:book|take|have) (?:it|that)|that)$"
+)
+#: "is that right" has only words of a yes, but it asks.
+_ASKS: Final = re.compile(r"(?:(?:okay|so|and|yes|right) )*(?:is|are|do (?:i|you|we)|would)\b")
+#: Made of the words of a yes as well, and no yes: "that's all", "good for you".
+_NO_YES: Final = re.compile(
+    r"(?<!thank )\byou\b|\b(?:that's|it's|is) all\b|\bthis is (?:me|it)\b|\bthat's me\b|^(?:oh )?yeah right$"
+)
+#: A clause that ends here was cut off: "Yes, and ..."
+_CUT_OFF: Final = re.compile(
+    r"\b(?:and|(?<!do )so|the|for|with|i|i'd|i'll|would|on|at|(?<!me )in|is|it's|that's|let's|very)$"
+)
+#: May come before a yes to a booking, as a sentence of its own.
+_OPENER: Final = re.compile(
+    r"(?:just )?(?:one|a) (?:second|moment|minute)(?: please)?"
+    r"|let me (?:just )?(?:check|look at) my (?:calendar|schedule)"
+    r"|the first (?:one|option|slot|time)(?: you have)? (?:works|is (?:fine|good|great|perfect))"
+)
 #: "with me" is about the caller, not about a practitioner.
 _NOT_A_NAME: Final = frozenset(
     {"me", "that", "this", "it", "you", "us", "the", "my", "a", "an", "pleasure"}
@@ -289,12 +311,29 @@ def agrees(answer: str, change: Change, *, cancels: bool, moves_from: Change | N
         if (cancels or moves_from is not None) and _KEEP_IT.search(clause):
             return False
         kept.append(clause)
-    if repeated:
-        # Judge what's left without the repeated change, and never accept a question.
-        return "?" not in answer and _is_yes(", ".join(kept))
-    if (cancels or moves_from is not None) and not all(_only_agrees(c, change) for c in kept):
+    if repeated or cancels or moves_from is not None:
+        # What's left without the repeated change must still be a yes.
+        return "?" not in answer and _is_clear(kept, change)
+    if len(kept) > 1 and _OPENER.fullmatch(kept[0]):
+        kept = kept[1:]
+    kept = [" ".join(_BOOKING_PHRASES.sub(" ", clause).split()) for clause in kept]
+    return "?" not in answer and _is_clear(kept, change, _BOOKING_WORDS)
+
+
+def _is_clear(clauses: list[str], change: Change, others: frozenset[str] = frozenset()) -> bool:
+    """Whether ``clauses`` are a yes and nothing else.
+
+    A lone "right" only shows that the caller is listening: "Right, Tuesday at two."
+    """
+    clauses = [clause for clause in clauses if clause]
+    if _NO_YES.search(" ".join(clauses)):
         return False
-    return _is_yes(answer)
+    for clause in clauses:
+        if _CUT_OFF.search(clause) or _ASKS.match(clause):
+            return False
+        if not _only_agrees(clause, change, others):
+            return False
+    return _is_yes(", ".join(clause for clause in clauses if clause != "right"))
 
 
 def _only_agrees(clause: str, change: Change, others: frozenset[str] = frozenset()) -> bool:
