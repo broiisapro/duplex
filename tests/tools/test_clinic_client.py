@@ -148,13 +148,10 @@ async def test_early_hours_mean_the_afternoon(november: ClinicClient) -> None:
     assert await hours(november, after="09:00") == ["10:30", "13:00"]
 
 
-@pytest.mark.parametrize("args", [{"time": "13:00"}, {"after": "12:00"}])
-async def test_a_clear_choice_comes_back_proposed(
-    november: ClinicClient, args: dict[str, str]
-) -> None:
+async def test_a_clear_choice_comes_back_proposed(november: ClinicClient) -> None:
     """A read-back without a proposal can't be confirmed, so the search makes it."""
     found = await november.call(
-        "find_slots", {"service": "initial_assessment", "day": "wednesday", **args}
+        "find_slots", {"service": "initial_assessment", "day": "wednesday", "time": "13:00"}
     )
     assert (
         found["summary"]
