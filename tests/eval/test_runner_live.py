@@ -226,7 +226,7 @@ async def test_only_the_live_model_is_asked_about_danger(
     from duplex_eval.loopback_caller import load_live_engines
 
     class NoModel(ScriptedProvider):
-        def __init__(self, **_settings: Any) -> None:
+        def __init__(self, *_model: Any, **_settings: Any) -> None:
             super().__init__([[Done(usage={}, finish_reason="stop")]])
 
     monkeypatch.setattr("duplex.llm.mlx_local.MLXLocalProvider", NoModel)
