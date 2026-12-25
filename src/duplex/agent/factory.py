@@ -213,7 +213,7 @@ async def load_engines(
         await tts.warm_up()
         closers.append(tts.aclose)
         llm_factory = _real_llm_factory(settings, file, values)
-        danger_factory = partial(make_danger_question, settings, env=values)
+        danger_factory = partial(make_danger_question, settings, model=file.llm.model, env=values)
         if settings.llm_provider == "mlx":
             await _warm_up_llm(settings, file)
         names = _real_names(settings, file)

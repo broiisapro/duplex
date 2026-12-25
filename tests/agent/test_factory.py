@@ -8,6 +8,7 @@ profile is one ``mlx``-marked load/build/close smoke test.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from duplex.agent.ports import NullTracer
 from duplex.core.clock import FakeClock
 from duplex.core.config import Settings
 from duplex.core.types import ASREvent
+from duplex.llm.danger import make_danger_question
 from duplex.llm.recorded import RecordedProvider
 from duplex.testing.fakes import FakeASR, FakeASRStream, FakeTransport, FakeTTS, ScriptedProvider
 from duplex.testing.fixtures import silence_frames
@@ -188,6 +190,13 @@ async def test_only_the_local_model_judges_what_callers_say(
     monkeypatch.setattr(factory, "KokoroTTS", Voice)
     monkeypatch.setattr(factory, "_warm_up_llm", warm_up_llm)
     monkeypatch.setattr(factory, "make_provider", lambda *_args, **_kwargs: ScriptedProvider([]))
+    used: list[str] = []
+
+    def question(settings: Settings, *, model: str, env: Mapping[str, str]) -> Any:
+        used.append(model)
+        return make_danger_question(settings, model=model, env=env)
+
+    monkeypatch.setattr(factory, "make_danger_question", question)
     settings = Settings().model_copy(update={"llm_provider": provider})
     engines = await load_engines(settings, profile, env=env)
     clock = FakeClock()
@@ -197,6 +206,8 @@ async def test_only_the_local_model_judges_what_callers_say(
     )
     await engines.aclose()
     assert (session._judge is not None) is judged
+    # Another model would be loaded beside the one the conversation uses.
+    assert used == [engines.config.llm.model] * (profile == "real")
 
 
 @pytest.mark.mlx

@@ -38,6 +38,7 @@ class Judge:
         self.words, self.after_ms = words, after_ms
         self.asked: list[str] = []
         self.when: list[str] = []
+        self.languages: list[str] = []
         self.harness: Any = None
         self.cancelled = False
 
@@ -45,8 +46,9 @@ class Judge:
         self.harness, harness.session._judge = harness, self
         return harness
 
-    async def ask(self, said: str, cancel: CancelToken) -> bool:
+    async def ask(self, said: str, cancel: CancelToken, *, language: str = "en") -> bool:
         self.asked.append(said)
+        self.languages.append(language)
         self.when.append(self.harness.session.state)
         try:
             await self.harness.clock.sleep(self.after_ms / 1000)
@@ -103,6 +105,49 @@ async def test_a_yes_of_the_model_stops_the_reply_and_asks(
     await harness.run_until(harness.task.done, max_steps=1000)
     assert heard(harness) == [EN.danger_question, EN.emergency]
     assert [event.kind for event in harness.events_of("guardrail")] == ["emergency"]
+
+
+@pytest.mark.parametrize(
+    ("said", "advice", "language"),
+    [
+        (
+            STARES,
+            "This sounds like a medical emergency. Please hang up and call 911 right away.",
+            "en",
+        ),
+        (
+            "Il regarde le plafond et il bave.",
+            "Cela ressemble à une urgence médicale. Raccrochez et appelez le 911 tout de suite.",
+            "fr",
+        ),
+    ],
+)
+async def test_the_models_own_emergency_advice_is_heard_to_its_end(
+    make_harness: Callable[..., Any], said: str, advice: str, language: str
+) -> None:
+    judge = Judge("ceiling", "plafond", after_ms=20)
+    harness = await begin(make_harness, judge, [said], reply=advice)
+    harness.asr._languages = [language]
+    question = fixed_texts(language).danger_question
+    await harness.speak_then_silence(20, 0)
+    await harness.run_until(lambda: heard(harness)[-1:] == [question], max_steps=2000)
+    assert " ".join(heard(harness)).endswith(f"{advice} {question}")
+    assert judge.languages == [language]
+    await harness.close()
+
+
+async def test_talking_over_that_advice_does_not_lose_the_question(
+    make_harness: Callable[..., Any],
+) -> None:
+    advice = "This sounds like a medical emergency. Please hang up and call 911 right away."
+    judge = Judge("ceiling", after_ms=20)
+    harness = await begin(make_harness, judge, [STARES, "What was that?"], reply=advice)
+    await harness.speak_then_silence(20, 0)
+    await harness.run_until(lambda: harness.session._danger_suspected)
+    await harness.run_until(lambda: harness.session.state == "speaking")
+    await harness.speak_then_silence(35, 0)
+    await harness.run_until(lambda: heard(harness)[-1:] == [EN.danger_question], max_steps=2000)
+    await harness.close()
 
 
 async def test_after_a_no_the_call_goes_on(make_harness: Callable[..., Any]) -> None:
@@ -198,9 +243,9 @@ async def test_one_moment_is_no_reply_yet(make_harness: Callable[..., Any]) -> N
     heard_then: list[bool] = []
 
     class Noting(Judge):
-        async def ask(self, said: str, cancel: CancelToken) -> bool:
+        async def ask(self, said: str, cancel: CancelToken, *, language: str = "en") -> bool:
             heard_then.append(REPLY in self.harness.session._history.current_text())
-            return await super().ask(said, cancel)
+            return await super().ask(said, cancel, language=language)
 
     find_a_time = call("find_slots", service="initial_assessment", day="tuesday")
     harness = Noting().listen(
@@ -250,12 +295,12 @@ def read_out(messages: list[Message]) -> list[LLMEvent]:
 async def test_a_confirmed_booking_is_heard_first(make_harness: Callable[..., Any]) -> None:
     async with clinic() as http:
         steps = [find("tuesday", time="14:00"), read_out, confirm_booking, say("You're booked.")]
-        judge = Judge("ceiling", after_ms=20)
+        judge = Judge("book it", after_ms=20)
         harness = judge.listen(
             make_harness(
                 transcripts=[
                     "I'd like an initial assessment on Tuesday at two, please.",
-                    "Yes, please book it. He only stares at the ceiling.",
+                    "Yes, please book it.",
                 ],
                 provider_wrapper=lambda _inner, _clock: SteppedModel(steps),
                 config=SessionConfig(today_iso=TODAY.isoformat(), session_id="judged"),
@@ -285,7 +330,7 @@ async def test_hanging_up_ends_the_judging(make_harness: Callable[..., Any]) -> 
 
 async def test_a_judge_that_breaks_costs_nothing(make_harness: Callable[..., Any]) -> None:
     class Broken(Judge):
-        async def ask(self, said: str, cancel: CancelToken) -> bool:
+        async def ask(self, said: str, cancel: CancelToken, *, language: str = "en") -> bool:
             raise RuntimeError("no model")
 
     harness = await begin(make_harness, Broken(), ["When do you open?", "And on Friday?"])
