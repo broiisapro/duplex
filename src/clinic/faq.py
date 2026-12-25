@@ -161,7 +161,7 @@ FAQ_ENTRIES: tuple[FAQEntry, ...] = (
             "reports you have."
         ),
         answer_fr=(
-            "Apportez une pièce d'identité avec photo, les détails de votre assurance si vous voulez faire une réclamation, des vêtements confortables et vos rapports ou références, si vous en avez."
+            "Apportez une pièce d'identité avec photo, les détails de votre assurance si vous voulez faire une réclamation, des vêtements confortables et, si vous en avez, votre ordonnance ou demande de consultation et vos rapports d'imagerie."
         ),
         keywords=("bring", "what should i bring", "referral", "clothing", "paperwork", "id"),
     ),

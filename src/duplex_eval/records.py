@@ -38,6 +38,7 @@ __all__ = [
     "ReceivedFrame",
     "RunMeta",
     "UtteranceKind",
+    "caller_language",
     "load_call",
     "load_calls",
     "save_call",
@@ -179,6 +180,11 @@ class RunMeta:
 
 
 # --- serialization ----------------------------------------------------------
+
+
+def caller_language(voice: str) -> Literal["en", "fr"]:
+    """The language of a call, told by the caller voice: ``ff_``/``fm_`` are French."""
+    return "fr" if voice.startswith(("ff_", "fm_")) else "en"
 
 
 def _utterance_to_json(utterance: InjectedUtterance) -> dict[str, Any]:

@@ -165,7 +165,7 @@ def test_effective_values_expose_every_documented_tunable() -> None:
     assert values["audio"] == {"server_aec": False}
     assert values["asr"] == {
         "partial_cadence_ms": 300,
-        "max_turn_seconds": 15.0,
+        "max_turn_seconds": 45.0,
         "preroll_ms": 300,
         "tail_pad_ms": 300,
     }

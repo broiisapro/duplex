@@ -239,6 +239,71 @@ async def test_livekit_fake_run_requests_an_eval_script_per_call(
     assert [getattr(record, "level", None) for record in result.records] == [2, 2]
 
 
+async def test_a_phone_run_calls_the_phone_service_and_reads_the_servers_numbers(
+    catalogue: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    suites, scenarios = catalogue
+    made: list[dict[str, Any]] = []
+    asked: list[str] = []
+
+    class RecordingPhone:
+        def __init__(self, credentials: Any, **kwargs: Any) -> None:
+            made.append({"credentials": credentials, **kwargs})
+
+        async def run(self, scenario: Scenario, synth: Any, **kwargs: Any) -> CallRecord:
+            made[-1].update(kwargs)
+            return CallRecord(
+                scenario_id=scenario.id,
+                session_id="phone1",
+                caller_voice=scenario.caller_voice,
+                ended_reason="agent_end_call",
+            )
+
+    async def healthy(_client: Any, _url: str) -> dict[str, Any]:
+        return {"ok": True, "engines": {"asr": "fake"}}
+
+    async def stats(_url: str, session_id: str) -> tuple[None, None]:
+        asked.append(session_id)
+        return None, None
+
+    monkeypatch.setattr("duplex_eval.runner.SipCaller", RecordingPhone)
+    monkeypatch.setattr("duplex_eval.runner.server_health", healthy)
+    monkeypatch.setattr("duplex_eval.runner.fetch_session_stats", stats)
+    monkeypatch.setenv("SIP_PORT", "20895")
+
+    result = await run_suite(
+        RunOptions(
+            suite="tiny",
+            engines="fake",
+            transport="sip",
+            timeout_s=77.0,
+            out=tmp_path / "results",
+            suites_dir=suites,
+            scenarios_dir=scenarios,
+            clinic_url="http://127.0.0.1:9",
+            reset_clinic=False,
+        ),
+        synth=FakeCallerSynth(),
+    )
+
+    assert result.total == 1
+    assert asked == ["phone1"]
+    (call,) = made
+    assert call["port"] == 20895
+    assert call["clinic_base_url"] == "http://127.0.0.1:9"
+    assert call["timeout_s"] == 77.0
+    run = json.loads((tmp_path / "results" / "run.json").read_text())
+    assert run["transport"] == "sip"
+
+
+def test_the_phone_is_only_for_a_server_on_this_computer() -> None:
+    validate_options(RunOptions(suite="sip-core", transport="sip"))
+    with pytest.raises(Exception, match="cloud needs --transport livekit"):
+        validate_options(
+            RunOptions(suite="sip-core", transport="sip", engines="real", target="cloud")
+        )
+
+
 def test_validate_options_checks_the_fixtures_directory(tmp_path: Path) -> None:
     validate_options(RunOptions(suite="ci"))
     with pytest.raises(Exception, match="does not exist"):
