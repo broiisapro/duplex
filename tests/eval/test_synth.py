@@ -318,9 +318,12 @@ async def test_a_second_export_holds_only_what_the_first_does_not(tmp_path: Path
         await alone.synthesize(items[0][2], items[0][3])
 
 
-async def test_every_scripted_caller_can_speak_without_the_voice_model(tmp_path: Path) -> None:
+@pytest.mark.parametrize("suite", ["full", "fr"])
+async def test_every_scripted_caller_can_speak_without_the_voice_model(
+    suite: str, tmp_path: Path
+) -> None:
     synth = CallerSynth(None, tmp_path / "cache")
-    for _scenario, _turn, text, voice in suite_utterances(load_suite_scenarios("full")):
+    for _scenario, _turn, text, voice in suite_utterances(load_suite_scenarios(suite)):
         clip = await synth.synthesize(text, voice)
         assert (clip.source, clip.text, clip.voice) == ("export", text, voice)
 
