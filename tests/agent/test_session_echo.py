@@ -24,7 +24,7 @@ from duplex.audio.resample import resample
 from duplex.audio.vad import SileroVAD, load_silero_session
 from duplex.core.cancel import CancelToken
 from duplex.core.events import ClientHelloEvent
-from duplex.core.types import AudioFrame, Done, TextDelta, VADEvent
+from duplex.core.types import ASREvent, AudioFrame, Done, TextDelta, VADEvent
 from duplex.testing.fakes import FakeVAD
 
 FIXTURES = Path(__file__).parents[2] / "fixtures" / "audio"
@@ -482,9 +482,9 @@ async def no_partials(_event: Any) -> None:
     ("said", "frames"),
     [
         ("Yes, today.", 30),
-        ("Yes, close at six.", 30),
-        ("Don't close at six.", 30),
-        ("Close at six on every weekday.", 60),
+        ("Yes, help you today.", 24),
+        ("Don't help you today.", 24),
+        ("How can I help you today?", 60),
     ],
     ids=["other words", "yes", "no", "only its words, but later than an echo"],
 )
@@ -500,6 +500,30 @@ async def test_an_answer_over_the_last_words_is_not_lost(
     await harness.speak_then_silence(frames, 0)
     await harness.run_until(lambda: harness.session.turns_committed == 1)
     assert harness.events_of("transcript.final")[-1].text == said
+    await harness.close()
+
+
+@pytest.mark.usefixtures("cancellers")
+async def test_an_echo_that_outlasts_the_agent_is_no_answer(
+    make_harness: Callable[..., Any],
+) -> None:
+    """Its first word or two could be anyone's, so only the whole of it is judged."""
+    harness = await still_hearing_itself(make_harness, ["can I help you today"])
+    await harness.run_until(
+        lambda: (
+            harness.session.state == "speaking" and (harness.playback.unheard_ms(0) or 9_999) <= 100
+        )
+    )
+    for _ in range(22):
+        harness.inject_speech()
+        await harness.pump()
+    assert harness.session.state == "listening"
+    first_words = ASREvent("partial", "can I", harness.clock.now_ns(), 1)
+    await harness.session._on_asr_event(first_words)
+    await harness.speak_then_silence(2, 60)
+    assert harness.session.state == "listening"
+    assert harness.session.turns_committed == 0
+    assert harness.session.bargeins_confirmed == 0
     await harness.close()
 
 

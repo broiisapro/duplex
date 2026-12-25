@@ -886,8 +886,9 @@ class AgentSession:
     async def _finish_without_pause(self, bargein: BargeIn, speech_end_ns: int) -> None:
         """The sound that didn't pause the agent ended: interrupt it only for words."""
         self._sound_ended_over_agent = over = self._machine.state == "speaking"
-        if self._is_the_callers(bargein.last_text, over_agent=over) or self._answers_the_question(
-            bargein
+        if over and (
+            self._is_the_callers(bargein.last_text, over_agent=True)
+            or self._answers_the_question(bargein)
         ):
             await self._confirm_bargein()
             return
@@ -1028,8 +1029,10 @@ class AgentSession:
         if covered_ms < self._config.bargein_words_after_ms:
             return
         if bargein.needs_words:
-            interrupts = self._is_the_callers(
-                event.text, over_agent=self._machine.state == "speaking"
+            # Once the agent is silent there is nothing to interrupt, and the first
+            # words of its echo look like anyone's. The final transcript decides.
+            interrupts = self._machine.state == "speaking" and self._is_the_callers(
+                event.text, over_agent=True
             )
         else:
             interrupts = bool(event.text.strip()) and not may_still_be_backchannel(event.text)
