@@ -82,7 +82,7 @@ def whose_words(said: str, own: str) -> Literal["nobody", "agent", "unclear", "c
     """Who said ``said`` while the agent was saying ``own``.
 
     The recogniser gets a word of an echo wrong now and then, mostly the last
-    one, which is cut off, so one word may differ. One or two words are unclear
+    one, which is cut off, so one word may differ, or three in ten. One or two words are unclear
     if the agent said any of them, because callers repeat a word too.
     """
     words, own_words = normalize_en(said).split(), normalize_en(own).split()
@@ -91,7 +91,10 @@ def whose_words(said: str, own: str) -> Literal["nobody", "agent", "unclear", "c
     if len(words) < _ECHO_MIN_WORDS:
         return "unclear" if set(words) & set(own_words) else "caller"
     blocks = SequenceMatcher(None, words, own_words, autojunk=False).get_matching_blocks()
-    return "agent" if len(words) - sum(block.size for block in blocks) <= 1 else "caller"
+    matched = sum(block.size for block in blocks)
+    # Four in six is "we have an opening no Wednesday", the caller's own answer.
+    is_echo = len(words) - matched <= 1 or matched >= 0.7 * len(words)
+    return "agent" if is_echo else "caller"
 
 
 def decide_at_speech_end(

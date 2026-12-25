@@ -297,6 +297,7 @@ async def test_only_sounds_without_a_word_of_the_caller_count(
         ("We have an opening on t", "agent"),
         ("ave an opening", "agent"),
         ("we have an opening on Tuesday at too", "agent"),
+        ("we have an opening on choose day", "agent"),
         ("we have an opening no Wednesday", "caller"),
         ("Do you have anything on Friday?", "caller"),
         ("Tuesday", "unclear"),
