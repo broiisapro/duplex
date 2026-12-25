@@ -20,7 +20,8 @@ Call ids are ``call_<n>``, numbered from ``first_id`` (default 1); a provider
 continues from the highest number in the conversation, so ids stay unique and
 deterministic. One ``ToolCallParser`` instance belongs to one token stream.
 
-The local model sometimes writes a call out as text, ``confirm_booking({...})``.
+The local model sometimes writes a call out as text, ``confirm_booking({...})`` or
+``end_call{}``.
 With ``tool_names`` given, that is parsed as the call it is: a caller must never
 hear it.
 """
@@ -82,8 +83,8 @@ class ToolCallParser:
         self._inside: str | None = None
         self._names = tuple(tool_names)
         choices = "|".join(map(re.escape, self._names))
-        self._written_re = re.compile(rf"\b({choices})\s*\(") if choices else None
-        #: The tool whose written-out call is being read, and what came after "(".
+        self._written_re = re.compile(rf"\b({choices})\s*([({{])") if choices else None
+        #: The tool whose written-out call is being read, and what came from its bracket on.
         self._written: tuple[str, str] | None = None
         #: Whether the text passed on so far ends inside a word.
         self._mid_word = False
@@ -108,7 +109,7 @@ class ToolCallParser:
                     return events
                 self._written = None
                 self._pending = arguments[end + 1 :]
-                events.append(self._parse_written(name, arguments[:end]))
+                events.append(self._parse_written(name, arguments[: end + 1]))
                 continue
             if self._inside is None:
                 index = self._pending.find(OPEN_TAG)
@@ -116,7 +117,7 @@ class ToolCallParser:
                 if call is not None and (index < 0 or call.start() < index):
                     _emit_text(events, self._pending[: call.start()])
                     self._mid_word = False
-                    self._written = (call[1], "")
+                    self._written = (call[1], call[2])
                     self._pending = self._pending[call.end() :]
                     continue
                 if index >= 0:
@@ -179,7 +180,9 @@ class ToolCallParser:
         return len(match[0]) if begins else 0
 
     def _parse_written(self, name: str, arguments: str) -> ToolCallEvent:
-        """``name({...})`` in plain text: the same call, without the tags."""
+        """``name({...})`` or ``name{...}`` in plain text: the same call, without the tags."""
+        if arguments.startswith("("):
+            arguments = arguments[1:].removesuffix(")")
         return self._parse_block(f'{{"name": "{name}", "arguments": {arguments.strip() or "{}"}}}')
 
     def _parse_block(self, content: str) -> ToolCallEvent:
@@ -222,7 +225,9 @@ def repair_json_payload(text: str) -> str:
 
 
 def _closing_bracket(text: str) -> int | None:
-    """Index of the ")" that ends the arguments, ignoring those inside strings."""
+    """Index of the bracket that closes the first one, ignoring those inside strings."""
+    opening = text[0]
+    closing = ")" if opening == "(" else "}"
     depth, in_string, escaped = 0, False, False
     for index, character in enumerate(text):
         if in_string:
@@ -230,12 +235,12 @@ def _closing_bracket(text: str) -> int | None:
             escaped = character == "\\" and not escaped
         elif character == '"':
             in_string = True
-        elif character == "(":
+        elif character == opening:
             depth += 1
-        elif character == ")":
+        elif character == closing:
+            depth -= 1
             if depth == 0:
                 return index
-            depth -= 1
     return None
 
 

@@ -335,6 +335,15 @@ def called(events: list[LLMEvent]) -> list[tuple[str, str]]:
             "\n",
             [("confirm_booking", '{"proposal_id": "prop_1"}'), ("end_call", "{}")],
         ),
+        # Without the round brackets.
+        ("end_call{}", "", [("end_call", "{}")]),
+        ("Take care. end_call {}", "Take care. ", [("end_call", "{}")]),
+        (
+            'find_slots{"service": "a }", "day": "friday"} One moment.',
+            " One moment.",
+            [("find_slots", '{"day": "friday", "service": "a }"}')],
+        ),
+        ('find_slots{"day": "friday"', "", [("find_slots", '{"day": "friday"}')]),
         # The generation stopped before the closing bracket.
         (WRITTEN[:-2], "", [("confirm_booking", '{"proposal_id": "prop_1"}')]),
     ],
