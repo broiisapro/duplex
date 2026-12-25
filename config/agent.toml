@@ -89,7 +89,9 @@ max_chunks = 4
 #   server (true or false). It only acts when the caller's client says that its
 #   device doesn't cancel echo and that no headphones are in use: with no echo
 #   to remove, it nearly mutes a caller who talks over the agent early on.
-server_aec = false
+#   Whatever this says, it starts once the agent has interrupted itself 3 times
+#   in a row.
+server_aec = true
 
 [asr]
 # partial_cadence_ms: streaming partial cadence (> 0).
