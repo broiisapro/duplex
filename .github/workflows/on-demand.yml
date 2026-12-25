@@ -15,6 +15,9 @@
 #   gh workflow run on-demand.yml -f branch=<branch> -f runner=macos-15 -f kind=eval \
 #     -f what="--suite ci --only booking_basic_tuesday --llm mlx"
 #
+# The caller's voice is there as well, for a persona, who makes up what to say:
+# --suite full --only persona_terse --llm mlx --caller-hears text
+#
 # These Macs take four times too long for a live call. So an eval there runs on a
 # clock that is four times slower: what the agent says and does counts, no time
 # does. A call takes about two minutes; start several runs for a whole suite.
@@ -92,8 +95,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/duplex/models
-          key: models-llm-${{ hashFiles('config/models.lock.toml') }}
-      - name: Language model and detection models (about 2.3 GB)
+          key: models-llm-voice-${{ hashFiles('config/models.lock.toml') }}
+      - name: Language model, detection models and the caller's voice (about 2.7 GB)
         if: runner.os == 'macOS'
         run: |
           # The lock's own profiles have either no language model or every model.
@@ -101,7 +104,7 @@ jobs:
           python3 - "$lock" <<'PY'
           import pathlib, sys
           text = pathlib.Path("config/models.lock.toml").read_text()
-          names = '"silero-vad", "smart-turn", "qwen3-4b"'
+          names = '"silero-vad", "smart-turn", "qwen3-4b", "kokoro"'
           assert text.count("[profiles]\n") == 1
           pathlib.Path(sys.argv[1]).write_text(text.replace("[profiles]\n", f"[profiles]\nllm = [{names}]\n"))
           PY
