@@ -3,6 +3,34 @@
 What the agent does in the 12 scenarios of the `ci` suite, and why a scenario
 fails. Measured facts only.
 
+## December 2026: plain searches start without the model
+
+"I'd like an initial assessment next Tuesday afternoon" names a service and a day
+and nothing else that isn't understood. For such a sentence the first `find_slots`
+call no longer comes from the model. The calls below test the model less than
+earlier ones, so their pass rates can't be compared with those directly.
+
+Each scenario ran once with the local model on a GitHub Mac (`macos-15`), with the
+fixes of #392 and #397 included.
+
+| Calls | Passed | First search without the model | First search by the model | No search first |
+| --- | --- | --- | --- | --- |
+| `ci` | 11 of 12 | 6 | 1 | 5 |
+| 8 of `full` | 6 of 8 | 5 | 1 | 2 |
+
+What failed:
+
+- `echo_leak_booking_flow`: the agent heard its own voice, took it for an empty turn
+  again and again, and the call ran out of time. The caller's sentence never arrived.
+- `cancel_seeded_reference`: the agent read the booking out and asked "Shall I cancel
+  it?" before it had proposed the cancellation. The yes had nothing to confirm, and
+  the script has no second one.
+- `interrupt_service_change`: the agent offered 8:00 AM or 1:45 PM. "Friday morning is
+  fine. Yes." came before the full read-back, so nothing was booked.
+
+A run of `ci` in which the model makes every search itself has been started; it isn't
+in this table.
+
 ## December 2026: emergencies recognised in code
 
 An emergency gets a fixed text and ends the call, without asking the model. That

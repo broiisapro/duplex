@@ -263,6 +263,7 @@ class ClinicClient:
         if moving:
             with contextlib.suppress(ToolError):  # proposing the move says what is wrong
                 moved = await self._get_booking({"booking_id": moving})
+                args = {**args, "moving_booking_id": str(moved["booking_id"])}
         if moved is not None and _optional_string(args, "service") is None:
             args = {**args, "service": str(moved["service"]["id"])}
         found = await self._search(args, moved)
@@ -427,10 +428,26 @@ class ClinicClient:
 
     async def _get_booking(self, args: dict[str, Any]) -> dict[str, Any]:
         booking_id = _required_string(args, "get_booking", "booking_id")
-        return _as_object(await self._request("GET", f"/bookings/{booking_id}"))
+        try:
+            return _as_object(await self._request("GET", f"/bookings/{booking_id}"))
+        except ToolError as error:
+            if error.code != "unknown_booking":
+                raise
+            for spelling in _other_spellings(booking_id):
+                with contextlib.suppress(ToolError):
+                    return _as_object(await self._request("GET", f"/bookings/{spelling}"))
+            raise
+
+    async def _booking_id(self, args: dict[str, Any], tool: str) -> str:
+        """The booking's id as the clinic writes it, or as it was given if nobody knows it."""
+        given = _required_string(args, tool, "booking_id")
+        if _other_spellings(given):
+            with contextlib.suppress(ToolError):
+                return str((await self._get_booking({"booking_id": given}))["booking_id"])
+        return given
 
     async def _propose_cancellation(self, args: dict[str, Any]) -> dict[str, Any]:
-        booking_id = _required_string(args, "propose_cancellation", "booking_id")
+        booking_id = await self._booking_id(args, "propose_cancellation")
         path = f"/bookings/{booking_id}/cancel/propose"
         try:
             proposal = _as_object(await self._request("POST", path))
@@ -445,7 +462,7 @@ class ClinicClient:
         return {**proposal, "read_out": question, "next_step": _ASK_TO_CANCEL}
 
     async def _confirm_cancellation(self, args: dict[str, Any]) -> dict[str, Any]:
-        booking_id = _required_string(args, "confirm_cancellation", "booking_id")
+        booking_id = await self._booking_id(args, "confirm_cancellation")
         proposal_id = _required_string(args, "confirm_cancellation", "proposal_id")
         path = f"/bookings/{booking_id}/cancel/confirm"
         move = self._half_moved.get(booking_id)
@@ -558,6 +575,21 @@ def _optional_string(args: Mapping[str, Any], key: str) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
+
+
+def _other_spellings(booking_id: str) -> list[str]:
+    """How the clinic may write a dictated reference, other than ``booking_id`` itself.
+
+    "B K underscore seed zero zero zero one" reaches a tool as "bk_seed0001". Only
+    the separators and capitals may differ, never a letter or a number.
+    """
+    plain = re.sub(r"[^a-z0-9]", "", booking_id.lower())
+    if not plain.startswith("bk") or re.fullmatch(r"bk_[0-9a-f]{12}", booking_id):
+        return []
+    body = plain[len("bk") :]
+    word_and_number = re.sub(r"^([a-z]+)(\d+)$", r"\1_\2", body)
+    clinics = dict.fromkeys([f"bk_{word_and_number}", f"bk_{body}"])
+    return [spelling for spelling in clinics if spelling != booking_id]
 
 
 def _validated_time(value: str, key: str) -> str:

@@ -769,3 +769,33 @@ async def test_a_made_up_booking_doesnt_hide_the_free_times(clinic: ClinicClient
     search = {"service": "acupuncture", "day": "friday"}
     found = await clinic.call("find_slots", {**search, "moving_booking_id": "bk_nope"})
     assert found["slots"]
+
+
+@pytest.mark.parametrize(
+    "written", ["bk_seed_0001", "bk_seed0001", "BK seed 0001", "bkseed0001", "bk-seed-0001"]
+)
+async def test_a_dictated_reference_may_be_written_differently(
+    november: ClinicClient, written: str
+) -> None:
+    booking = await november.call("get_booking", {"booking_id": written})
+    assert booking["booking_id"] == "bk_seed_0001"
+    asked = await november.call("propose_cancellation", {"booking_id": written})
+    await november.call(
+        "confirm_cancellation", {"booking_id": written, "proposal_id": asked["proposal_id"]}
+    )
+    booking = await november.call("get_booking", {"booking_id": "bk_seed_0001"})
+    assert booking["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("written", ["bk_seed_1", "seed_0001", "bk_seed_00011", "0001"])
+async def test_another_reference_is_not_guessed(november: ClinicClient, written: str) -> None:
+    with pytest.raises(ToolError) as failed:
+        await november.call("get_booking", {"booking_id": written})
+    assert failed.value.code == "unknown_booking"
+
+
+async def test_a_move_takes_a_dictated_reference(november: ClinicClient) -> None:
+    search = {"service": "follow_up", "day": "wednesday", "after": "morning"}
+    found = await november.call("find_slots", {**search, "moving_booking_id": "bk_seed0001"})
+    assert found["cancellation"]["booking_id"] == "bk_seed_0001"
+    assert "bk_seed0001" not in found["next_step"]
