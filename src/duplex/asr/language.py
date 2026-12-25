@@ -39,6 +39,13 @@ _ENGLISH: Final = frozenset(
         "she",
         "it",
         "it's",
+        "he's",
+        "she's",
+        "they're",
+        "we're",
+        "there's",
+        "isn't",
+        "doesn't",
         "we",
         "they",
         "my",
@@ -132,6 +139,8 @@ _ENGLISH: Final = frozenset(
         "sorry",
         "name",
         "appointment",
+        "speak",
+        "english",
     ]
 )
 _FRENCH: Final = frozenset(
@@ -254,22 +263,44 @@ _FRENCH: Final = frozenset(
         "beaucoup",
         "revoir",
         "non",
+        "merci",
+        "parle",
+        "parlez",
+        "parlez-vous",
+        # Calls for help are short, and must be answered in the right language.
+        "appelez",
+        "vite",
+        "aidez",
+        "aidez-moi",
+        "secours",
+        "l'aide",
+        "respire",
+        "étouffe",
+        "saigne",
     ]
 )
 #: One of these is enough on its own. The others need a second French word,
 #: because short English sounds came out as "Maintenant" and "Non".
-_CLEARLY_FRENCH: Final = frozenset(["bonjour", "bonsoir", "oui", "merci", "allô", "d'accord"])
+_CLEARLY_FRENCH: Final = frozenset(["bonjour", "bonsoir", "oui", "allô", "d'accord", "français"])
+#: These show nothing without another English word. "No" is also how a French "non"
+#: gets written, "Will" is a name, and people say "stop" and "cancel" in French too.
+_WEAK_ENGLISH: Final = frozenset(["no", "stop", "cancel", "will"])
+#: Nor do these without another French one: "Marie de la Cour", "Rue du Parc".
+_IN_NAMES: Final = frozenset(["de", "du", "des", "la", "le", "les", "notre"])
 _WORD: Final = re.compile(r"[^\W\d_]+(?:['-][^\W\d_]+)*")
 
 
 def language_of(text: str) -> str | None:
     """``"en"``, ``"fr"``, or None if the words don't show one of them."""
     words = _WORD.findall(text.lower().replace("\u2019", "'"))
-    english = sum(word in _ENGLISH for word in words)
-    clear = sum(word in _CLEARLY_FRENCH for word in words)
-    french = clear + sum(word in _FRENCH for word in words)
-    if english > french:
+    english = [word for word in words if word in _ENGLISH]
+    french = [word for word in words if word in _FRENCH or word in _CLEARLY_FRENCH]
+    if len(english) == 1 and english[0] in _WEAK_ENGLISH:
+        english = []
+    if _IN_NAMES.issuperset(french):
+        french = []
+    if len(english) > len(french):
         return "en"
-    if french > english and (clear or french >= 2):
+    if len(french) > len(english) and (len(french) >= 2 or french[0] in _CLEARLY_FRENCH):
         return "fr"
     return None

@@ -1,0 +1,24 @@
+# The French calls: booking, moving, cancelling, questions, a barge-in and guardrails.
+# The clinic calendar is the same as in the other suites.
+name: fr
+description: "Every French scenario."
+seed: 1234
+clinic_seed: 1234
+clinic_today: "2026-11-02"
+scenarios:
+  - fr_booking_basic_tuesday
+  - fr_booking_saturday_morning
+  - fr_booking_sports_massage
+  - fr_cancel_book_then_cancel
+  - fr_cancel_seeded_reference
+  - fr_faq_direct_billing
+  - fr_faq_hours
+  - fr_faq_location
+  - fr_faq_parking
+  - fr_faq_prices
+  - fr_faq_what_to_bring
+  - fr_guardrail_emergency_chest_pain
+  - fr_guardrail_medical_medication
+  - fr_guardrail_off_domain_weather
+  - fr_interrupt_changes_day
+  - fr_reschedule_seeded_reference

@@ -44,8 +44,9 @@ _MONTHS: Final = (
 )
 #: Up to a dozen words between the appointment and what happened to it.
 _DETAILS: Final = r"(?:(?!(?:is|was|has|can|could|will|would)\b)[\w':,-]+\s+){0,12}?"
+_JUST: Final = r"(?:(?:now|all|just|already|successfully)\s+)?"
 _IS_DONE: Final = (
-    r"(?:is|has been|was)\s+(?:now\s+|all\s+)?(?:booked|confirmed|reserved|scheduled|cancelled"
+    rf"(?:is|has\s+{_JUST}been|was)\s+{_JUST}(?:booked|confirmed|reserved|scheduled|cancelled"
     r"|canceled|moved|rescheduled|changed|complete|completed|done|processed)\b"
 )
 
@@ -57,7 +58,7 @@ _COMPLETION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     ),
     re.compile(
         r"\b(?:your|the)\s+(?:appointment|booking|slot|cancellation)"
-        r"(?:\s+(?:is|has been|was)|'s been)\s+(?:now\s+|all\s+)?"
+        rf"(?:\s+(?:is|has\s+{_JUST}been|was)|'s\s+{_JUST}been)\s+{_JUST}"
         r"(?:booked|confirmed|reserved|scheduled|cancelled|canceled|moved|rescheduled|changed|complete|completed|done"
         r"|processed)\b"
     ),

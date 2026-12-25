@@ -25,10 +25,10 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import IO, Any, Final
 
 from duplex.config_ports import port_base_from_env, resolve_ports
 from duplex_eval.official import Machine, ServiceError, SystemMachine
@@ -52,6 +52,9 @@ STOP_BELOW: Final = 2 * GB
 LOW_READINGS: Final = 2
 READ_EVERY_S: Final = 5.0
 STOP_TIMEOUT_S: Final = 60.0
+
+TITLE: Final = "Calls at once, real engines"
+CALLS: Final = ("--suite", "concurrency", "--llm", "mlx")
 
 
 @dataclass(frozen=True)
@@ -149,6 +152,25 @@ def _finished(out: Path) -> dict[str, Any]:
     return {}
 
 
+@contextlib.contextmanager
+def hears_interrupt() -> Iterator[None]:
+    """What is started in here can be stopped with SIGINT.
+
+    A script that starts a command with ``&`` makes it ignore SIGINT, so that a
+    Ctrl-C reaches only what runs in front. Everything the command starts would
+    ignore it too, also when it comes from ``_stop``.
+    """
+    before = signal.getsignal(signal.SIGINT)
+    if before is not signal.SIG_IGN:
+        yield
+        return
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
 def _stop(process: subprocess.Popen[bytes]) -> None:
     """Stop the calls as Ctrl-C would, so that they hang up first."""
     if process.poll() is not None:
@@ -233,16 +255,23 @@ def run(
     sessions: Sequence[str],
     machine: Machine,
     *,
+    title: str = TITLE,
+    calls: Sequence[str] = CALLS,
+    limits: Path | None = LIMITS,
     available: Callable[[], int] = read_available,
     agent_memory: Callable[[], int | None] = read_agent_memory,
     evals: Sequence[str] = (str(Path(sys.executable).parent / "duplex-eval"),),
     every_s: float = READ_EVERY_S,
 ) -> int:
-    """Check, call, watch, and write the table; returns the exit status."""
+    """Check, call, watch, and write the table; returns the exit status.
+
+    ``calls`` are the options of ``duplex-eval run`` that say what is called.
+    Without ``limits`` nothing is judged, and a complete run is a pass.
+    """
     reasons = refusals(machine, available(), out)
     if reasons:
         for reason in reasons:
-            print(f"calls at once: not starting: {reason}")
+            print(f"not starting: {reason}")
         return EXIT_REFUSED
 
     logs = out / "logs"
@@ -256,15 +285,20 @@ def run(
 
     command = [
         *evals,
-        *("run", "--suite", "concurrency", "--engines", "real", "--llm", "mlx"),
+        *("run", *calls, "--engines", "real"),
         *("--transport", "livekit", "--sessions", ",".join(sessions), "--seed", "1234"),
         *("--out", str(out)),
     ]
+
+    def start(log: IO[bytes]) -> subprocess.Popen[bytes]:
+        with hears_interrupt():
+            return subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+
     try:
         with (
             machine.services(logs) as settings,
             (logs / "run.log").open("wb") as log,
-            subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT) as process,
+            start(log) as process,
         ):
             try:
                 with contextlib.suppress(FileNotFoundError):
@@ -274,11 +308,11 @@ def run(
             finally:
                 _stop(process)
     except ServiceError as error:
-        print(f"calls at once: {error}")
+        print(f"the run broke off: {error}")
         return EXIT_MISSED
 
     lines = [
-        "# Calls at once, real engines",
+        f"# {title}",
         "",
         f"- Commit: `{machine.commit()}`",
         f"- Agent settings: `{settings or 'not recorded'}`",
@@ -298,9 +332,11 @@ def run(
     elif not (out / "summary.json").is_file():
         lines += [f"**The run broke off (exit {process.returncode}); see `logs/run.log`.**", ""]
         code = EXIT_MISSED
+    elif limits is None:
+        code = EXIT_PASS
     else:
         judged = subprocess.run(
-            [*evals, "check", str(out / "summary.json"), "--thresholds", str(LIMITS)],
+            [*evals, "check", str(out / "summary.json"), "--thresholds", str(limits)],
             cwd=ROOT,
             capture_output=True,
             text=True,

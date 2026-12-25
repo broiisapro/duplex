@@ -103,6 +103,10 @@ class ToolPolicyPort(Protocol):
         self, name: str, args: Mapping[str, object], result: Mapping[str, object]
     ) -> None: ...
     def reset(self) -> None: ...
+    def agreed(self, ctx: Any) -> str | None:
+        """What to tell the model when the caller has just agreed, or ``None``."""
+        ...
+
     @property
     def confirmed(self) -> tuple[ConfirmedChange, ...]:
         """The changes the clinic confirmed in this call."""

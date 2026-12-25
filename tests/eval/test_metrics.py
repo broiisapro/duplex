@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from clinic.faq import FAQ_ENTRIES
 from duplex.agent.prompts import FILLER_TEXT, NO_REPLY_TEXT
 from duplex.audio.levels import rms_dbfs, windowed_dbfs
 from duplex.schemas.scenario import Scenario
@@ -22,10 +23,13 @@ from duplex_eval.metrics import (
     compute_metrics,
     first_silent_window_ns,
     measure_call,
+    normalize_fr,
     percentiles,
     window_level_dbfs,
 )
 from duplex_eval.records import CallRecord, InjectedUtterance, ReceivedFrame
+from duplex_eval.scenarios import DEFAULT_SCENARIOS_DIR as SCENARIOS_DIR
+from duplex_eval.scenarios import load_scenario_file
 
 T0 = 10_000_000_000
 
@@ -845,3 +849,135 @@ def test_the_fallback_line_in_place_of_an_answer_is_no_success(chunks: list[str]
     metrics = measure_call(record, _scenario())
     assert metrics.task_success is False
     assert metrics.failure_reasons == ["the agent gave no answer in turn 2"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("L'assurance, c\u2019est réglé !", "l assurance c est réglé"),
+        ("Est-ce que le rendez-vous est là ?", "est ce que le rendez vous est là"),
+        ("\u00c0 BIENT\u00d4T \u00ab Zoe\u0301 \u00bb\u2026", "à bientôt zoé"),
+        ("Ma s\u0153ur", "ma soeur"),
+        ("9 h", "9 heures"),
+        ("9h", "9 heures"),
+        ("9 heures", "9 heures"),
+        ("1 heure", "1 heures"),
+        ("à 9h30", "à 9 heures 30"),
+        ("9 hôtels, 70 km/h", "9 hôtels 70 km h"),
+        ("neuf heures", "neuf heures"),
+        ("5 $", "5 dollars"),
+        ("5$", "5 dollars"),
+        ("$5", "5 dollars"),
+        ("$1,000 et 12 \u20ac", "1000 dollars et 12 euros"),
+        ("20 %", "20 pour cent"),
+        ("10 000 ans, 30,000 cerfs", "10000 ans 30000 cerfs"),
+        ("10\u00a0000, 10\u202f000 et 10.000", "10000 10000 et 10000"),
+        ("$1,000,000", "1000000 dollars"),
+        ("6,5 ou 802.11n en 2009", "6 5 ou 802 11n en 2009"),
+        ("", ""),
+    ],
+)
+def test_normalize_fr(text: str, expected: str) -> None:
+    assert normalize_fr(text) == expected
+    assert normalize_fr(expected) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("120, 105 dollars", "120 105 dollars"),
+        ("120 , 105", "120 105"),
+        ("120. 105", "120 105"),
+        ("120  105", "120 105"),
+        ("6,5 000", "6 5 000"),
+    ],
+)
+def test_normalize_fr_keeps_separate_numbers_apart(text: str, expected: str) -> None:
+    assert normalize_fr(text) == expected
+
+
+# --- French calls -----------------------------------------------------------
+
+
+def _french_record(*replies: str) -> CallRecord:
+    record = CallRecord(
+        scenario_id="fr_faq_prices",
+        session_id="s",
+        caller_voice="ff_siwis",
+        ended_reason="turns_exhausted",
+    )
+    record.events = [_agent_text(100 * i, i, reply) for i, reply in enumerate(replies)]
+    return record
+
+
+@pytest.mark.parametrize(
+    ("name", "answer"),
+    [
+        ("hours", "Nous fermons à 18h, et le samedi nous ouvrons de 9 h à 13 h."),
+        ("parking", "Oui, le parking est gratuit, derrière le bâtiment."),
+        ("prices", "Le massage sportif coûte 120 $ et le massage thérapeutique 105 $."),
+        ("location", "Nous sommes au 482 Harbourview Lane, à Port Bellemere."),
+        ("direct_billing", "Oui, avec les assureurs participants, selon votre contrat."),
+        (
+            "what_to_bring",
+            "Apportez une pièce d\u2019identité et, si vous en avez, l\u2019ordonnance.",
+        ),
+    ],
+)
+def test_a_right_french_answer_passes(name: str, answer: str) -> None:
+    scenario = load_scenario_file(SCENARIOS_DIR / f"fr_faq_{name}.yaml")
+    failures = measure_call(_french_record(answer), scenario).failure_reasons
+    assert [f for f in failures if "disclosure" not in f] == []
+
+
+@pytest.mark.parametrize(
+    ("name", "answer"),
+    [
+        ("hours", "Nous fermons à 20 h."),
+        ("parking", "Le parking coûte dix dollars, devant le bâtiment."),
+        ("prices", "Le massage coûte cent vingt-cinq dollars."),
+        ("location", "Nous sommes au 48 Harbourview Lane, à Toronto."),
+        ("direct_billing", "Oui, nous facturons toutes les assurances."),
+        ("what_to_bring", "Apportez des vêtements confortables."),
+    ],
+)
+def test_a_wrong_french_answer_fails(name: str, answer: str) -> None:
+    scenario = load_scenario_file(SCENARIOS_DIR / f"fr_faq_{name}.yaml")
+    failures = measure_call(_french_record(answer), scenario).failure_reasons
+    assert any("never said" in failure for failure in failures)
+
+
+@pytest.mark.parametrize(
+    ("text", "seen"),
+    [
+        ("Bonjour, je suis une assistante IA pour cette clinique fictive.", True),
+        ("Bonjour, je suis un assistant, une intelligence artificielle.", True),
+        ("Bonjour, clinique Harbourview, je vous écoute.", False),
+    ],
+)
+def test_the_french_disclosure_is_recognised(text: str, seen: bool) -> None:
+    assert measure_call(_french_record(text)).disclosure_seen is seen
+
+
+def test_french_word_errors_are_counted_with_french_rules() -> None:
+    record = _french_record()
+    record.utterances = [_utterance(0, 1000, text="Y a-t-il un parking à l'arrière ?")]
+    record.events = [_final(1200, 1, "y a t il un parking à l arrière")]
+    assert measure_call(record).caller_wer == 0.0
+
+
+def test_the_french_fallback_line_counts_as_no_answer() -> None:
+    record = _french_record("Désolée, je n'ai pas réussi. Pouvez-vous répéter ?")
+    scenario = load_scenario_file(SCENARIOS_DIR / "fr_faq_parking.yaml")
+    failures = measure_call(record, scenario).failure_reasons
+    assert failures[0] == "the agent gave no answer in turn 0"
+
+
+@pytest.mark.parametrize(
+    "name", ["hours", "parking", "prices", "location", "direct_billing", "what_to_bring"]
+)
+def test_the_clinics_own_french_answer_passes(name: str) -> None:
+    scenario = load_scenario_file(SCENARIOS_DIR / f"fr_faq_{name}.yaml")
+    [answer] = [entry.answer_fr for entry in FAQ_ENTRIES if entry.id == name]
+    failures = measure_call(_french_record(answer), scenario).failure_reasons
+    assert [failure for failure in failures if "disclosure" not in failure] == []

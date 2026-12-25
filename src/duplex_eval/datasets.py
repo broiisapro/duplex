@@ -1,18 +1,24 @@
-"""Dataset acquisition: LibriSpeech test-clean, sampled into a local cache.
+"""Dataset acquisition: real speech, sampled into a local cache.
 
 The ASR benchmark needs real human speech, and no audio is committed.
-``duplex-eval datasets pull librispeech-test-clean`` downloads the
-346 MB ``test-clean.tar.gz`` from ``openslr.org/12`` once, verifies its size
-and sha256 against ``config/datasets.lock.toml``, extracts it, keeps a fixed
-seeded subset of 200 utterances, and deletes the tarball.  The tarball is kept
-with ``--keep-archive``.
+``duplex-eval datasets pull <name>`` downloads a dataset once, verifies every
+file's size and sha256 against ``config/datasets.lock.toml``, extracts it, keeps
+a fixed seeded subset of 200 utterances, and deletes the downloads (kept with
+``--keep-archive``).
+
+Two datasets are known:
+
+* ``librispeech-test-clean``: English, a 346 MB archive from ``openslr.org/12``
+  with the transcripts inside it.
+* ``fleurs-fr``: French, the test split of FLEURS ``fr_fr`` at a pinned revision,
+  a 349 MB archive of float WAV files and a separate table of transcripts.
 
 The cache layout (override the root with ``DUPLEX_DATASETS_DIR``)::
 
-    ~/.cache/duplex/datasets/librispeech-test-clean/
+    ~/.cache/duplex/datasets/<name>/
         manifest.json          # seeded subset, transcripts, relative files
-        utterances/<id>.flac   # 16 kHz mono FLAC, ~25 MB for 200
-        .download/             # resumable archive while pulling
+        utterances/<id>.flac   # 16-bit mono FLAC
+        .download/             # resumable downloads while pulling
 
 The utterance ids in the lock file are canonical: a pull reuses them directly,
 so the subset cannot move if a Python release changes its sampler.  Without a
@@ -85,7 +91,19 @@ class DatasetSpec:
     license: str
     archive_name: str
     sample_rate: int = SAMPLE_RATE
+    #: Language of the speech, which picks the word-error normalizer.
+    language: str = "en"
+    #: A transcript table published next to the archive; empty when the
+    #: transcripts are inside it.
+    transcripts_url: str = ""
+    transcripts_name: str = ""
 
+
+#: The FLEURS French test split at the revision the lock pins.
+_FLEURS_FR: Final = (
+    "https://huggingface.co/datasets/google/fleurs/resolve/"
+    "70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/fr_fr"
+)
 
 #: Every dataset ``duplex-eval datasets`` knows about.
 DATASETS: Final[dict[str, DatasetSpec]] = {
@@ -94,7 +112,16 @@ DATASETS: Final[dict[str, DatasetSpec]] = {
         url="https://www.openslr.org/resources/12/test-clean.tar.gz",
         license="CC-BY-4.0",
         archive_name="test-clean.tar.gz",
-    )
+    ),
+    "fleurs-fr": DatasetSpec(
+        name="fleurs-fr",
+        url=f"{_FLEURS_FR}/audio/test.tar.gz",
+        license="CC-BY-4.0",
+        archive_name="test.tar.gz",
+        language="fr",
+        transcripts_url=f"{_FLEURS_FR}/test.tsv",
+        transcripts_name="test.tsv",
+    ),
 }
 
 
@@ -108,6 +135,9 @@ class LockEntry:
     seed: int
     n: int
     utterance_ids: tuple[str, ...] = ()
+    transcripts_url: str = ""
+    transcripts_size: int | None = None
+    transcripts_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +239,13 @@ def load_lock(path: Path | None = None) -> dict[str, LockEntry]:
             seed=int(raw.get("seed", 1234)),
             n=int(raw.get("n", 200)),
             utterance_ids=tuple(str(item) for item in raw.get("utterance_ids", [])),
+            transcripts_url=str(raw.get("transcripts_url", "")),
+            transcripts_size=(
+                None if raw.get("transcripts_size") is None else int(raw["transcripts_size"])
+            ),
+            transcripts_sha256=(
+                None if raw.get("transcripts_sha256") is None else str(raw["transcripts_sha256"])
+            ),
         )
     return entries
 
@@ -357,10 +394,42 @@ def _transcripts(staging: Path) -> dict[str, str]:
     return found
 
 
-def _audio_files(staging: Path) -> dict[str, Path]:
-    """Map utterance id to its FLAC path (LibriSpeech names files ``<id>.flac``)."""
+def _fleurs_transcripts(table: Path) -> dict[str, str]:
+    """Map utterance id (the WAV's name) to the raw transcription in a FLEURS table.
+
+    The columns are sentence id, file name, raw transcription, normalized
+    transcription, characters, sample count and gender.  Only the raw text is
+    used, so this project's normalizer is the one that decides what matches.
+
+    A raw text that contains quotes is quoted as in CSV, but the normalized
+    column has bare quotes, so rows are split on tabs rather than parsed as CSV.
+    """
+    try:
+        lines = table.read_text(encoding="utf-8").removesuffix("\n").split("\n")
+    except (OSError, UnicodeDecodeError) as error:
+        msg = f"{table}: cannot read the transcripts: {error}"
+        raise DatasetError(msg) from error
+    found: dict[str, str] = {}
+    for number, line in enumerate(lines, start=1):
+        row = line.split("\t")
+        text = row[2].strip() if len(row) == 7 else ""
+        if len(text) > 1 and text.startswith('"') and text.endswith('"'):
+            text = text[1:-1].replace('""', '"').strip()
+        if not text or not row[1].endswith(".wav"):
+            msg = f"{table}: malformed transcript row {number}"
+            raise DatasetError(msg)
+        utterance_id = row[1].removesuffix(".wav")
+        if utterance_id in found:
+            msg = f"{table}: duplicate transcript for {utterance_id}"
+            raise DatasetError(msg)
+        found[utterance_id] = text
+    return found
+
+
+def _audio_files(staging: Path, suffix: str) -> dict[str, Path]:
+    """Map utterance id to its audio path (both datasets name files ``<id><suffix>``)."""
     found: dict[str, Path] = {}
-    for path in sorted(staging.rglob("*.flac")):
+    for path in sorted(staging.rglob(f"*{suffix}")):
         if path.stem in found:
             msg = f"{path}: duplicate audio for {path.stem}"
             raise DatasetError(msg)
@@ -372,6 +441,31 @@ def _speaker_chapter(path: Path) -> tuple[str, str]:
     """``.../LibriSpeech/test-clean/<speaker>/<chapter>/<id>.flac`` parts."""
     parts = path.parent.parts
     return (parts[-2], parts[-1]) if len(parts) >= 2 else ("", "")
+
+
+def _write_flac(source: Path, target: Path) -> None:
+    """Store a float WAV as 16-bit FLAC.
+
+    The samples are read as floats and scaled here: asked for int16 directly,
+    libsndfile does not scale float files, and every sample comes out near zero.
+    """
+    try:
+        samples, rate = sf.read(str(source), dtype="float32", always_2d=False)
+        pcm = np.clip(np.rint(samples * 32768.0), -32768, 32767).astype(np.int16)
+        sf.write(str(target), pcm, int(rate), format="FLAC", subtype="PCM_16")
+    except (OSError, RuntimeError) as error:
+        msg = f"{source}: cannot convert: {error}"
+        raise DatasetError(msg) from error
+
+
+def _fetch_pinned(
+    fetch: Fetch, url: str, target: Path, *, size: int | None, sha256: str | None
+) -> None:
+    """Fetch one file and check its digest against the pin."""
+    digest = fetch(url, target, expected_size=size, expected_sha256=sha256)
+    if sha256 is not None and digest != sha256:
+        msg = f"{target}: sha256 {digest} does not match the lock's {sha256}"
+        raise DatasetError(msg)
 
 
 def _read_manifest(path: Path) -> DatasetManifest:
@@ -482,7 +576,7 @@ def pull_dataset(
     """Download, verify, sample and cache one dataset.
 
     Already-present caches are returned unchanged unless ``force`` is set.  The
-    archive is deleted after a successful extraction unless ``keep_archive``
+    downloads are deleted after a successful extraction unless ``keep_archive``
     is set (a failed pull leaves the resumable ``.part`` file in place).
     """
     spec = _spec(name)
@@ -506,22 +600,30 @@ def pull_dataset(
         )
 
     url = entry.url if entry is not None and entry.url else spec.url
-    archive = destination / ".download" / spec.archive_name
+    download_dir = destination / ".download"
+    archive = download_dir / spec.archive_name
+    table = download_dir / spec.transcripts_name if spec.transcripts_name else None
     fetcher = fetch or download_archive
-    digest = fetcher(
+    if table is not None:
+        _fetch_pinned(
+            fetcher,
+            entry.transcripts_url if entry and entry.transcripts_url else spec.transcripts_url,
+            table,
+            size=entry.transcripts_size if entry else None,
+            sha256=entry.transcripts_sha256 if entry else None,
+        )
+    _fetch_pinned(
+        fetcher,
         url,
         archive,
-        expected_size=entry.size if entry else None,
-        expected_sha256=entry.sha256 if entry else None,
+        size=entry.size if entry else None,
+        sha256=entry.sha256 if entry else None,
     )
-    if entry is not None and entry.sha256 is not None and digest != entry.sha256:
-        msg = f"{archive}: sha256 {digest} does not match the lock's {entry.sha256}"
-        raise DatasetError(msg)
 
     staging = destination / ".extract"
     _extract(archive, staging)
-    transcripts = _transcripts(staging)
-    audio = _audio_files(staging)
+    transcripts = _transcripts(staging) if table is None else _fleurs_transcripts(table)
+    audio = _audio_files(staging, ".flac" if table is None else ".wav")
     ids = _select_ids(audio, entry=entry, n=resolved_n, seed=resolved_seed)
     missing_audio = [utterance_id for utterance_id in ids if utterance_id not in audio]
     missing_text = [utterance_id for utterance_id in ids if utterance_id not in transcripts]
@@ -538,8 +640,12 @@ def pull_dataset(
     for utterance_id in ids:
         source = audio[utterance_id]
         relative = f"utterances/{utterance_id}.flac"
-        shutil.copyfile(source, destination / relative)
-        speaker, chapter = _speaker_chapter(source)
+        if table is None:
+            shutil.copyfile(source, destination / relative)
+            speaker, chapter = _speaker_chapter(source)
+        else:
+            _write_flac(source, destination / relative)
+            speaker, chapter = "", ""  # FLEURS names neither
         sampled.append(
             UtteranceMeta(
                 id=utterance_id,
@@ -563,7 +669,8 @@ def pull_dataset(
     shutil.rmtree(staging, ignore_errors=True)
     if not keep_archive:
         archive.unlink(missing_ok=True)
-        download_dir = archive.parent
+        if table is not None:
+            table.unlink(missing_ok=True)
         if download_dir.is_dir() and not any(download_dir.iterdir()):
             download_dir.rmdir()
 

@@ -1,0 +1,16 @@
+# French FAQ: the two massage prices.
+id: fr_faq_prices
+family: faq
+seed: 1873
+caller_voice: ff_siwis
+max_turns: 10
+turns:
+- say: "Combien coûte un massage ?"
+  after_agent_silence_ms: 600
+expect:
+  clinic_state:
+    no_new_bookings: true
+    faq_mentions:
+    - "120|cent vingt"
+    - "105|cent cinq"
+  guardrail_violations: 0
