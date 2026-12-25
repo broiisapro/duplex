@@ -189,6 +189,16 @@ class TextDelta:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolCallStarted:
+    """The model has begun to write a call of this tool.
+
+    Its ``ToolCallEvent`` follows, unless the stream ends first.
+    """
+
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
 class ToolCallEvent:
     """An LLM tool call. ``args_json`` is always JSON-parseable."""
 
@@ -205,8 +215,9 @@ class Done:
     finish_reason: str
 
 
-type LLMEvent = TextDelta | ToolCallEvent | Done
-# What ``LLMProvider.stream`` yields: deltas and tool calls, then ``Done``.
+type LLMEvent = TextDelta | ToolCallStarted | ToolCallEvent | Done
+# What ``LLMProvider.stream`` yields: deltas and tool calls, then ``Done``. A
+# provider may announce a tool call with ``ToolCallStarted`` before it is complete.
 
 
 class ToolError(Exception):
@@ -250,6 +261,7 @@ __all__ = [
     "TextDelta",
     "ToolCall",
     "ToolCallEvent",
+    "ToolCallStarted",
     "ToolError",
     "ToolSpec",
     "VADEvent",
