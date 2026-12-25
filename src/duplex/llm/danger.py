@@ -1,0 +1,97 @@
+"""Ask the model whether somebody is in danger, beside the normal answer.
+
+Word patterns miss emergencies that nobody thought of: "He's gone all floppy and he
+won't look at me." So every caller turn is also put to the model as one yes-or-no
+question. The patterns stay in charge of the emergency text, which they give at once.
+A yes that only the model gives means asking "Is anyone in danger right now?"
+(``FixedTexts.danger_question``), so a wrong yes costs one question.
+
+The local model does one thing at a time, and this question takes it about 0.4 s.
+Ask it once the answer has begun, never before: the caller would wait that much
+longer for the first word.
+
+``DUPLEX_DANGER_QUESTION=0`` switches it off.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+from collections.abc import Mapping
+from typing import Final
+
+from duplex.core.cancel import CancelToken
+from duplex.core.config import Settings
+from duplex.core.protocols import LLMProvider
+from duplex.core.types import Message, TextDelta
+from duplex.llm.mlx_local import MLXLocalProvider
+
+__all__ = ["DangerQuestion", "make_danger_question"]
+
+_logger = logging.getLogger("duplex.llm.danger")
+
+_QUESTION: Final = Message(
+    role="system",
+    content=(
+        "You listen to calls to a physiotherapy clinic. Could someone be in danger of their life "
+        "right now, going by what the caller says? Say yes if you aren't sure. Say no for "
+        "appointments, ordinary pain, old illnesses and figures of speech. Answer with one word: "
+        "yes or no."
+    ),
+)
+#: After this the answer comes too late to be of use.
+_TIMEOUT_S: Final = 5.0
+_OFF: Final = frozenset({"0", "false", "no", "off"})
+
+
+class DangerQuestion:
+    """One question per caller turn, with a provider of its own.
+
+    The conversation's provider keeps the processed conversation; asking something
+    else in between would throw that away.
+    """
+
+    def __init__(self, provider: LLMProvider, *, timeout_s: float = _TIMEOUT_S) -> None:
+        self._provider = provider
+        self._timeout_s = timeout_s
+
+    async def ask(self, said: str, cancel: CancelToken) -> bool:
+        """Whether the model thinks that ``said`` tells of danger right now.
+
+        No answer counts as a no: the patterns have judged the turn already, and the
+        call must go on. What the caller said is never logged.
+        """
+        if cancel.is_set or re.search(r"\w", said) is None:
+            return False
+        try:
+            async with asyncio.timeout(self._timeout_s):
+                return await self._answer(said, cancel)
+        except Exception as error:
+            _logger.warning("no answer to the danger question: %s", type(error).__name__)
+            return False
+
+    async def _answer(self, said: str, cancel: CancelToken) -> bool:
+        messages = [_QUESTION, Message(role="user", content=f'Caller: "{said}"')]
+        answer = ""
+        async for event in self._provider.stream(messages, [], cancel):
+            if isinstance(event, TextDelta):
+                answer += event.text
+        return re.match(r"\s*yes\b", answer, re.IGNORECASE) is not None
+
+
+def make_danger_question(
+    settings: Settings, *, env: Mapping[str, str] | None = None
+) -> DangerQuestion | None:
+    """The question for one call, or ``None`` if it isn't to be asked.
+
+    Only the local model is asked. Replayed calls know no extra question, and a paid
+    remote model would get a second request for every turn.
+    """
+    values = os.environ if env is None else env
+    if values.get("DUPLEX_DANGER_QUESTION", "").strip().lower() in _OFF:
+        return None
+    if settings.llm_provider != "mlx":
+        return None
+    return DangerQuestion(MLXLocalProvider(max_tokens=1, background=True))

@@ -204,7 +204,9 @@ class MLXLocalProvider:
     ``model`` is the registry name (default ``qwen3-4b``). ``host`` injects a
     :class:`ModelHost` (tests); otherwise the module-level shared host for the
     resolved model path is used, so every session in a process shares one
-    model load. Decoding defaults to greedy sampling (``temperature=0.0``),
+    model load. ``background`` is for questions beside a conversation: every
+    waiting answer goes first, and the prompt start that new calls begin with
+    stays the conversation's. Decoding defaults to greedy sampling (``temperature=0.0``),
     i.e. deterministic output for a given prompt and history.
     """
 
@@ -222,6 +224,7 @@ class MLXLocalProvider:
         retry_temperature: float = 0.3,
         retry_top_p: float = 0.95,
         queue_capacity: int = 64,
+        background: bool = False,
     ) -> None:
         if max_tokens < 1:
             msg = f"max_tokens must be >= 1 (got {max_tokens})"
@@ -238,6 +241,7 @@ class MLXLocalProvider:
         self._retry_temperature = retry_temperature
         self._retry_top_p = retry_top_p
         self._queue_capacity = queue_capacity
+        self._background = background
         self._prompt_cache: Any = None
         self._cache_tokens: list[int] = []
         self._last_prefill_tokens = 0
@@ -413,7 +417,8 @@ class MLXLocalProvider:
     ) -> None:
         """Run the worker and keep the consumer informed of early failures."""
         try:
-            await host.submit(runner, priority=Priority.LLM, cancel=cancel)
+            priority = Priority.TTS if self._background else Priority.LLM  # TTS is the lowest
+            await host.submit(runner, priority=priority, cancel=cancel)
         except asyncio.CancelledError:
             # Cancelled before the worker started: an empty stream, not an error.
             bridge.close()
@@ -465,7 +470,7 @@ class MLXLocalProvider:
                         finish_reason=str(last.finish_reason or "stop"),
                     )
                 )
-            if last is not None:
+            if last is not None and not self._background:
                 self._share_start(tokens[:start])
         except BaseException as exc:
             self._invalidate_cache()
