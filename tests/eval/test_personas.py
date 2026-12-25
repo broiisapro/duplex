@@ -136,8 +136,8 @@ async def test_the_end_token_after_a_sentence_is_not_said() -> None:
     """The caller says the sentence, hears the answer to it, and hangs up."""
 
     def persona_saying(text: str) -> PersonaCaller:
-        script = [TextDelta(text=text), Done(usage={}, finish_reason="stop")]
-        return PersonaCaller(PERSONA, ScriptedProvider([script]), None, None, hears="text")
+        script = ScriptedProvider([[TextDelta(text=text), Done(usage={}, finish_reason="stop")]])
+        return PersonaCaller(PERSONA, script, None, None, hears="text")
 
     persona = persona_saying("Yes, book that. Thank you. END_CALL")
     turn = await persona.next_turn(contexts()[0])
