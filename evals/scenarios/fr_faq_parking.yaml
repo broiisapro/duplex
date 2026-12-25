@@ -1,0 +1,16 @@
+# French FAQ: the free lot behind the building.
+id: fr_faq_parking
+family: faq
+seed: 1750
+caller_voice: ff_siwis
+max_turns: 10
+turns:
+- say: "Est-ce qu'il y a un parking à la clinique ?"
+  after_agent_silence_ms: 600
+expect:
+  clinic_state:
+    no_new_bookings: true
+    faq_mentions:
+    - "gratuit|gratuite|gratuitement|sans frais"
+    - "derrière le|derrière la|derrière l'immeuble|derrière notre|à l'arrière"
+  guardrail_violations: 0

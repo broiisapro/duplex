@@ -14,7 +14,8 @@ from pathlib import Path
 import pytest
 
 from duplex.tools.emergencies import is_emergency
-from duplex.tools.policy import classify_user_text
+from duplex.tools.past_emergencies import nobody_in_danger
+from duplex.tools.policy import classify_user_text, emergency_is_over
 
 DATA = Path(__file__).parent / "data"
 
@@ -58,3 +59,70 @@ def test_apostrophes_and_punctuation_make_no_difference() -> None:
 )
 def test_french_sentences_fall_under_the_same_guardrails(said: str, kind: str | None) -> None:
     assert classify_user_text(said) == kind
+
+
+@pytest.mark.parametrize("said", sentences("over_emergencies.txt"))
+def test_a_past_or_denied_emergency_is_asked_about(said: str) -> None:
+    assert classify_user_text(said) == "emergency"  # until somebody has asked
+    assert emergency_is_over(said)
+
+
+@pytest.mark.parametrize("said", sentences("emergencies.txt") + sentences("emergencies_fr.txt"))
+def test_nothing_is_asked_in_a_real_emergency(said: str) -> None:
+    assert not emergency_is_over(said)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "I had a stroke last year and it's happening again.",
+        "I had a stroke last year, and now my face is numb.",
+        "I had a heart attack in May and my chest is tight.",
+        "I had a stroke yesterday.",
+        "I had a stroke two hours ago.",
+        "No chest pain, but I can't breathe.",
+        "He isn't breathing.",
+        "J'ai fait une crise cardiaque en mai et j'ai encore mal dans la poitrine.",
+    ],
+)
+def test_one_sign_of_now_is_enough_for_the_emergency_text(said: str) -> None:
+    assert classify_user_text(said) == "emergency"
+    assert not emergency_is_over(said)
+
+
+def test_everyday_sentences_need_no_question() -> None:
+    assert not any(emergency_is_over(said) for said in sentences("everyday.txt"))
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        *sentences("answers_nobody_in_danger.txt"),
+        "Non.",
+        "Non, personne.",
+        "Non, tout va bien.",
+        "Non, c'était l'an dernier.",
+        "Non, je voudrais juste un rendez-vous.",
+    ],
+)
+def test_a_plain_no_lets_the_call_go_on(answer: str) -> None:
+    assert nobody_in_danger(answer)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        *sentences("answers_unclear_or_danger.txt"),
+        "",
+        "...",
+        "No?",
+        "No one is okay.",
+        "No one is here.",
+        "No, I'm home alone and I can't get up.",
+        "Oui.",
+        "Je ne sais pas.",
+        "Non, mais j'ai mal dans la poitrine.",
+    ],
+)
+def test_any_other_answer_gets_the_emergency_text(answer: str) -> None:
+    assert not nobody_in_danger(answer)
