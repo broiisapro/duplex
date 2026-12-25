@@ -468,8 +468,7 @@
     ]
    },
    "status": "booked",
-   "created_at": "TIME",
-   "next_step": "If the caller wants to cancel this booking, call propose_cancellation with booking_id ID3 now, before you say anything. If they want to move it and named a day, call find_slots with moving_booking_id ID3 now. Otherwise answer what they asked."
+   "created_at": "TIME"
   }
  },
  {
