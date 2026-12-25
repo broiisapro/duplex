@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import pytest
@@ -15,8 +15,10 @@ from duplex.agent.prompts import (
     fixed_texts,
 )
 from duplex.agent.session import introduction
+from duplex.core.cancel import CancelToken
 from duplex.core.events import ConsentUpdateEvent
-from duplex.core.types import Done, TextDelta
+from duplex.core.types import AudioFrame, Done, TextDelta
+from duplex.testing.fakes import FakeTTS
 
 IT_IS_AN_AI = "I'm an AI assistant for this fictional clinic."
 OPEN = "We are open on Saturday."
@@ -145,6 +147,68 @@ async def test_a_french_caller_hears_it_in_french(make_harness: Callable[..., An
     )
     await next_answer(harness, 1)
     assert heard(harness) == ["Je suis une assistante IA pour cette clinique fictive.", OPEN]
+    await harness.close()
+
+
+class VoiceDownAtFirst(FakeTTS):
+    """Fails, or makes no sound, the first ``times`` that ``word`` comes up."""
+
+    def __init__(self, clock: Any, word: str, *, times: int, fails: bool) -> None:
+        super().__init__(clock=clock)
+        self.word, self.times, self.fails = word, times, fails
+
+    def synthesize(self, text: str, voice: str, cancel: CancelToken) -> AsyncIterator[AudioFrame]:
+        if self.word not in text or not self.times:
+            return super().synthesize(text, voice, cancel)
+        self.times -= 1
+        return self._nothing()
+
+    async def _nothing(self) -> AsyncIterator[AudioFrame]:
+        if self.fails:
+            raise RuntimeError("the voice failed")
+        nothing: list[AudioFrame] = []
+        for frame in nothing:
+            yield frame
+
+
+@pytest.mark.parametrize("fails", [True, False], ids=["fails", "silent"])
+@pytest.mark.parametrize("times", [1, 2])
+async def test_a_voice_that_failed_in_the_greeting(
+    make_harness: Callable[..., Any], fails: bool, times: int
+) -> None:
+    """The second time it is the repeated sentence that nobody hears."""
+    harness = make_harness(
+        transcripts=["Are you open?"] * 3, scripts=[[TextDelta(OPEN), Done({}, "stop")]] * 3
+    )
+    harness.session._tts = VoiceDownAtFirst(harness.clock, "AI", times=times, fails=fails)
+    await harness.start()
+    await harness.run_until(lambda: harness.session.state == "listening")
+    for turn in (1, 2, 3):
+        await harness.speak_then_silence(20, 0)
+        await next_answer(harness, turn)
+    said = [OPEN, OPEN, OPEN]
+    said.insert(times - 1, IT_IS_AN_AI)
+    assert heard(harness) == said
+    await harness.close()
+
+
+@pytest.mark.parametrize("fails", [True, False], ids=["fails", "silent"])
+async def test_a_voice_that_failed_in_the_recording_notice(
+    make_harness: Callable[..., Any], fails: bool
+) -> None:
+    harness = make_harness(
+        transcripts=["Are you open?"], scripts=[[TextDelta(OPEN), Done({}, "stop")]]
+    )
+    harness.session._tts = VoiceDownAtFirst(harness.clock, "recorded", times=1, fails=fails)
+    await harness.start()
+    harness.transport.inject_client_event(
+        ConsentUpdateEvent(session_id="test-session", seq=1, recording=True)
+    )
+    await harness.run_until(lambda: heard(harness) == [DISCLOSURE_TEXT])
+    await harness.run_until(lambda: harness.session.state == "listening")
+    await harness.speak_then_silence(20, 0)
+    await next_answer(harness, 1)
+    assert heard(harness) == [DISCLOSURE_TEXT, RECORDING_NOTICE, OPEN]
     await harness.close()
 
 
