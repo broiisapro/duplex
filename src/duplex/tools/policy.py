@@ -95,6 +95,8 @@ class PolicyDecision:
     message: str | None = None
 
 
+#: How a read-back of one booking ends, in normalised words.
+_ONE_ASKED: Final = ("shall i book it", "shall i book that", "should i book it", "shall i go ahead")
 _PICK_FIRST: Final = PolicyDecision(
     False,
     "not_affirmative",
@@ -237,6 +239,8 @@ class ToolPolicy:
         """
         text = normalize_en(ctx.previous_agent_text_played)
         heard = [offer for offer in self._offers if offer.opening in text]
+        if count_times(text) == 1 and text.endswith(_ONE_ASKED):
+            heard = []  # one of the two, read back alone: a plain yes is enough
         if not heard:
             in_an_offer = any(proposal_id in offer.proposal_ids for offer in self._offers)
             if in_an_offer and count_times(text) > 1:  # "at one or two pm": which was it?
