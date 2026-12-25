@@ -42,7 +42,7 @@ import numpy as np
 
 from duplex.agent.config import SessionConfig, resolve_today_iso
 from duplex.agent.ports import Tracer
-from duplex.agent.prompts import system_prompt
+from duplex.agent.prompts import fixed_texts, system_prompt
 from duplex.agent.session import AgentSession
 from duplex.agent.settings_file import AgentFileConfig, load_agent_config
 from duplex.asr.parakeet import ParakeetASR
@@ -337,7 +337,13 @@ async def _warm_up_llm(settings: Settings, file: AgentFileConfig) -> None:
     provider = MLXLocalProvider(model=file.llm.model, max_tokens=DEFAULT_WARM_UP_TOKENS)
     cancel = CancelToken()
     today = resolve_today_iso(settings.clinic_today)
-    messages = [Message("system", system_prompt(today)), Message("user", "Hello")]
+    messages = [
+        Message("system", system_prompt(today)),
+        # Every call has the greeting here. Without it the start ends in another
+        # role than theirs, and no call could use it.
+        Message("assistant", fixed_texts("en").disclosure),
+        Message("user", "Hello"),
+    ]
     stream = provider.stream(messages, list(TOOL_SPECS), cancel)
     async for _event in stream:
         pass
