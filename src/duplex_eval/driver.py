@@ -346,6 +346,14 @@ class _RunState:
         )
 
 
+def _reasons(exc: BaseException) -> list[str]:
+    """What went wrong; a group of tasks only says that something did."""
+    if isinstance(exc, BaseExceptionGroup):
+        return [reason for inner in exc.exceptions for reason in _reasons(inner)]
+    cause = f" ({type(exc.__cause__).__name__}: {exc.__cause__})" if exc.__cause__ else ""
+    return [f"{type(exc).__name__}: {exc}{cause}"]
+
+
 class ScenarioDriver:
     """Drive one scenario over a caller channel.
 
@@ -399,7 +407,7 @@ class ScenarioDriver:
             state.errors.append(f"scenario timed out after {self._timeout_s:.0f}s")
         except Exception as exc:  # a failed call becomes a record, not a crash
             state.ended_reason = "error"
-            state.errors.append(f"{type(exc).__name__}: {exc}")
+            state.errors.extend(_reasons(exc))
         return state.outcome()
 
     # -- task group ----------------------------------------------------------

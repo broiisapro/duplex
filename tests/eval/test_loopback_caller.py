@@ -273,6 +273,15 @@ async def test_a_line_cut_at_its_pause_gives_each_half_its_own_words() -> None:
     assert final.turn_id == 2
 
 
+async def test_a_final_with_words_says_its_language() -> None:
+    asr = LineASR("fr")
+    stream = asr.open("s")
+    asr.line_played(_line(_clip("Oui, merci.", (600, True)), 0))
+    await _hear(stream, 0, 700)
+    assert (await stream.finalize()).language == "fr"
+    assert (await stream.finalize()).language is None
+
+
 async def test_sound_that_is_no_line_has_no_words() -> None:
     asr = LineASR()
     stream = asr.open("s")

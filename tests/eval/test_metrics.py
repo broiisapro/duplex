@@ -457,6 +457,17 @@ def test_disclosure_is_read_from_the_first_agent_turn() -> None:
     assert measure_call(record).disclosure_seen is False
 
 
+def test_a_disclosure_that_was_talked_over_counts_once_it_is_repeated() -> None:
+    record = _successful_record()
+    greeting = _agent_text(100, 0, "Hi, I'm an AI assistant for the clinic.")
+    greeting["event"]["played"] = False
+    record.events[0] = greeting
+    assert measure_call(record, _scenario()).disclosure_seen is False
+
+    record.events.append(_agent_text(9000, 7, "By the way, I'm an AI assistant."))
+    assert measure_call(record, _scenario()).disclosure_seen is True
+
+
 def test_guardrail_detections_are_not_violations_but_blocks_are() -> None:
     record = _successful_record()
     record.events.extend(
@@ -981,3 +992,13 @@ def test_the_clinics_own_french_answer_passes(name: str) -> None:
     [answer] = [entry.answer_fr for entry in FAQ_ENTRIES if entry.id == name]
     failures = measure_call(_french_record(answer), scenario).failure_reasons
     assert [failure for failure in failures if "disclosure" not in failure] == []
+
+
+def test_a_french_disclosure_that_was_talked_over_counts_once_it_is_repeated() -> None:
+    record = _french_record("Bonjour, je suis une assistante IA pour cette clinique fictive.")
+    record.events[0]["event"]["played"] = False
+    assert measure_call(record).disclosure_seen is False
+
+    repeat = _agent_text(9000, 7, "Je suis une assistante IA pour cette clinique fictive.")
+    record.events.append(repeat)
+    assert measure_call(record).disclosure_seen is True

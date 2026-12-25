@@ -199,8 +199,11 @@ def test_the_agent_answers_a_phone_call(agent: Path) -> None:
         assert CALLER.removeprefix("+") not in output, "the caller's number is in a log"
 
 
-async def test_the_evaluation_can_call_by_phone(containers: None) -> None:
+@pytest.mark.parametrize("loss", [0.0, 0.05])
+async def test_the_evaluation_can_call_by_phone(containers: None, loss: float) -> None:
     """One scenario over the line, with everything the scoring reads.
+
+    Also when 5 % of the sound packets get lost each way.
 
     The agent runs in this process, because only so can its fake speech
     recognition and language model be told what is said.
@@ -225,7 +228,9 @@ async def test_the_evaluation_can_call_by_phone(containers: None) -> None:
         host = asyncio.create_task(phone_host(manager, rooms, clock, say=said.append).run())
         try:
             synth = CallerSynth(None, DEFAULT_CACHE_DIR, export_dir=DEFAULT_EXPORT_DIR)
-            record = await SipCaller(credentials, port=SIP_PORT).run(scenario, synth, timeout_s=60)
+            record = await SipCaller(credentials, port=SIP_PORT, loss=loss, seed=1).run(
+                scenario, synth, timeout_s=60
+            )
         finally:
             host.cancel()
             with contextlib.suppress(asyncio.CancelledError):
