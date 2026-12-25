@@ -299,6 +299,17 @@ _FILLER: Final = frozenset(
         "on",
     ]
 )
+_FIRST_ONE: Final = re.compile(
+    r"\ble premier(?: creneau| rendez vous)? (?:me (?:va|convient)|est (?:bon|parfait|correct))\b"
+)
+#: "Oui, et ..." isn't finished, so it's no yes yet.
+_CUT_OFF: Final = re.compile(
+    r"\b(?:et(?: vous)?|donc|alors(?: l[ea]?)?|je|un|une|avec|pour|c est)$"
+)
+#: "Vous confirmez mardi" asks, also without a question mark.
+_ASKS: Final = re.compile(r"\bvous (?:me |le )?(?:confirmez|reservez|annulez|deplacez)\b")
+#: Said about the appointment itself, these keep it: "Jeudi, c'est parfait."
+_KEEPS: Final = re.compile(r"\b(?:parfait|excellent|confirme[rz]?)\b")
 _AROUND: Final = re.compile(r"\b(?:avec|(?:en |dans l |l )?apres midi|(?:le |au )?matin)\b")
 
 
@@ -318,6 +329,8 @@ def agrees_in_french(
     rest, clear = first.subn(" ", said) if first else (said, 0)
     rest, yes = _YES.subn(" ", rest)
     yes += clear
+    if books:  # beside a yes only: "Le premier créneau me va. Oui."
+        rest = _FIRST_ONE.sub(" ", rest)
     if moves_from is not None:  # "de jeudi à mardi", "mardi au lieu de jeudi"
         old = _WEEKDAYS.get(moves_from.weekday.capitalize(), "")
         rest = re.sub(rf"\b(?:au lieu )?de {old}\b(?: a(?= (?:{_DAYS})\b))?", " ", rest)
@@ -334,6 +347,13 @@ def agrees_in_french(
     for name, _ in _SERVICE_NAMES:
         rest = re.sub(rf"\b(?:un |une )?(?:{name}|massage)\b", " ", rest)
     words = set(_AROUND.sub(" ", rest).split())
+    if _ASKS.search(said) or _CUT_OFF.search(said):
+        return False
+    names_it = re.search(rf"\b(?:{_DAYS})\b", said) and not echo.search(said)
+    if cancels and moves_from is None and names_it and _KEEPS.search(said):
+        return False
+    if re.search(r"\bc est (?:moi|tout|vous)\b", said):
+        return False
     return yes > 0 and words <= _FILLER | set(_plain(change.practitioner).split())
 
 

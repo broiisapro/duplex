@@ -69,7 +69,14 @@ async def test_two_practitioners_are_both_named(clinic: ClinicClient) -> None:
 
 
 @pytest.mark.parametrize(
-    "said", ["Two o'clock, yes.", "Yes, two o'clock please.", "Yes, book the one at 2 PM."]
+    "said",
+    [
+        "Two o'clock, yes.",
+        "Yes, two o'clock please.",
+        "Yes, book the one at 2 PM.",
+        "Thursday at two works. Yes, please.",
+        "Yes, at two, please.",
+    ],
 )
 async def test_a_yes_that_names_one_time_books_that_one(clinic: ClinicClient, said: str) -> None:
     policy, found = await offered(clinic)
@@ -98,6 +105,10 @@ async def test_a_yes_that_names_one_time_books_that_one(clinic: ClinicClient, sa
         "Yes, the second one.",
         "Yes, that one.",
         "Yes, one moment.",
+        "Yes, look at one of them.",
+        "Yes, at two different places.",
+        "Yes, at two thirty.",
+        "Thursday at two works.",
         "Okay, you have two o'clock.",
         "Yes, I have two o'clock.",
         "Yes, I have two questions.",
@@ -176,3 +187,15 @@ async def test_times_far_apart_are_not_offered_together(clinic: ClinicClient) ->
     policy, found = await offered(clinic, **search)
     assert found["read_out"].endswith("at 1:00 PM. Shall I book it?")
     assert allows(policy, found["proposal_id"], found["read_out"], "Yes, please.")
+
+
+async def test_one_of_the_two_read_back_alone_needs_only_a_yes(clinic: ClinicClient) -> None:
+    """The model may read one of them back in its own words, much like the offer."""
+    policy, found = await offered(clinic)
+    one, two = found["options"]
+    for option, other in ((one, two), (two, one)):
+        alone = f"I have {option['summary']}. Shall I book it?"
+        assert allows(policy, option["proposal_id"], alone, "Yes, Thursday. Please book it.")
+        assert not allows(policy, other["proposal_id"], alone, "Yes, Thursday. Please book it.")
+    # This may be the offer of both, cut off before the second time.
+    assert not allows(policy, one["proposal_id"], f"I have {one['summary']}", "Yes.")

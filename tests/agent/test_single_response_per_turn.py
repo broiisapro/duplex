@@ -25,6 +25,10 @@ FUZZ_ENDPOINTER = EndpointerConfig(eot_silence_ms=40, max_silence_ms=120)
 FUZZ_FRAMES = 40
 
 
+#: Without words the model isn't asked.
+WORDS = ["one two three"] * FUZZ_FRAMES
+
+
 def random_activity(rng: random.Random, frames: int) -> list[bool]:
     """A random run of frames that both flaps and contains long speech runs."""
     activity: list[bool] = []
@@ -48,7 +52,7 @@ async def run_seed(
     """
     harness = make_harness(
         endpointer_config=FUZZ_ENDPOINTER,
-        transcripts=["one two three"] * FUZZ_FRAMES if speculative else (),
+        transcripts=WORDS,
         config=SessionConfig(
             today_iso="2026-10-20",
             session_id=f"fuzz-{seed}",
@@ -105,7 +109,7 @@ async def test_vad_flapping_never_double_responds_with_early_replies(
 
 
 async def test_committed_turn_ids_are_sequential(make_harness: Callable[..., Any]) -> None:
-    harness = make_harness(endpointer_config=FUZZ_ENDPOINTER)
+    harness = make_harness(endpointer_config=FUZZ_ENDPOINTER, transcripts=WORDS)
     await harness.start()
     await harness.run_until(lambda: harness.session.state == "listening")
     await harness.speak_then_silence(3, 20)
@@ -120,7 +124,7 @@ async def test_committed_turn_ids_are_sequential(make_harness: Callable[..., Any
 async def test_flapping_after_speech_end_commits_once(make_harness: Callable[..., Any]) -> None:
     """A SpeechStart inside the eot-silence window cancels the pending decision."""
     flapping = EndpointerConfig(eot_silence_ms=200, max_silence_ms=400)
-    harness = make_harness(endpointer_config=flapping)
+    harness = make_harness(endpointer_config=flapping, transcripts=WORDS)
     await harness.start()
     for _ in range(5):  # each SpeechStart lands well inside the 200 ms eot window
         harness.inject_speech()
@@ -140,7 +144,7 @@ async def test_one_response_for_a_single_long_turn(
     make_harness: Callable[..., Any], seed: int
 ) -> None:
     del seed
-    harness = make_harness(endpointer_config=FUZZ_ENDPOINTER)
+    harness = make_harness(endpointer_config=FUZZ_ENDPOINTER, transcripts=WORDS)
     await harness.start()
     for _ in range(20):
         harness.inject_speech()
