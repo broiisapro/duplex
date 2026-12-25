@@ -299,6 +299,9 @@ _FILLER: Final = frozenset(
         "on",
     ]
 )
+_FIRST_ONE: Final = re.compile(
+    r"\ble premier(?: creneau| rendez vous)? (?:me (?:va|convient)|est (?:bon|parfait|correct))\b"
+)
 #: "Oui, et ..." isn't finished, so it's no yes yet.
 _CUT_OFF: Final = re.compile(
     r"\b(?:et(?: vous)?|donc|alors(?: l[ea]?)?|je|un|une|avec|pour|c est)$"
@@ -326,6 +329,8 @@ def agrees_in_french(
     rest, clear = first.subn(" ", said) if first else (said, 0)
     rest, yes = _YES.subn(" ", rest)
     yes += clear
+    if books:  # beside a yes only: "Le premier créneau me va. Oui."
+        rest = _FIRST_ONE.sub(" ", rest)
     if moves_from is not None:  # "de jeudi à mardi", "mardi au lieu de jeudi"
         old = _WEEKDAYS.get(moves_from.weekday.capitalize(), "")
         rest = re.sub(rf"\b(?:au lieu )?de {old}\b(?: a(?= (?:{_DAYS})\b))?", " ", rest)
