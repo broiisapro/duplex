@@ -60,7 +60,7 @@ def _first_search(messages: list[Message]) -> dict[str, str] | None:
             return None
         if message.role == "user" and may_be_about_a_booking(message.content):
             return None
-    return search_request(asked.content)
+    return None  # trial: the model decides about every search
 
 
 def clinic_answer(messages: list[Message]) -> str | None:
