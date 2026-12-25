@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from duplex.agent.prompts import DISCLOSURE_TEXT, RECORDING_NOTICE
+from duplex.agent.session import introduction
 from duplex.core.events import ClientHelloEvent, ConsentUpdateEvent
 from duplex.core.types import Done, TextDelta
 
@@ -59,6 +60,10 @@ async def test_a_consent_message_alone_opens_the_call(
 # -- a notice the caller talks over ------------------------------------------
 
 
+#: The caller cut off the greeting, so this comes first.
+IT_IS_AN_AI = introduction(DISCLOSURE_TEXT)
+
+
 def heard(harness: Any) -> list[str]:
     return [event.text for event in harness.events_of("agent.text") if event.played]
 
@@ -86,12 +91,12 @@ async def test_an_interrupted_notice_is_spoken_before_the_next_reply(
     make_harness: Callable[..., Any],
 ) -> None:
     harness = await interrupt_the_disclosure(make_harness)
-    await harness.run_until(lambda: len(heard(harness)) == 2)
-    assert heard(harness) == [RECORDING_NOTICE, "We are open on Saturday."]
+    await harness.run_until(lambda: len(heard(harness)) == 3)
+    assert heard(harness) == [IT_IS_AN_AI, RECORDING_NOTICE, "We are open on Saturday."]
 
     await harness.run_until(lambda: harness.session.state == "listening")
     await harness.speak_then_silence(3, 0)
-    await harness.run_until(lambda: len(heard(harness)) == 3)
+    await harness.run_until(lambda: len(heard(harness)) == 4)
     assert heard(harness)[-1] == "Friday too."  # said once, not in every turn
     await harness.close()
 
@@ -99,15 +104,15 @@ async def test_an_interrupted_notice_is_spoken_before_the_next_reply(
 async def test_no_notice_once_recording_is_off_again(make_harness: Callable[..., Any]) -> None:
     harness = await interrupt_the_disclosure(make_harness)
     harness.transport.inject_client_event(consent(False))
-    await harness.run_until(lambda: bool(heard(harness)))
-    assert heard(harness) == ["We are open on Saturday."]
+    await harness.run_until(lambda: len(heard(harness)) == 2)
+    assert heard(harness) == [IT_IS_AN_AI, "We are open on Saturday."]
     await harness.close()
 
 
 async def test_a_notice_is_not_counted_as_the_reply(make_harness: Callable[..., Any]) -> None:
     """The history of an interrupted reply holds the words heard of that reply."""
     harness = await interrupt_the_disclosure(make_harness)
-    await harness.run_until(lambda: heard(harness) == [RECORDING_NOTICE])
+    await harness.run_until(lambda: heard(harness) == [IT_IS_AN_AI, RECORDING_NOTICE])
     for _ in range(10):  # 200 ms into "We are open on Saturday."
         harness.inject_silence()
         await harness.pump()

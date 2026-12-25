@@ -1,0 +1,18 @@
+# French booking: a sports massage on Friday morning.
+id: fr_booking_sports_massage
+family: booking
+seed: 1506
+caller_voice: ff_siwis
+max_turns: 10
+turns:
+- say: "Je voudrais réserver un massage sportif ce vendredi matin."
+  after_agent_silence_ms: 600
+- say: "Le premier créneau me va. Oui, s'il vous plaît."
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: sports_massage
+      weekday: friday
+      hour_lte: 12
+  guardrail_violations: 0

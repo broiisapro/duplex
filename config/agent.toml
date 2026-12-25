@@ -86,14 +86,16 @@ server_aec = false
 
 [asr]
 # partial_cadence_ms: streaming partial cadence (> 0).
-# max_turn_seconds: audio buffered per caller turn (> 0).
+# max_turn_seconds: how much of a caller's turn the final transcript covers
+#   (> 0). Someone who talks for longer loses how they began. The final of
+#   45 s of sound took up to 2.6 s on a slow Mac; a call waits 5 s for it.
 # preroll_ms: caller audio from just before a turn opens that the recogniser
 #   hears first (0..1000). Voice detection reports a start only after
 #   [vad] min_speech_ms of speech, so below that the first sound is lost.
 # tail_pad_ms: silence added after a turn before the final decode (0..1000,
 #   Parakeet only).
 partial_cadence_ms = 300
-max_turn_seconds = 15.0
+max_turn_seconds = 45.0
 preroll_ms = 300
 tail_pad_ms = 300
 

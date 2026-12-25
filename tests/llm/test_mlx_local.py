@@ -343,6 +343,47 @@ async def test_the_services_are_only_looked_up_when_the_caller_asks_about_them(
     assert calls == [first_tool]
 
 
+#: Every weekday, several months, the end of a year and a leap day.
+_DATES = (
+    "2026-10-18",
+    "2026-11-02",
+    "2026-11-24",
+    "2026-12-10",
+    "2026-12-24",
+    "2026-12-25",
+    "2026-12-31",
+    "2027-01-06",
+    "2027-02-13",
+    "2027-03-29",
+    "2027-07-01",
+    "2028-02-29",
+)
+
+
+@pytest.mark.mlx
+@pytest.mark.parametrize(
+    "said",
+    [
+        # Plain enough for a search without the model, and one for the model itself.
+        "Hi, I'd like to book an initial assessment for next Tuesday afternoon.",
+        "Hi, I'd like to book an initial assessment with Dana for next Tuesday afternoon.",
+    ],
+)
+async def test_a_booking_starts_with_find_slots_on_any_date(said: str) -> None:
+    """The date in the prompt must not decide which tool is called first."""
+    first: dict[str, list[str]] = {}
+    for today in _DATES:
+        provider = MLXLocalProvider(max_tokens=128)
+        messages = [
+            Message(role="system", content=system_prompt(today)),
+            Message(role="user", content=said),
+        ]
+        events = await _collect(provider, messages, list(TOOL_SPECS))
+        first[today] = [event.name for event in events if isinstance(event, ToolCallEvent)][:1]
+        print(today, first[today] or _reply(events))
+    assert first == {today: ["find_slots"] for today in _DATES}
+
+
 @pytest.mark.mlx
 async def test_two_turns_reuse_the_prompt_cache() -> None:
     provider = MLXLocalProvider(max_tokens=48)
@@ -392,10 +433,11 @@ async def test_a_new_call_starts_from_the_prompt_another_call_processed() -> Non
         assert provider._prompt_cache[0].offset == provider.cached_prompt_tokens
         return provider, events, (time.monotonic_ns() - start_ns) / 1e6
 
-    booking = "I'd like a sports massage on Friday at ten."
+    # Plain requests and questions about the clinic are answered without the model.
+    booking = "I'd like a sports massage with Marcus on Friday at ten."
     alone, first, cold_ms = await ask(booking)
     assert alone.last_common_prefix == 0
-    other, _, _ = await ask("What time do you close on Saturday?")
+    other, _, _ = await ask("Could I book a follow-up with Dana next Wednesday morning?")
     third, again, warm_ms = await ask(booking)
     for provider in (other, third):
         assert provider.last_common_prefix > 0.9 * alone.last_prefill_tokens
