@@ -23,6 +23,10 @@ the middle of a sound, because voice detection needs a moment to notice speech,
 and the model then drops words or returns no text at all. The silence in front
 is what fixes that; silence at the end alone does not.
 
+A turn may also stop in the middle of a sentence. The model then made up an ending
+in 82 of 2035 recordings of real speakers that were cut off somewhere, 4 % ("Give
+me a check for the first time."). Such words are left out.
+
 ``parakeet_mlx``/``mlx`` are imported lazily so the module imports on any
 platform; only the ``mlx``-marked tests load the model.
 """
@@ -37,7 +41,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
-from duplex.asr._tdt import HUM_BONUS, greedy_text, hum_tokens, latin_tokens
+from duplex.asr._tdt import FRAME_MS, HUM_BONUS, greedy_text, hum_tokens, latin_tokens
 from duplex.asr.language import language_of
 from duplex.audio.levels import windowed_dbfs
 from duplex.core.cancel import CancelToken
@@ -141,6 +145,8 @@ class ParakeetASR:
         import mlx.core as mx
         from parakeet_mlx.audio import get_logmel
 
+        # The silence added at the end is zeros, which a line with sound never has.
+        sound_samples = len(np.trim_zeros(pcm, "b"))
         audio = mx.array(pcm.astype(np.float32) / 32768.0)
         mel = get_logmel(audio, model.preprocessor_config)
         features, lengths = model.encoder(mel)
@@ -166,6 +172,7 @@ class ParakeetASR:
             allowed=self._allowed,
             hum_bonus=hum_bonus,
             stop=stop,
+            last_frame=sound_samples * 1000 // (_SAMPLE_RATE * FRAME_MS),
         )
 
     async def _decode(
