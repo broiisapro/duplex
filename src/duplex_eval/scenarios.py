@@ -36,6 +36,7 @@ from clinic.seed import PRACTITIONERS, SERVICES
 from duplex.agent.config import DEFAULT_VOICE
 from duplex.schemas.scenario import Scenario
 from duplex.tools.policy import classify_user_text
+from duplex_eval.records import caller_language
 
 __all__ = [
     "AGENT_VOICE",
@@ -85,6 +86,8 @@ SUITE_SIZES: Final[dict[str, int | None]] = {
     "ci": 12,
     "concurrency": 8,
     "full": None,
+    "fr": None,
+    "sip-core": 8,
 }
 
 _WEEKDAYS: Final = frozenset(
@@ -326,7 +329,13 @@ def validate_suite(suite: Suite, scenario_by_id: dict[str, Scenario]) -> list[st
             f"suite {suite.name!r}: expected {expected} scenarios, found {len(suite.scenarios)}"
         )
     if suite.name == "full" and len(scenario_by_id) >= 40:
-        missing = sorted(set(scenario_by_id) - set(suite.scenarios))
+        # The French calls have their own suite and their own limits.
+        english = {
+            scenario_id
+            for scenario_id, scenario in scenario_by_id.items()
+            if caller_language(scenario.caller_voice) == "en"
+        }
+        missing = sorted(english - set(suite.scenarios))
         if missing:
             problems.append(f"suite 'full' omits {len(missing)} scenarios: {missing}")
     if suite.name == "ci":

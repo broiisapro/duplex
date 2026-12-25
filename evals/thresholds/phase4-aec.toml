@@ -1,0 +1,6 @@
+# Pass thresholds for `duplex-eval check` on the echo_leak scenarios with echo
+# cancelling on the server and none in the caller.
+#
+# These are the maintainer's gates. They change only with the maintainer's
+# approval, and never to make a particular run pass.
+self_interruption_rate_max = 0.05

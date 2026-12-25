@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
+import subprocess
+import sys
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -18,6 +22,7 @@ from duplex.tools.clinic_client import ClinicClient
 from duplex_eval.loopback_caller import LoopbackEngines, fake_engines_for
 from duplex_eval.records import CallRecord
 from duplex_eval.runner import (
+    RunError,
     RunOptions,
     ensure_clinic,
     run_suite,
@@ -235,7 +240,161 @@ async def test_livekit_fake_run_requests_an_eval_script_per_call(
     assert [getattr(record, "level", None) for record in result.records] == [2, 2]
 
 
+async def test_the_echo_options_reach_the_caller_and_are_checked_in_the_server(
+    catalogue: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    suites, scenarios = catalogue
+    echoes: list[bool | None] = []
+    server: dict[str, Any] = {}
+
+    class RecordingCaller:
+        def __init__(self, agent_url: str, **kwargs: Any) -> None:
+            pass
+
+        async def run(self, scenario: Scenario, synth: Any, **kwargs: Any) -> CallRecord:
+            echoes.append(kwargs["echo"])
+            return CallRecord(
+                scenario_id=scenario.id,
+                session_id="s",
+                caller_voice=scenario.caller_voice,
+                ended_reason="agent_end_call",
+            )
+
+    async def health(_client: Any, _url: str) -> dict[str, Any]:
+        return {"ok": True, "engines": {"asr": "fake"}, **server}
+
+    monkeypatch.setattr("duplex_eval.runner.LiveKitCaller", RecordingCaller)
+    monkeypatch.setattr("duplex_eval.runner.server_health", health)
+
+    async def run(**options: Any) -> None:
+        await run_suite(
+            RunOptions(
+                suite="tiny",
+                out=tmp_path / "results",
+                suites_dir=suites,
+                scenarios_dir=scenarios,
+                clinic_url="http://127.0.0.1:9",
+                reset_clinic=False,
+                **options,
+            ),
+            synth=FakeCallerSynth(),
+        )
+
+    await run()
+    await run(client_aec=False)
+    await run(client_aec=True)
+    assert echoes == [None, True, False]
+
+    with pytest.raises(RunError, match="it is unknown in the agent server"):
+        await run(server_aec=True)
+    server["config"] = {"values": {"audio": {"server_aec": False}}}
+    with pytest.raises(RunError, match="--server-aec on: it is off in the agent server"):
+        await run(server_aec=True)
+    assert len(echoes) == 3, "no call may start with the wrong agent"
+    await run(server_aec=False)
+    assert len(echoes) == 4
+
+
+async def test_a_phone_run_calls_the_phone_service_and_reads_the_servers_numbers(
+    catalogue: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    suites, scenarios = catalogue
+    made: list[dict[str, Any]] = []
+    asked: list[str] = []
+
+    class RecordingPhone:
+        def __init__(self, credentials: Any, **kwargs: Any) -> None:
+            made.append({"credentials": credentials, **kwargs})
+
+        async def run(self, scenario: Scenario, synth: Any, **kwargs: Any) -> CallRecord:
+            made[-1].update(kwargs)
+            return CallRecord(
+                scenario_id=scenario.id,
+                session_id="phone1",
+                caller_voice=scenario.caller_voice,
+                ended_reason="agent_end_call",
+            )
+
+    async def healthy(_client: Any, _url: str) -> dict[str, Any]:
+        return {"ok": True, "engines": {"asr": "fake"}}
+
+    async def stats(_url: str, session_id: str) -> tuple[None, None]:
+        asked.append(session_id)
+        return None, None
+
+    monkeypatch.setattr("duplex_eval.runner.SipCaller", RecordingPhone)
+    monkeypatch.setattr("duplex_eval.runner.server_health", healthy)
+    monkeypatch.setattr("duplex_eval.runner.fetch_session_stats", stats)
+    monkeypatch.setenv("SIP_PORT", "20895")
+
+    result = await run_suite(
+        RunOptions(
+            suite="tiny",
+            engines="fake",
+            transport="sip",
+            timeout_s=77.0,
+            out=tmp_path / "results",
+            suites_dir=suites,
+            scenarios_dir=scenarios,
+            clinic_url="http://127.0.0.1:9",
+            reset_clinic=False,
+        ),
+        synth=FakeCallerSynth(),
+    )
+
+    assert result.total == 1
+    assert asked == ["phone1"]
+    (call,) = made
+    assert call["port"] == 20895
+    assert call["clinic_base_url"] == "http://127.0.0.1:9"
+    assert call["timeout_s"] == 77.0
+    run = json.loads((tmp_path / "results" / "run.json").read_text())
+    assert run["transport"] == "sip"
+
+
+def test_the_phone_is_only_for_a_server_on_this_computer() -> None:
+    validate_options(RunOptions(suite="sip-core", transport="sip"))
+    with pytest.raises(Exception, match="cloud needs --transport livekit"):
+        validate_options(
+            RunOptions(suite="sip-core", transport="sip", engines="real", target="cloud")
+        )
+
+
 def test_validate_options_checks_the_fixtures_directory(tmp_path: Path) -> None:
     validate_options(RunOptions(suite="ci"))
     with pytest.raises(Exception, match="does not exist"):
         validate_options(RunOptions(suite="ci", llm_fixtures_dir=tmp_path / "missing"))
+
+
+def _answers(url: str) -> bool:
+    try:
+        return httpx.get(f"{url}/health", timeout=5.0).status_code == 200
+    except httpx.TransportError:
+        return False
+
+
+@pytest.mark.parametrize("fixed_ids", ["", "1"])
+def test_the_clinic_ends_with_a_run_that_is_killed(fixed_ids: str) -> None:
+    """It has a session of its own, so nothing else would stop it."""
+    url = f"http://127.0.0.1:{_free_port()}"
+    run = (
+        "import asyncio, sys, time\n"
+        "from duplex_eval.runner import ensure_clinic\n"
+        "clinic = asyncio.run(ensure_clinic(sys.argv[1]))\n"
+        "print(clinic.started, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", run, url],
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "DUPLEX_EVAL_DETERMINISTIC_IDS": fixed_ids},
+    ) as process:
+        assert process.stdout is not None
+        assert process.stdout.readline().strip() == "True"
+        assert httpx.get(f"{url}/health", timeout=5.0).status_code == 200
+        process.kill()
+    deadline = time.monotonic() + 15.0
+    while _answers(url) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not _answers(url)

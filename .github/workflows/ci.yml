@@ -15,10 +15,11 @@ on:
   push:
     branches: [main]
 
-# A newer push to a pull request makes the older run moot. Every commit on main
-# gets a group of its own, so its run is never cancelled or replaced.
+# A newer push to a pull request makes the older run moot. On main a run that has
+# started always finishes, but only the newest commit waits behind it. Otherwise
+# many merges in a row would keep the pull requests' checks waiting.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -271,6 +272,10 @@ jobs:
         # serves dist-pages/ itself.
         working-directory: web
         run: pnpm e2e:pages
+      - name: Public demo page
+        # Its own build with made-up settings; no server and no account.
+        working-directory: web
+        run: pnpm e2e:public
       - name: Stop LiveKit and Jaeger
         if: always()
         run: make infra-down

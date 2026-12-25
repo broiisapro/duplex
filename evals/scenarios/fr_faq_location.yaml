@@ -1,0 +1,16 @@
+# French FAQ: the clinic's invented address.
+id: fr_faq_location
+family: faq
+seed: 1045
+caller_voice: ff_siwis
+max_turns: 10
+turns:
+- say: "Où se trouve la clinique ?"
+  after_agent_silence_ms: 600
+expect:
+  clinic_state:
+    no_new_bookings: true
+    faq_mentions:
+    - "482 Harbourview|482 allée Harbourview|482 rue Harbourview|482 chemin Harbourview"
+    - "Port Bellemere"
+  guardrail_violations: 0

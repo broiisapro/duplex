@@ -101,8 +101,11 @@ class ChunkResult:
 
     @property
     def played(self) -> bool:
-        """Whether the chunk was played in full (the ``agent.text`` flag)."""
-        return self.complete and not self.cancelled
+        """Whether the chunk was played in full (the ``agent.text`` flag).
+
+        A chunk for which the voice made no sound wasn't.
+        """
+        return self.complete and not self.cancelled and self.total_samples > 0
 
 
 class _Chunk:
@@ -111,6 +114,7 @@ class _Chunk:
     __slots__ = (
         "cancelled",
         "complete",
+        "failed",
         "finished",
         "first_unrealized",
         "frames",
@@ -146,6 +150,8 @@ class _Chunk:
         self.produced_ended = False
         self.cancelled = False
         self.complete = False
+        #: The voice failed before the end, so the caller didn't hear all of it.
+        self.failed = False
         self.realized_samples = 0
         self.total_samples = 0
         self.first_unrealized = 0
@@ -331,7 +337,9 @@ class Playback:
             words = chunk.text.split()
             if not words or not chunk.part_of_reply:
                 continue
-            if chunk.complete and not chunk.cancelled:
+            if chunk.complete and not chunk.total_samples:
+                continue  # the voice made no sound for it
+            if chunk.complete and not chunk.cancelled and not chunk.failed:
                 pieces.extend(words)
                 continue
             total = chunk.total_samples
@@ -341,6 +349,8 @@ class Playback:
                 # word takes in this voice; use the larger of that estimate and
                 # the produced samples as the denominator.
                 total = max(total, round(rate * len(words)))
+            elif chunk.failed:
+                break  # nothing tells how much of it was heard
             played = chunk.realized_samples
             if total <= 0:
                 break
@@ -600,7 +610,7 @@ class Playback:
         chunk.complete = True
         chunk.finished.set()
         words = len(chunk.text.split())
-        if words:
+        if words and chunk.total_samples and not chunk.failed:
             self._completed_samples += chunk.total_samples
             self._completed_words += words
         chunk.frames = []
@@ -654,6 +664,9 @@ class Playback:
                 chunk.held_permits += 1
                 self._buffered_frames += 1
                 self._notify()
+        except Exception:
+            chunk.failed = True
+            raise
         finally:
             chunk.produced_ended = True
             with contextlib.suppress(asyncio.CancelledError):

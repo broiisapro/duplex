@@ -1,0 +1,55 @@
+# The caller on a bad network. Started by infra/netem/run.sh, which sets every
+# variable; no port is published.
+
+services:
+  # Hands the host's agent server and clinic to the caller through unix sockets.
+  # They listen on 127.0.0.1 only, which another container can't reach.
+  relay:
+    image: ${NETEM_IMAGE}
+    pull_policy: never
+    platform: linux/arm64
+    command: ["relay"]
+    network_mode: "${NETEM_RELAY_NETWORK}"
+    cap_drop: [ALL]
+    environment:
+      NETEM_HOST: ${NETEM_HOST}
+      AGENT_PORT: ${AGENT_PORT}
+      CLINIC_PORT: ${CLINIC_PORT}
+    volumes:
+      - sockets:/run/netem
+
+  # The only container whose network is made worse. It has a network of its own,
+  # so nothing else passes through the interfaces that netem works on.
+  caller:
+    image: ${NETEM_IMAGE}
+    platform: linux/arm64
+    build:
+      context: ../..
+      dockerfile: infra/netem/Dockerfile
+    depends_on: [relay]
+    init: true
+    cap_add: [NET_ADMIN]
+    security_opt: ["no-new-privileges:true"]
+    sysctls:
+      # Lets packets for 127.0.0.1 be rewritten to LiveKit's address.
+      net.ipv4.conf.all.route_localnet: "1"
+    networks: [livekit]
+    environment:
+      AGENT_PORT: ${AGENT_PORT}
+      CLINIC_PORT: ${CLINIC_PORT}
+      LIVEKIT_SIGNAL_PORT: ${LIVEKIT_SIGNAL_PORT}
+      LIVEKIT_UDP_PORT: ${LIVEKIT_UDP_PORT}
+      NETEM_UID: ${NETEM_UID}
+      NETEM_GID: ${NETEM_GID}
+      NETEM_GIT_SHA: ${NETEM_GIT_SHA}
+    volumes:
+      - sockets:/run/netem
+      - ${NETEM_OUT}:/results
+
+networks:
+  livekit:
+    external: true
+    name: ${NETEM_LIVEKIT_NETWORK}
+
+volumes:
+  sockets:

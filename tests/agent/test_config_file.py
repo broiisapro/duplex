@@ -162,10 +162,10 @@ def test_effective_values_expose_every_documented_tunable() -> None:
     assert values["session"]["bargein_words_after_ms"] == 400
     assert values["session"]["backchannel_max_s"] == pytest.approx(1.2)
     assert values["playback"] == {"lookahead_ms": 200, "max_chunks": 4}
-    assert values["audio"] == {"server_aec": False}
+    assert values["audio"] == {"server_aec": True}
     assert values["asr"] == {
         "partial_cadence_ms": 300,
-        "max_turn_seconds": 15.0,
+        "max_turn_seconds": 45.0,
         "preroll_ms": 300,
         "tail_pad_ms": 300,
     }

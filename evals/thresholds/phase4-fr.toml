@@ -1,0 +1,7 @@
+# Pass thresholds for `duplex-eval check` on the French suite.
+#
+# These are the maintainer's gates. They change only with the maintainer's
+# approval, and never to make a particular run pass.
+scenarios_min = 12
+task_success_min = 0.75
+caller_wer_max = 0.15

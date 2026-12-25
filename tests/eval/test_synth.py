@@ -298,6 +298,36 @@ async def test_committed_ci_export_loads_offline(tmp_path: Path) -> None:
     assert clip.speech_end_sample == first["speech_end_sample"]
 
 
+async def test_a_second_export_holds_only_what_the_first_does_not(tmp_path: Path) -> None:
+    suite_path = tmp_path / "suite.yaml"
+    suite_path.write_text(_suite_yaml(), encoding="utf-8")
+    items = suite_utterances(load_suite_scenarios(suite_path))
+    exporter = CallerSynth(FakeTTS(), tmp_path / "exporter", export_dir=None)
+    first, second = tmp_path / "first", tmp_path / "second"
+    shared = exporter.key_for(items[0][2], items[0][3])
+    others = {exporter.key_for(text, voice) for _, _, text, voice in items[1:]}
+    await export_suite(suite_path, first, exporter, leave_out=others)
+    result = await export_suite(suite_path, second, exporter, leave_out={shared})
+    assert result.n_clips == len(items) - 1
+
+    both = CallerSynth(None, tmp_path / "cache", export_dir=(first, second))
+    for _, _, text, voice in items:
+        assert (await both.synthesize(text, voice)).source == "export"
+    alone = CallerSynth(None, tmp_path / "other-cache", export_dir=second)
+    with pytest.raises(CallerSynthError, match="no cached or exported"):
+        await alone.synthesize(items[0][2], items[0][3])
+
+
+@pytest.mark.parametrize("suite", ["full", "fr"])
+async def test_every_scripted_caller_can_speak_without_the_voice_model(
+    suite: str, tmp_path: Path
+) -> None:
+    synth = CallerSynth(None, tmp_path / "cache")
+    for _scenario, _turn, text, voice in suite_utterances(load_suite_scenarios(suite)):
+        clip = await synth.synthesize(text, voice)
+        assert (clip.source, clip.text, clip.voice) == ("export", text, voice)
+
+
 def test_kokoro_revision_reads_the_lock() -> None:
     revision = kokoro_revision()
     assert revision != "unknown"

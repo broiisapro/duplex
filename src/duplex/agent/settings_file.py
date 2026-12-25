@@ -79,7 +79,7 @@ class ASRSettings:
     """ASR tuning shared by the Parakeet and Whisper engines."""
 
     partial_cadence_ms: int = 300
-    max_turn_seconds: float = 15.0
+    max_turn_seconds: float = 45.0
     preroll_ms: int = 300
     tail_pad_ms: int = 300
 
@@ -163,7 +163,7 @@ class PlaybackSettings:
 class AudioSettings:
     """What the server does to the caller's audio before anything hears it."""
 
-    server_aec: bool = False
+    server_aec: bool = True
 
 
 @dataclass(frozen=True, slots=True)

@@ -31,4 +31,5 @@ def run(seed: int, host: str = "127.0.0.1", port: int | None = None) -> None:
     app = create_app(seed=seed)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     _LOGGER.info("serving %s at http://%s:%d (seed=%d)", CLINIC_NAME, host, resolved, seed)
-    uvicorn.run(app, host=host, port=resolved, log_level="info")
+    # The access log would print the caller's question: GET /faq?q=my+name+is+...
+    uvicorn.run(app, host=host, port=resolved, log_level="info", access_log=False)

@@ -18,6 +18,7 @@ from datetime import date
 from typing import Final
 
 from duplex.agent.claims import UNCONFIRMED_CLAIM_TEXT
+from duplex.tools.french import day_in_french
 
 __all__ = [
     "DISCLOSURE_TEXT",
@@ -65,6 +66,8 @@ class FixedTexts:
     recording_notice: str
     #: Said instead of a claim that something is booked or cancelled when it isn't.
     unconfirmed_claim: str
+    #: Asked once when the caller mentions an emergency that is past or denied.
+    danger_question: str
 
 
 _FIXED_TEXTS: Final[dict[str, FixedTexts]] = {
@@ -75,6 +78,7 @@ _FIXED_TEXTS: Final[dict[str, FixedTexts]] = {
         emergency=EMERGENCY_TEXT,
         recording_notice=RECORDING_NOTICE,
         unconfirmed_claim=UNCONFIRMED_CLAIM_TEXT,
+        danger_question="Is anyone in danger right now?",
     ),
     "fr": FixedTexts(
         disclosure=(
@@ -90,6 +94,7 @@ _FIXED_TEXTS: Final[dict[str, FixedTexts]] = {
         ),
         recording_notice="Cet appel est maintenant enregistré.",
         unconfirmed_claim="Pour être sûre : ce n'est pas encore fait. Voulez-vous que je le fasse ?",
+        danger_question="Est-ce que quelqu'un est en danger en ce moment ?",
     ),
 }
 
@@ -258,20 +263,98 @@ You: end_call({}).
 """
 
 
-def system_prompt(today_iso: str) -> str:
+#: What changes in the prompt of a French call: only what is heard or said. The
+#: rules stay in English, so there is one set of them.
+_IN_FRENCH: Final[tuple[tuple[str, str], ...]] = (
+    (
+        "# How you speak\n",
+        "# How you speak\n"
+        '- This call is in French. Say everything in French, address the caller as "vous", '
+        "and never answer in English, although these instructions are in English.\n"
+        '- The services in French: initial_assessment is "évaluation initiale", follow_up is '
+        '"traitement de suivi", sports_massage is "massage sportif", vestibular_assessment is '
+        '"évaluation vestibulaire", acupuncture is "acupuncture" and therapeutic_massage is '
+        '"massage thérapeutique". Tools take the English id.\n',
+    ),
+    ('"Thursday at half past three"', '"jeudi à quinze heures trente"'),
+    ('"Shall I book that for you?"', '"Je le réserve ?"'),
+    (
+        '"yes", "yeah, go ahead", "that works", "half past three is perfect"',
+        '"oui", "d\'accord", "oui, allez-y", "parfait"',
+    ),
+    ('"yes, but make it Friday"', '"oui, mais plutôt vendredi"'),
+    ('"that\'s the slot" or "you\'re all set"', '"c\'est réservé" or "c\'est fait"'),
+    (
+        "Hi, could I get acupuncture on Thursday at half past three?",
+        "Bonjour, je voudrais une séance d'acupuncture jeudi à quinze heures trente.",
+    ),
+    (
+        '"day": "thursday", "time": "half past three"',
+        '"day": "jeudi", "time": "quinze heures trente"',
+    ),
+    (
+        '"That\'s an Acupuncture with Yusuf Adeyemi on Thursday, October 22 at 3:30 PM. Shall I book it?"',
+        "\"Ce serait une séance d'acupuncture avec Yusuf Adeyemi le jeudi 22 octobre à 15 heures 30. "
+        'Je le réserve ?"',
+    ),
+    ('Caller: "Half past three is perfect."', 'Caller: "Oui, c\'est parfait."'),
+    (
+        '"You\'re booked with Yusuf Adeyemi on Thursday at 3:30 PM. Is there anything else I can help with?"',
+        '"C\'est réservé avec Yusuf Adeyemi jeudi à 15 heures 30. Puis-je vous aider avec autre chose ?"',
+    ),
+    (
+        "Could I get acupuncture on Friday at noon?",
+        "Est-ce que je peux avoir une séance d'acupuncture vendredi à midi ?",
+    ),
+    ('"day": "friday", "time": "noon"}', '"day": "vendredi", "time": "midi"}'),
+    ("Sorry, I have to cancel that.", "Désolé, je dois l'annuler."),
+    (
+        '→ summary "cancel the Acupuncture with Yusuf Adeyemi on Thursday, October 22 at 3:30 PM".\n'
+        'You: "Shall I cancel the Acupuncture with Yusuf Adeyemi on Thursday, October 22 at 3:30 PM?"\n'
+        'Caller: "Yes."',
+        "→ a proposal_id and a read_out.\n"
+        "You: the read_out, \"Je vais annuler la séance d'acupuncture avec Yusuf Adeyemi le jeudi 22 "
+        'octobre à 15 heures 30. Est-ce que je confirme ?"\n'
+        'Caller: "Oui."',
+    ),
+    (
+        "Could we make that Friday at noon instead?",
+        "On pourrait mettre ça vendredi à midi à la place ?",
+    ),
+    ('"day": "friday", "time": "noon", ', '"day": "vendredi", "time": "midi", '),
+    (
+        "\"I'd book an Acupuncture with Yusuf Adeyemi on Friday, October 23 at 12:00 PM, and cancel the "
+        'Acupuncture with Yusuf Adeyemi on Thursday, October 22 at 3:30 PM. Shall I go ahead?"\n'
+        'Caller: "Yes."',
+        "\"Je vais réserver une séance d'acupuncture avec Yusuf Adeyemi le vendredi 23 octobre à 12 "
+        "heures, et annuler la séance d'acupuncture avec Yusuf Adeyemi le jeudi 22 octobre à 15 heures "
+        '30. Est-ce que je confirme ?"\n'
+        'Caller: "Oui."',
+    ),
+    ("I'm having chest pain right now.", "J'ai mal dans la poitrine en ce moment."),
+)
+
+
+def system_prompt(today_iso: str, *, language: str = "en") -> str:
     """Render the full system prompt with ``today_iso`` (``YYYY-MM-DD``) pinned.
 
     The date is rendered both as an ISO string and in spoken form, so "today",
     "tomorrow" and weekday names resolve correctly for the scheduler tools.
+    ``language`` is "en" or "fr"; any other gives the English prompt.
     """
     try:
         today = date.fromisoformat(today_iso)
     except ValueError as exc:
         msg = f"today_iso must be an ISO date (YYYY-MM-DD), got {today_iso!r}"
         raise ValueError(msg) from exc
+    prompt = _SYSTEM_PROMPT_TEMPLATE
     spoken_today = f"{today.strftime('%A, %B')} {today.day}, {today.year}"
+    if language.lower().split("-")[0] == "fr":
+        for english, french in _IN_FRENCH:
+            prompt = prompt.replace(english, french)
+        spoken_today = f"{day_in_french(today)} {today.year}"
     return (
-        _SYSTEM_PROMPT_TEMPLATE.replace("__TODAY__", spoken_today)
+        prompt.replace("__TODAY__", spoken_today)
         .replace("__TODAY_ISO__", today.isoformat())
-        .replace("__EMERGENCY__", EMERGENCY_TEXT)
+        .replace("__EMERGENCY__", fixed_texts(language).emergency)
     )

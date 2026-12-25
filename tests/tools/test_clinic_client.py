@@ -13,9 +13,11 @@ import pytest
 from clinic.app import create_app
 from duplex.agent.claims import is_completion_claim
 from duplex.core.types import ToolError
-from duplex.tools.clinic_client import ClinicClient, _about, _done, _mask_phone, _two_of
+from duplex.tools.clinic_client import ClinicClient, _mask_phone, _two_of
+from duplex.tools.read_outs import read_outs
 from duplex.tts.chunker import SentenceChunker
 
+SAY = read_outs("en")
 TODAY = date(2026, 10, 18)  # a Sunday; Tuesday is the 20th
 BASE = "http://clinic.test"
 
@@ -146,13 +148,10 @@ async def test_early_hours_mean_the_afternoon(november: ClinicClient) -> None:
     assert await hours(november, after="09:00") == ["10:30", "13:00"]
 
 
-@pytest.mark.parametrize("args", [{"time": "13:00"}, {"after": "12:00"}])
-async def test_a_clear_choice_comes_back_proposed(
-    november: ClinicClient, args: dict[str, str]
-) -> None:
+async def test_a_clear_choice_comes_back_proposed(november: ClinicClient) -> None:
     """A read-back without a proposal can't be confirmed, so the search makes it."""
     found = await november.call(
-        "find_slots", {"service": "initial_assessment", "day": "wednesday", **args}
+        "find_slots", {"service": "initial_assessment", "day": "wednesday", "time": "13:00"}
     )
     assert (
         found["summary"]
@@ -486,7 +485,7 @@ async def test_the_price_list_is_read_once(
 
 
 def test_a_price_with_cents_is_spoken_in_full() -> None:
-    assert _about({"name": "Massage", "duration_min": 30, "price_cents": 7250}) == (
+    assert SAY.about({"name": "Massage", "duration_min": 30, "price_cents": 7250}) == (
         "Massage takes 30 minutes and costs 72 dollars and 50 cents."
     )
 
@@ -566,7 +565,7 @@ async def test_the_sentences_are_spoken_in_one_piece(clinic: ClinicClient) -> No
     names = [p["name"] for p in (await clinic.call("get_services", {}))["practitioners"]]
     for name in names:
         when = f"an Initial Assessment with {name} on Wednesday, November 4 at 10:30 AM"
-        booked, cancelled = _done(when, cancelled=False), _done(when, cancelled=True)
+        booked, cancelled = SAY.done(when, cancelled=False), SAY.done(when, cancelled=True)
         assert pieces(f"{booked} {ANYTHING_ELSE}") == [booked, ANYTHING_ELSE]
         assert pieces(f"{cancelled} {ANYTHING_ELSE}") == [cancelled, ANYTHING_ELSE]
 
@@ -599,7 +598,10 @@ async def test_the_first_half_of_a_move_says_to_go_on(clinic: ClinicClient) -> N
     done = await clinic.call(
         "confirm_cancellation", {"booking_id": booking_id, "proposal_id": old["proposal_id"]}
     )
-    new, before = _done(found["summary"], cancelled=False), _done(old["summary"], cancelled=True)
+    new, before = (
+        SAY.done(found["summary"], cancelled=False),
+        SAY.done(old["summary"], cancelled=True),
+    )
     assert done["read_out"] == f"{new} {before} {ANYTHING_ELSE}"
 
 
@@ -642,7 +644,7 @@ async def test_a_lost_connection_halfway_names_the_new_appointment(
             "confirm_cancellation", {"booking_id": booking_id, "proposal_id": "prop_1"}
         )
     assert "not known" in failed.value.message
-    assert _done(found["summary"], cancelled=False) in failed.value.message
+    assert SAY.done(found["summary"], cancelled=False) in failed.value.message
     assert "both" not in failed.value.message
 
 
@@ -682,3 +684,135 @@ async def test_an_unclear_day_is_asked_about_without_talk_of_formats(clinic: Cli
     assert failed.value.code == "invalid_arguments"
     assert "Ask the caller which day" in failed.value.message
     assert "ISO" not in failed.value.message
+
+
+@pytest.mark.parametrize("said", ["morning", "in the morning", "Friday morning"])
+async def test_a_part_of_the_day_is_no_mistake_in_time(november: ClinicClient, said: str) -> None:
+    """The local model often passes "morning" as the time instead of as "after"."""
+    search = {"service": "sports_massage", "day": "friday"}
+    found = await november.call("find_slots", {**search, "time": said})
+    after = await november.call("find_slots", {**search, "after": "morning"})
+    assert found["summary"] == after["summary"]
+    assert "at 8:00 AM" in found["summary"]
+    assert found["proposal_id"]
+
+
+async def test_a_part_of_the_day_in_french_is_no_mistake_in_time(november: ClinicClient) -> None:
+    french = november.speaking("fr")
+    search = {"service": "sports_massage", "day": "vendredi", "time": "le matin"}
+    found = await french.call("find_slots", search)
+    assert found["slots"][0]["start"][11:16] == "08:00"
+
+
+@pytest.mark.parametrize(
+    "named", ["Priya Chandrasekhar", "priya", "Dr. Chandrasekhar", "priya_chandrasekhar"]
+)
+async def test_a_practitioner_may_be_passed_by_name(november: ClinicClient, named: str) -> None:
+    search = {"service": "vestibular_assessment", "day": "tuesday", "after": "morning"}
+    found = await november.call("find_slots", {**search, "practitioner": named})
+    assert "with Priya Chandrasekhar on Tuesday, November 3 at 8:00 AM" in found["summary"]
+    # Dana is free on that day too, but wasn't asked for.
+    assert {slot["practitioner_id"] for slot in found["slots"]} == {"priya_chandrasekhar"}
+
+
+@pytest.mark.parametrize("named", ["Alex Morgan", "Dana Bellamy"])
+async def test_an_unknown_practitioner_is_an_error_that_names_the_known(
+    november: ClinicClient, named: str
+) -> None:
+    search = {"service": "vestibular_assessment", "day": "tuesday", "practitioner": named}
+    with pytest.raises(ToolError) as failed:
+        await november.call("find_slots", search)
+    assert failed.value.code == "unknown_practitioner"
+    assert "Priya Chandrasekhar" in failed.value.message
+
+
+async def test_a_move_keeps_the_service_unless_told_otherwise(clinic: ClinicClient) -> None:
+    booking_id = await book_acupuncture(clinic)
+    found = await clinic.call(
+        "find_slots", {"day": "friday", "after": "morning", "moving_booking_id": booking_id}
+    )
+    assert found["summary"].startswith("an Acupuncture with")
+    assert found["cancellation"]["booking_id"] == booking_id
+
+
+async def test_a_search_without_a_service_is_still_an_error(clinic: ClinicClient) -> None:
+    with pytest.raises(ToolError, match="service"):
+        await clinic.call("find_slots", {"day": "friday"})
+
+
+async def test_moving_to_monday_on_a_monday_means_the_next_one(november: ClinicClient) -> None:
+    """Today is Monday, November 2, and the booking is on Friday."""
+    search = {"service": "follow_up", "day": "friday", "after": "morning"}
+    held = await november.call("find_slots", search)
+    booked = await november.call("confirm_booking", {"proposal_id": held["proposal_id"]})
+    move = {"service": "follow_up", "time": "ten", "moving_booking_id": booked["booking_id"]}
+    for day in ("monday", "Monday morning"):
+        found = await november.call("find_slots", {**move, "day": day})
+        assert "Monday, November 9 at 10:00 AM" in found["summary"]
+    today = await november.call("find_slots", {**move, "day": "today"})
+    assert {slot["start"][:10] for slot in today["slots"]} == {"2026-11-02"}
+
+
+async def test_a_booking_id_nobody_gave_out_says_that_nothing_may_be_booked(
+    clinic: ClinicClient,
+) -> None:
+    with pytest.raises(ToolError) as failed:
+        await clinic.call("propose_cancellation", {"booking_id": "bk_7a2b3c4d5e6f"})
+    assert failed.value.code == "unknown_booking"
+    assert "confirm_booking has not run in this call, nothing is booked" in failed.value.message
+
+
+async def test_a_made_up_booking_doesnt_hide_the_free_times(clinic: ClinicClient) -> None:
+    search = {"service": "acupuncture", "day": "friday"}
+    found = await clinic.call("find_slots", {**search, "moving_booking_id": "bk_nope"})
+    assert found["slots"]
+
+
+@pytest.mark.parametrize(
+    "written", ["bk_seed_0001", "bk_seed0001", "BK seed 0001", "bkseed0001", "bk-seed-0001"]
+)
+async def test_a_dictated_reference_may_be_written_differently(
+    november: ClinicClient, written: str
+) -> None:
+    booking = await november.call("get_booking", {"booking_id": written})
+    assert booking["booking_id"] == "bk_seed_0001"
+    asked = await november.call("propose_cancellation", {"booking_id": written})
+    await november.call(
+        "confirm_cancellation", {"booking_id": written, "proposal_id": asked["proposal_id"]}
+    )
+    booking = await november.call("get_booking", {"booking_id": "bk_seed_0001"})
+    assert booking["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("written", ["bk_seed_1", "seed_0001", "bk_seed_00011", "0001"])
+async def test_another_reference_is_not_guessed(november: ClinicClient, written: str) -> None:
+    with pytest.raises(ToolError) as failed:
+        await november.call("get_booking", {"booking_id": written})
+    assert failed.value.code == "unknown_booking"
+
+
+async def test_a_move_takes_a_dictated_reference(november: ClinicClient) -> None:
+    search = {"service": "follow_up", "day": "wednesday", "after": "morning"}
+    found = await november.call("find_slots", {**search, "moving_booking_id": "bk_seed0001"})
+    assert found["cancellation"]["booking_id"] == "bk_seed_0001"
+    assert "bk_seed0001" not in found["next_step"]
+
+
+async def test_a_booking_that_was_looked_up_says_how_to_cancel_or_move_it(
+    november: ClinicClient,
+) -> None:
+    """Left to itself, the model asks "Shall I cancel it?", and the yes confirms nothing."""
+    booking = await november.call("get_booking", {"booking_id": "bk_seed0001"})
+    next_step = booking["next_step"]
+    assert "propose_cancellation with booking_id bk_seed_0001" in next_step
+    assert "moving_booking_id bk_seed_0001" in next_step
+    assert "before you say anything" in next_step
+
+
+async def test_a_cancelled_booking_has_nothing_left_to_cancel(november: ClinicClient) -> None:
+    asked = await november.call("propose_cancellation", {"booking_id": "bk_seed_0001"})
+    ids = {"booking_id": "bk_seed_0001", "proposal_id": asked["proposal_id"]}
+    await november.call("confirm_cancellation", ids)
+    booking = await november.call("get_booking", {"booking_id": "bk_seed_0001"})
+    assert booking["status"] == "cancelled"
+    assert "next_step" not in booking

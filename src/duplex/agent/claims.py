@@ -26,6 +26,7 @@ from collections.abc import Collection, Iterable
 from typing import Final
 
 from duplex.asr.normalize import normalize_en
+from duplex.tools.french import claim_in_english
 from duplex.tools.policy import ConfirmedChange
 
 __all__ = [
@@ -43,8 +44,9 @@ _MONTHS: Final = (
 )
 #: Up to a dozen words between the appointment and what happened to it.
 _DETAILS: Final = r"(?:(?!(?:is|was|has|can|could|will|would)\b)[\w':,-]+\s+){0,12}?"
+_JUST: Final = r"(?:(?:now|all|just|already|successfully)\s+)?"
 _IS_DONE: Final = (
-    r"(?:is|has been|was)\s+(?:now\s+|all\s+)?(?:booked|confirmed|reserved|scheduled|cancelled"
+    rf"(?:is|has\s+{_JUST}been|was)\s+{_JUST}(?:booked|confirmed|reserved|scheduled|cancelled"
     r"|canceled|moved|rescheduled|changed|complete|completed|done|processed)\b"
 )
 
@@ -56,7 +58,7 @@ _COMPLETION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     ),
     re.compile(
         r"\b(?:your|the)\s+(?:appointment|booking|slot|cancellation)"
-        r"(?:\s+(?:is|has been|was)|'s been)\s+(?:now\s+|all\s+)?"
+        rf"(?:\s+(?:is|has\s+{_JUST}been|was)|'s\s+{_JUST}been)\s+{_JUST}"
         r"(?:booked|confirmed|reserved|scheduled|cancelled|canceled|moved|rescheduled|changed|complete|completed|done"
         r"|processed)\b"
     ),
@@ -163,6 +165,11 @@ def _normalise(text: str) -> str:
     return _APOSTROPHE_RE.sub("'", whole).strip().lower()
 
 
+def _sentences(normalised: str) -> list[str]:
+    """The sentences, each in English: a French claim is judged by the same rules."""
+    return [claim_in_english(sentence) for sentence in _SENTENCE_SPLIT_RE.split(normalised)]
+
+
 def _is_question(sentence: str) -> bool:
     if sentence.rstrip().endswith("?"):
         return True
@@ -190,7 +197,7 @@ def is_completion_claim(text: str) -> bool:
         return False
     return any(
         _sentence_claims_completion(sentence)
-        for sentence in _SENTENCE_SPLIT_RE.split(normalised)
+        for sentence in _sentences(normalised)
         if sentence.strip()
     )
 
@@ -204,7 +211,7 @@ def claims_only_kinds(text: str, kinds: Collection[str]) -> bool:
     """
     return bool(kinds) and all(
         _claimed_kinds(sentence) <= set(kinds)
-        for sentence in _SENTENCE_SPLIT_RE.split(_normalise(text))
+        for sentence in _sentences(_normalise(text))
         if _sentence_claims_completion(sentence)
     )
 
@@ -227,7 +234,7 @@ def claims_only_confirmed_changes(text: str, confirmed: Iterable[ConfirmedChange
     changes = tuple(confirmed)
     claims = [
         sentence
-        for sentence in _SENTENCE_SPLIT_RE.split(_normalise(text))
+        for sentence in _sentences(_normalise(text))
         if _sentence_claims_completion(sentence)
     ]
     return bool(claims) and all(

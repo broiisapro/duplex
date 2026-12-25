@@ -39,7 +39,7 @@ from duplex.agent.ports import NullTracer, ToolPolicyPort, Tracer
 from duplex.agent.session import AgentSession
 from duplex.audio.resample import resample
 from duplex.core.cancel import CancelToken
-from duplex.core.clock import Clock
+from duplex.core.clock import Clock, MonotonicClock
 from duplex.core.config import Settings
 from duplex.core.protocols import (
     ASRStream,
@@ -60,14 +60,15 @@ from duplex.testing.fakes import (
     ScriptedProvider,
 )
 from duplex.tools.policy import ToolPolicy
+from duplex.tools.registry import TOOL_SPECS
 from duplex.transport.loopback import LoopbackCallerEnd, LoopbackTransport, loopback_pair
 from duplex.turn.endpointer import Endpointer, EndpointerConfig
 from duplex_eval.driver import DriverOutcome, Hearer, PlayedLine, ScenarioDriver, TurnSource
+from duplex_eval.records import CallRecord, caller_language
 from duplex_eval.synth import DEFAULT_EXPORT_DIR, CallerClip, CallerSynthesizer
 
 if TYPE_CHECKING:
     from duplex.agent.factory import EngineSet
-    from duplex_eval.records import CallRecord
 
 __all__ = [
     "DEFAULT_CLINIC_TODAY",
@@ -78,6 +79,7 @@ __all__ = [
     "LoopbackCaller",
     "LoopbackEngines",
     "ReplayLLM",
+    "SlowClock",
     "SpeechTTS",
     "build_loopback_record",
     "fake_engines_for",
@@ -190,14 +192,16 @@ class LineASR:
 
     name = "fake"
 
-    def __init__(self) -> None:
+    def __init__(self, language: str | None = None) -> None:
+        """``language`` is what every transcript says it is in."""
         self.lines: list[_HeardLine] = []
+        self._language = language
 
     def open(self, session_id: str) -> ASRStream:
         """Open the one stream of a call; lines of an earlier call are gone."""
         del session_id
         self.lines.clear()
-        return _LineStream(self.lines)
+        return _LineStream(self.lines, self._language)
 
     def line_played(self, line: PlayedLine) -> None:
         """Note a caller line before its first frame is sent."""
@@ -207,8 +211,9 @@ class LineASR:
 class _LineStream:
     """One call's stream from :class:`LineASR`."""
 
-    def __init__(self, lines: list[_HeardLine]) -> None:
+    def __init__(self, lines: list[_HeardLine], language: str | None = None) -> None:
         self._lines = lines
+        self._language = language
         self._events: asyncio.Queue[ASREvent | None] = asyncio.Queue(maxsize=ASR_EVENTS_MAX)
         self._turn_id = 0
         #: Audio since the last final, as stretches of ``[start_ns, end_ns]``.
@@ -243,7 +248,13 @@ class _LineStream:
         return final
 
     def _event(self, kind: Literal["partial", "final"], text: str) -> ASREvent:
-        return ASREvent(kind=kind, text=text, t_mono_ns=self._last_frame_ns, turn_id=self._turn_id)
+        return ASREvent(
+            kind=kind,
+            text=text,
+            t_mono_ns=self._last_frame_ns,
+            turn_id=self._turn_id,
+            language=self._language if kind == "final" and text else None,
+        )
 
     def _words(self, *, use: bool) -> str:
         """The words spoken up to the last frame that no earlier turn had."""
@@ -417,14 +428,16 @@ class LiveEngines:
     clinic_url: str
     clinic_today: str
     llm_factory: Callable[[], LLMProvider]
+    #: Whether every caller hears the agent as echo; ``None``: the echo scenarios.
+    echo: bool | None = None
 
     def for_scenario(self, scenario: Scenario) -> LoopbackEngines:
         """One call's engines: its own transcript, voice detector, model and tools."""
         from duplex.tools.clinic_client import ClinicClient
 
-        echo = scenario.family == "echo_leak"
+        echo = scenario.family == "echo_leak" if self.echo is None else self.echo
         return LoopbackEngines(
-            asr=LineASR(),
+            asr=LineASR(caller_language(scenario.caller_voice)),
             llm=self.llm_factory(),
             tts=SpeechTTS(_exported_speech()) if echo else self.engines.tts,
             vad=self.engines.vad_factory(),
@@ -449,9 +462,11 @@ async def load_live_engines(
     """Load the detection models and the local language model for a live run.
 
     ``llm_factory`` replaces the local model (tests). Without it, one short
-    answer is generated here, so the first call does not pay for the loading.
+    answer is generated here from the agent's own prompt and tools, so the
+    first call pays neither for the loading nor for reading them.
     """
     from duplex.agent.factory import load_engines
+    from duplex.agent.prompts import system_prompt
     from duplex.llm.factory import make_provider
     from duplex.llm.mlx_local import MLXLocalProvider
 
@@ -475,8 +490,12 @@ async def load_live_engines(
     }
     try:
         if llm_factory is None:
+            opening = [
+                Message(role="system", content=system_prompt(clinic_today)),
+                Message(role="user", content="Hello"),
+            ]
             async for _event in local_model(max_tokens=8).stream(
-                [Message(role="user", content="Hello")], [], CancelToken()
+                opening, list(TOOL_SPECS), CancelToken()
             ):
                 pass
     except BaseException:
@@ -488,6 +507,32 @@ async def load_live_engines(
         clinic_today=clinic_today,
         llm_factory=llm_factory or (recording_model if recording else local_model),
     )
+
+
+class SlowClock:
+    """Real time, slowed down: one second on it takes ``factor`` seconds.
+
+    A call in one process gets every pause, limit and audio frame from its
+    clock. So on a computer that is ``factor`` times too slow for the language
+    model, a call on this clock goes as it would on a fast one. What the agent
+    says and does can be judged there, but not how fast it is.
+    """
+
+    def __init__(self, factor: float) -> None:
+        if factor < 1:
+            msg = f"a clock can only be slowed down (got {factor})"
+            raise ValueError(msg)
+        self.factor = factor
+        self._real = MonotonicClock()
+
+    def now_ns(self) -> int:
+        return round(self._real.now_ns() / self.factor)
+
+    async def sleep(self, seconds: float) -> None:
+        await self._real.sleep(seconds * self.factor)
+
+    async def sleep_until(self, t_ns: int) -> None:
+        await self.sleep((t_ns - self.now_ns()) / 1_000_000_000)
 
 
 class LoopbackCaller:
@@ -504,8 +549,13 @@ class LoopbackCaller:
         engine_profile: EngineProfile = "fake",
         settings: Settings | None = None,
         real_engines: Any | None = None,
+        echo: bool | None = None,
+        server_aec: bool | None = None,
     ) -> None:
+        """``echo`` and ``server_aec`` change the scenario's and the agent's own setting."""
         self._clock = clock
+        self._echo = echo
+        self._server_aec = server_aec
         self._engines = engines
         self._engines_factory = engines_factory or fake_engines_for
         self._tracer: Tracer = tracer or NullTracer()
@@ -565,6 +615,11 @@ class LoopbackCaller:
             if owns_engines:
                 await engines.aclose()
 
+    def _with_echo_setting(self, config: SessionConfig) -> SessionConfig:
+        if self._server_aec is None:
+            return config
+        return replace(config, server_aec=self._server_aec)
+
     async def _run_with(
         self,
         scenario: Scenario,
@@ -579,6 +634,7 @@ class LoopbackCaller:
         config = self._session_config or default_session_config(session_id)
         if self._session_config is None and engines.session_config is not None:
             config = replace(engines.session_config, session_id=session_id)
+        config = self._with_echo_setting(config)
         transport, caller = loopback_pair(self._clock, session_id=session_id)
         session = AgentSession(
             transport,
@@ -633,9 +689,11 @@ class LoopbackCaller:
             session_id=session_id,
             clock=self._clock,
             tracer=self._tracer,
-            config=self._session_config
-            or replace(
-                engines_set.session_config, session_id=session_id, today_iso=resolve_today()
+            config=self._with_echo_setting(
+                self._session_config
+                or replace(
+                    engines_set.session_config, session_id=session_id, today_iso=resolve_today()
+                )
             ),
         )
         try:
@@ -665,6 +723,7 @@ class LoopbackCaller:
             timeout_s=timeout_s,
             turn_source=turn_source,
             hearer=hearer,
+            echo=self._echo,
             on_line=on_line,
         )
         outcome: DriverOutcome | None = None

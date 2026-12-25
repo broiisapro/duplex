@@ -11,7 +11,7 @@ SCHEMA_BANNER = /* This file is produced by make schemas from schemas/*.json; do
 
 .DEFAULT_GOAL := setup
 
-.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake ci-suite models-smoke eval-ci eval-full eval-concurrency _eval-run schemas schemas-check
+.PHONY: demo-video setup lint test test-mlx web worker infra-up infra-down ports dev dev-fake e2e-fake ci-suite models-smoke eval-ci eval-full eval-concurrency eval-sip eval-fr eval-aec eval-netem bench-s2s bench-lk-agents bench-speculative _eval-run schemas schemas-check
 
 # Install the Python workspace and the web app.
 setup:
@@ -29,6 +29,7 @@ lint:
 	$(UV) run ruff check .
 	$(UV) run ruff format --check .
 	$(UV) run mypy --platform darwin
+	$(UV) run python scripts/source_rules.py
 	@if [ ! -d web/node_modules ]; then echo "lint: web dependencies are missing - run 'make setup' first"; exit 1; fi
 	cd web && $(PNPM) typecheck
 	cd web && $(PNPM) lint
@@ -38,9 +39,12 @@ lint:
 test:
 	$(UV) run pytest -q -m "not mlx"
 
-# Tests that need the real MLX models (Apple Silicon only; serialized via ~/.cache/duplex/gpu.lock).
+# Tests that need the real MLX models (Apple Silicon only; serialized via
+# ~/.cache/duplex/gpu.lock). Each file runs in a process of its own, so that the
+# models of one are gone before the next starts. Doesn't start with less than
+# 8 GB of memory available, unless ANYWAY=1.
 test-mlx:
-	$(UV) run pytest -q -m mlx
+	@$(UV) run python scripts/test_mlx.py $(if $(ANYWAY),--anyway)
 
 # Type-check, lint, test and build the web app.
 web:
@@ -129,12 +133,8 @@ schemas-check:
 	fi
 	@echo "schemas-check: no drift"
 
-# Real-model smoke tests (Apple Silicon only; never a required check). Until
-# MLX tests exist, "no tests collected" (pytest exit 5) is success.
-models-smoke:
-	@uv run pytest -q -m mlx; code=$$?; \
-	if [ $$code -eq 5 ]; then echo "models-smoke: no mlx tests collected yet (pytest exit 5 treated as success)"; exit 0; fi; \
-	exit $$code
+# The same under its older name; never a required check.
+models-smoke: test-mlx
 
 # Real-engine evaluation. Both targets refuse to start (exit 3) while another
 # process holds ~/.cache/duplex/gpu.lock, start the seeded clinic and a
@@ -144,17 +144,61 @@ models-smoke:
 eval-full:
 	@$(MAKE) --no-print-directory _eval-run SUITE=full SESSIONS=1 OUT=evals/results/p1
 
+# Needs a quiet Mac and `make infra-up`: it doesn't start when the load is above
+# 4 or less than 12 GB of memory is available, and stops when memory runs short.
 eval-concurrency:
-	@$(MAKE) --no-print-directory _eval-run SUITE=concurrency SESSIONS=1,4,8 OUT=evals/results/p1-conc
+	@$(UV) run python scripts/calls_at_once.py --out "$${OUT:-evals/results/p1-conc}"
+
+# The same test callers call another agent, one call at a time, for `duplex-eval
+# compare`: Moshi, the LiveKit Agents version, and Duplex with early replies.
+# They need a quiet Mac and `make infra-up`, like `eval-concurrency`.
+bench-s2s bench-lk-agents bench-speculative:
+	@$(UV) run python scripts/comparisons.py $(@:bench-%=%)
 
 eval-ci: ci-suite
 
-# Internal: one real-engine suite run. `SUITE`, `SESSIONS` and `OUT` are set by
-# the two targets above.
+# A suite's calls from a container with a bad network (no loss, 2 % and 5 % loss,
+# 80 ms delay), with the fake engines: make eval-netem, or with SUITE=ci. Needs
+# Docker; see infra/netem/README.md. The script reads SUITE and OUT itself.
+eval-netem:
+	@sh infra/netem/run.sh
+
+# The phone suite over a phone line, then the same calls over WebRTC to compare.
+# Needs `SIP_ADDRESS=127.0.0.1 make infra-up`. ENGINES=fake checks the line
+# only: its calls complete, but the fake agent has no answers.
+eval-sip:
+	@failed=0; \
+	$(MAKE) --no-print-directory _eval-run SUITE=sip-core SESSIONS=1 TRANSPORT=sip SERVE=--phone OUT=evals/results/sip || failed=1; \
+	$(UV) run duplex-eval check evals/results/sip/summary.json --thresholds evals/thresholds/phase5-sip.toml || failed=1; \
+	$(MAKE) --no-print-directory _eval-run SUITE=sip-core SESSIONS=1 OUT=evals/results/sip-webrtc || failed=1; \
+	exit $$failed
+
+# The French suite, and then its limits. Needs `make infra-up`.
+eval-fr:
+	@failed=0; \
+	$(MAKE) --no-print-directory _eval-run SUITE=fr SESSIONS=1 OUT=evals/results/fr || failed=1; \
+	$(UV) run duplex-eval check evals/results/fr/summary.json --thresholds evals/thresholds/phase4-fr.toml || failed=1; \
+	exit $$failed
+
+# The echo scenarios with callers whose device leaves the echo in and an agent
+# that cancels it, and then their limits. Needs `make infra-up`.
+eval-aec:
+	@failed=0; \
+	DUPLEX_AGENT_CONFIG=scripts/server-aec.toml $(MAKE) --no-print-directory _eval-run SUITE=full SESSIONS=1 OUT=evals/results/aec \
+	  OPTIONS="--only echo_leak_booking_flow,echo_leak_faq_flow --client-aec off --server-aec on" || failed=1; \
+	$(UV) run duplex-eval check evals/results/aec/summary.json --thresholds evals/thresholds/phase4-aec.toml || failed=1; \
+	exit $$failed
+
+# Internal: one suite run. `SUITE`, `SESSIONS`, `OUT` and further `OPTIONS` of
+# `duplex-eval run` are set by the targets above.
+ENGINES ?= real
+TRANSPORT ?= livekit
+SERVE ?=
+OPTIONS ?=
 _eval-run:
 	@sh -c 'set -eu; \
 	  eval "$$(sh infra/ports.sh)"; \
-	  $(UV) run python -c "import sys; from duplex_eval.runner import gpu_lock_holder; p = gpu_lock_holder(); print(\"eval: ~/.cache/duplex/gpu.lock is held by pid %s; refusing to start\" % p, file=sys.stderr) if p is not None else None; sys.exit(3 if p is not None else 0)"; \
+	  [ $(ENGINES) = fake ] || $(UV) run python -c "import sys; from duplex_eval.runner import gpu_lock_holder; p = gpu_lock_holder(); print(\"eval: ~/.cache/duplex/gpu.lock is held by pid %s; refusing to start\" % p, file=sys.stderr) if p is not None else None; sys.exit(3 if p is not None else 0)"; \
 	  export CLINIC_TODAY=2026-11-02; \
 	  clinic_log="$${TMPDIR:-/tmp}/duplex-eval-clinic.log"; \
 	  server_log="$${TMPDIR:-/tmp}/duplex-eval-agent.log"; \
@@ -177,10 +221,10 @@ _eval-run:
 	    CLINIC_ADMIN=1 $(UV) run clinic serve --seed 1234 > "$$clinic_log" 2>&1 & clinic_pid=$$!; \
 	    wait_for "http://127.0.0.1:$$CLINIC_PORT/health" "the clinic"; \
 	  fi; \
-	  $(UV) run duplex serve --engines real > "$$server_log" 2>&1 & server_pid=$$!; \
-	  wait_for "http://127.0.0.1:$$AGENT_PORT/api/health" "the real-engine agent"; \
-	  $(UV) run duplex-eval run --suite $(SUITE) --engines real --llm mlx --transport livekit \
-	    --sessions $(SESSIONS) --seed 1234 --out $(OUT)'
+	  $(UV) run duplex serve --engines $(ENGINES) $(SERVE) > "$$server_log" 2>&1 & server_pid=$$!; \
+	  wait_for "http://127.0.0.1:$$AGENT_PORT/api/health" "the agent"; \
+	  $(UV) run duplex-eval run --suite $(SUITE) --engines $(ENGINES) --llm mlx --transport $(TRANSPORT) \
+	    --sessions $(SESSIONS) --seed 1234 --out $(OUT) $(OPTIONS)'
 
 # Put a screen recording and the sound of a recorded call together:
 #   make demo-video SCREEN="$HOME/Desktop/Screen Recording.mov" CALL=recordings/<call> SOUND_AT=4.5

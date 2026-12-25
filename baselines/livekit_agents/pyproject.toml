@@ -1,0 +1,27 @@
+# The LiveKit Agents version has its own project so that Duplex doesn't depend on the
+# framework it is compared with. 1.8.10 needs the same livekit as Duplex; later ones don't.
+[project]
+name = "duplex-livekit-agents"
+version = "0.1.0"
+description = "The clinic agent built with LiveKit Agents, for comparing it with Duplex."
+requires-python = ">=3.12,<3.13"
+dependencies = ["duplex", "livekit-agents==1.8.10"]
+
+[dependency-groups]
+dev = ["pytest==9.1.1", "pytest-asyncio==1.4.0"]
+
+[tool.uv]
+package = false
+environments = [
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "sys_platform == 'linux'",
+]
+
+[tool.uv.sources]
+duplex = { path = "../../src/duplex", editable = true }
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+addopts = "--strict-markers -p duplex.testing.gpu_lock_plugin -m 'not mlx'"
+pythonpath = ["."]
+markers = ["mlx: requires Apple Silicon and real MLX models"]

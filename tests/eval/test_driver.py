@@ -33,8 +33,9 @@ from duplex.schemas.scenario import Scenario
 from duplex_eval.driver import (
     ANSWER_PATIENCE_MS,
     ScenarioDriver,
+    _RunState,
 )
-from duplex_eval.synth import FakeCallerSynth
+from duplex_eval.synth import CallerClip, CallerSynthError, FakeCallerSynth
 
 SESSION_ID = "driver-test"
 FRAME_NS = 20_000_000
@@ -301,9 +302,10 @@ async def run_call(
     clock: FakeClock,
     *,
     timeout_s: float = 60.0,
+    synth: FakeCallerSynth | None = None,
 ) -> Any:
     await channel.start()
-    driver = ScenarioDriver(scenario_obj, FakeCallerSynth(), clock, timeout_s=timeout_s)
+    driver = ScenarioDriver(scenario_obj, synth or FakeCallerSynth(), clock, timeout_s=timeout_s)
     task = asyncio.create_task(driver.run(channel))
     outcome = await pump(clock, task)
     await channel.close()
@@ -596,6 +598,32 @@ async def test_only_a_caller_with_echo_says_the_device_leaves_it_in(family: str)
         assert channel.said == []
 
 
+async def test_everything_the_agent_says_comes_back_as_echo_in_time() -> None:
+    clock = FakeClock()
+    channel = ScriptedChannel(clock, max_replies=3, reply_ms=400)
+    scen = scenario({"say": "Hello.", "after_agent_silence_ms": 1_500}, family="echo_leak")
+    await run_call(scen, channel, clock)
+
+    def loud(start_ns: int, end_ns: int) -> set[bool]:
+        return {f.rms_dbfs > THRESHOLD for f in channel.sent if start_ns <= f.scheduled_ns < end_ns}
+
+    # The greeting and three replies, each after a pause without any audio.
+    assert len(channel.reply_starts_ns) == 4
+    for start_ns in channel.reply_starts_ns:
+        # 60 ms later it is in the caller's microphone, and not before.
+        assert loud(start_ns + 4 * FRAME_NS, start_ns + 15 * FRAME_NS) == {True}
+        assert loud(start_ns - 5 * FRAME_NS, start_ns + 2 * FRAME_NS) <= {False}
+
+
+async def test_uneven_arrival_leaves_no_holes_in_the_echo() -> None:
+    state = _RunState(started_ns=0, t0_ns=0, agent16_capacity=16_000)
+    pcm = np.ones(320, dtype=np.int16)
+    # Two early, one late, then speech that starts again after half a second.
+    for arrival_ms in (0, 5, 10, 85, 600):
+        state.write_agent16(pcm, arrival_ms * 1_000_000)
+    assert np.flatnonzero(state.agent16).tolist() == [*range(4 * 320), *range(9_600, 9_920)]
+
+
 async def test_session_end_stops_the_call() -> None:
     clock = FakeClock()
     channel = ScriptedChannel(clock, reply_delay_ms=100, reply_ms=300, disclose_ms=200)
@@ -604,6 +632,23 @@ async def test_session_end_stops_the_call() -> None:
     outcome = await run_call(scen, channel, clock)
     assert outcome.ended_reason == "caller_goodbye"
     assert len(outcome.frames) <= 2
+
+
+async def test_a_broken_call_says_what_broke() -> None:
+    class NoVoice(FakeCallerSynth):
+        async def synthesize(self, text: str, voice: str) -> CallerClip:
+            try:
+                raise FileNotFoundError("no model file")
+            except FileNotFoundError as exc:
+                raise CallerSynthError("caller synthesis failed") from exc
+
+    clock = FakeClock()
+    channel = ScriptedChannel(clock, reply_delay_ms=100, reply_ms=300, disclose_ms=200)
+    outcome = await run_call(scenario({"say": "Hello."}), channel, clock, synth=NoVoice())
+    assert outcome.ended_reason == "error"
+    assert outcome.errors == [
+        "CallerSynthError: caller synthesis failed (FileNotFoundError: no model file)"
+    ]
 
 
 async def test_timeout_is_recorded_not_raised() -> None:

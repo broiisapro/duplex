@@ -1,11 +1,13 @@
 """A real phone call: SIP and G.711 sound into LiveKit's phone service, with the agent answering.
 
-It starts its own containers and its own ``duplex serve --phone``, on ports of
-their own, and stops them again.
+It starts its own containers and its own agent, on ports of their own, and
+stops them again.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 import re
 import socket
@@ -15,12 +17,27 @@ import sys
 import time
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
 import pytest
 
+from duplex.agent.factory import FakeScripts, load_engines
 from duplex.config_ports import resolve_ports
+from duplex.core.clock import MonotonicClock
+from duplex.core.config import Settings
+from duplex.core.types import Done, TextDelta
+from duplex.llm.scripted import ScriptedProvider
+from duplex.schemas.scenario import load_scenario_file
+from duplex.server.phone import phone_host, set_up_phone
+from duplex.server.room_host import LiveKitRooms
+from duplex.server.session_manager import SessionManager
+from duplex.server.tokens import LiveKitCredentials
+from duplex_eval.metrics import measure_call
+from duplex_eval.runner import DEFAULT_CACHE_DIR, DEFAULT_EXPORT_DIR
+from duplex_eval.sip_caller import SipCaller
+from duplex_eval.synth import CallerSynth
 
 pytestmark = pytest.mark.livekit
 
@@ -47,30 +64,29 @@ def compose(*words: str) -> str:
 
 
 @pytest.fixture(scope="module")
-def agent(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    """The containers and the agent; yields the agent's log."""
-    log = tmp_path_factory.mktemp("phone") / "agent.log"
+def containers() -> Iterator[None]:
     try:
         compose("up", "-d", "--wait", "--wait-timeout", "120")
-        assert "unhealthy" not in compose("ps", "--format", "{{.Status}}")
         assert compose("ps", "--format", "{{.Status}}").count("(healthy)") == 4
-        command = [
-            str(Path(sys.executable).with_name("duplex")),
-            "serve",
-            "--engines",
-            "fake",
-            "--phone",
-        ]
-        with log.open("w") as output:
-            server = subprocess.Popen(command, env=ENV, stdout=output, stderr=output)
-        try:
-            _wait_for(lambda: "answering calls" in log.read_text() and _active() == 0, 60)
-            yield log
-        finally:
-            server.terminate()
-            server.wait(20)
+        yield
     finally:
         compose("down", "--volumes")
+
+
+@pytest.fixture
+def agent(containers: None, tmp_path: Path) -> Iterator[Path]:
+    """A running ``duplex serve --phone``; yields its log."""
+    del containers
+    log = tmp_path / "agent.log"
+    command = [str(Path(sys.executable).with_name("duplex")), "serve", "--engines", "fake"]
+    with log.open("w") as output:
+        server = subprocess.Popen([*command, "--phone"], env=ENV, stdout=output, stderr=output)
+    try:
+        _wait_for(lambda: "answering calls" in log.read_text() and _active() == 0, 60)
+        yield log
+    finally:
+        server.terminate()
+        server.wait(20)
 
 
 def _active() -> int | None:
@@ -181,3 +197,52 @@ def test_the_agent_answers_a_phone_call(agent: Path) -> None:
     assert "livekit" in containers
     for output in (log, containers):
         assert CALLER.removeprefix("+") not in output, "the caller's number is in a log"
+
+
+@pytest.mark.parametrize("loss", [0.0, 0.05])
+async def test_the_evaluation_can_call_by_phone(containers: None, loss: float) -> None:
+    """One scenario over the line, with everything the scoring reads.
+
+    Also when 5 % of the sound packets get lost each way.
+
+    The agent runs in this process, because only so can its fake speech
+    recognition and language model be told what is said.
+    """
+    del containers
+    settings = Settings.from_env({"DUPLEX_PORT_BASE": ENV["DUPLEX_PORT_BASE"]})
+    credentials = LiveKitCredentials.from_settings(settings, env={})
+    clock = MonotonicClock()
+    scenario = load_scenario_file(str(INFRA.parent / "evals/scenarios/faq_hours.yaml"))
+    question = scenario.turns[0].say
+    answer = "We're open Monday to Friday until 6 PM, and Saturday from 9 AM to 1 PM."
+    engines = replace(
+        (await load_engines(settings, "fake")).with_fake_scripts(FakeScripts((question,))),
+        llm_factory=lambda: ScriptedProvider([[TextDelta(answer), Done({}, "stop")]]),
+    )
+    manager = SessionManager(
+        engines, settings, clock=clock, credentials=credentials, recording_root=None
+    )
+    said: list[str] = []
+    await set_up_phone(credentials)
+    async with LiveKitRooms(credentials) as rooms:
+        host = asyncio.create_task(phone_host(manager, rooms, clock, say=said.append).run())
+        try:
+            synth = CallerSynth(None, DEFAULT_CACHE_DIR, export_dir=DEFAULT_EXPORT_DIR)
+            record = await SipCaller(credentials, port=SIP_PORT, loss=loss, seed=1).run(
+                scenario, synth, timeout_s=60
+            )
+        finally:
+            host.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await host
+            await manager.aclose()
+
+    call = measure_call(record, scenario)
+    print("PHONE EVAL", record.ended_reason, record.errors, call)
+    assert f"phone: call {record.session_id} started" in said
+    assert record.errors == []
+    assert not call.session_leak
+    assert call.disclosure_seen is True
+    assert call.wer_hypotheses == call.wer_references
+    assert len(call.v2v_ms) == 1
+    assert 200 < call.v2v_ms[0] < 3_000

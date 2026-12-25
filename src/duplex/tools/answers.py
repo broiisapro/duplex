@@ -10,8 +10,8 @@ can't know what was asked, which goes wrong in three ways:
 * "Four thirty works. Yes." sounds like a yes, but not to two o'clock. An answer
   that names another service, date, day, time or practitioner never counts, and
   neither does one that asks for "next week" or "the other one".
-* "Leave it, that's fine." and "Sure, I'll be there." sound like a yes, but not to
-  cancelling or moving. There, a yes may hold nothing but agreement.
+* "My right knee hurts more." has a yes-word in it. So a yes may hold nothing but
+  agreement and the words of the appointment; any other word means asking again.
 """
 
 from __future__ import annotations
@@ -25,7 +25,15 @@ from typing import Final
 from duplex.asr.normalize import normalize_en
 from duplex.turn.affirm import Affirmation, classify_affirmation
 
-__all__ = ["Change", "agrees", "says_it_works", "spoken_day", "spoken_time"]
+__all__ = [
+    "Change",
+    "agrees",
+    "count_times",
+    "picks_and_agrees",
+    "says_it_works",
+    "spoken_day",
+    "spoken_time",
+]
 
 type _Time = tuple[str, str, str]  # hour, minute and "am", "pm" or "" when not said
 
@@ -51,6 +59,9 @@ _TIMES: Final = tuple(
         rf"\b(?P<hour>(?!one\b){_HOUR}) {_SUITS}",
     )
 )
+#: The ones that are a time when every other word is understood too: "at one", but
+#: not "one works", which may be "the second one works".
+_WHOLE_TIMES: Final = _TIMES[:5]
 _HOURS: Final = _HOUR[3:-1].split("|")
 _NUMBERS: Final = {
     word: number
@@ -184,6 +195,62 @@ _AGREEMENT: Final = frozenset(
         "much",
     ]
 )
+#: What else a caller may say who takes one of two times.
+_PICKING: Final = frozenset({"book", "i'd", "i'll", "take", "like", "slot", "appointment"})
+#: What else a yes to a booking may have in it.
+_BOOKING_WORDS: Final = _PICKING | frozenset(
+    [
+        "time",
+        "date",
+        "day",
+        "um",
+        "uh",
+        "hmm",
+        "well",
+        "oh",
+        "no",
+        "problem",
+        "worries",
+        "wonderful",
+        "awesome",
+        "cool",
+        "excellent",
+        "lovely",
+        "exactly",
+        "agree",
+        "schedule",
+        "reserve",
+        "booking",
+        "that'd",
+        "that'll",
+    ]
+)
+_BOOKING_PHRASES: Final = re.compile(
+    r"\bwith pleasure\b|\bi'll keep (?:it|that|this)(?: one)?$|\bthat's a good time$|\byou can book it$"
+    r"|\bi'd (?:like|love) (?:(?:you )?to (?:book|take|have) (?:it|that)|that)$"
+    r"|\bput me down(?: for (?:it|that))?$|\bsign me up$|^i'm sure$|\bi want(?: that)?$|^why not$|\b(?:that'll|that would|that should) work$"
+    r"|\beverything(?: is|'s) (?:right|correct|good|fine)$"
+    r"|^(?:yes )?(?:ma'am|sir)$|\bthat suits me$|^(?:yes )?you can$"
+)
+#: "is that right" has only words of a yes, but it asks.
+_ASKS: Final = re.compile(r"(?:(?:okay|so|and|yes|right) )*(?:is|are|do (?:i|you|we)|would)\b")
+#: Made of the words of a yes as well, and no yes: "that's all", "good for you".
+_NO_YES: Final = re.compile(
+    r"(?<!thank )\byou\b|\b(?:that's|it's|is) all\b|\bthis is (?:me|it)\b|\bthat's me\b|\bso that's\b|\bi'll book\b|^(?:oh )?yeah right$|\bwell$"
+)
+#: A clause that ends here was cut off: "Yes, and ..."
+_CUT_OFF: Final = re.compile(
+    r"\b(?:and|(?<!do )so|the|for|with|i|i'd|i'll|would|on|at|(?<!me )in|is|it's|that's|let's|very)$"
+)
+#: May come before a yes to a booking, as a sentence of its own.
+_OPENER: Final = re.compile(
+    r"(?:just )?(?:one|a) (?:second|moment|minute)(?: please)?"
+    r"|let me (?:just )?(?:check|look at) my (?:calendar|schedule)"
+    r"|the first (?:one|option|slot|time)(?: you have)? (?:works|is (?:fine|good|great|perfect))"
+)
+#: Said about the appointment itself: "Thursday works for me." keeps it.
+_FITS: Final = re.compile(r"\b(?:works|fine|good|great|perfect|right)\b")
+_THAT_ONE: Final = re.compile(r"\b(?:that|this|the) (?:one|appointment|time)\b|\bnow\b")
 #: "with me" is about the caller, not about a practitioner.
 _NOT_A_NAME: Final = frozenset(
     {"me", "that", "this", "it", "you", "us", "the", "my", "a", "an", "pleasure"}
@@ -193,6 +260,14 @@ _LEAD: Final = r"(?P<yes>(?:yes|yeah|yep|sure|okay|correct|right) )?(?:please )?
 _TAIL: Final = r"(?: (?:please|thanks|thank you|for me|now))*"
 _OBJECT: Final = r"(?:it|that|this|(?:the|my|that|this) (?:appointment|booking))"
 _CANCEL_ECHO: Final = re.compile(rf"{_LEAD}cancel {_OBJECT}{_TAIL}")
+#: "No, I don't want to rebook. Just cancel it.": the no is about something else by
+#: name. This is the whole answer; one word more or less and it's an ordinary no.
+_ONLY_CANCELS: Final = re.compile(
+    r"(?:no(?: thanks| thank you)? )?i (?:don't|do not) (?:want|need)"
+    r" (?:to (?:rebook|reschedule|book (?:another|a new) (?:one|appointment|time))"
+    r"|(?:another|a new) (?:appointment|booking|time))"
+    rf" (?:please )?(?:just )?cancel {_OBJECT}{_TAIL}"
+)
 _MOVE_ECHO: Final = re.compile(
     rf"{_LEAD}(?:move|change|switch|reschedule) {_OBJECT}"
     rf"(?: from (?P<origin>.+?)(?= to ))?(?: to (?P<target>.+?))?{_TAIL}"
@@ -247,6 +322,8 @@ def agrees(answer: str, change: Change, *, cancels: bool, moves_from: Change | N
     ``cancels`` says that a cancellation, and nothing else, was read back. For a
     move, ``change`` is the new appointment and ``moves_from`` the old one.
     """
+    if cancels and "?" not in answer and _ONLY_CANCELS.fullmatch(" ".join(_clauses(answer))):
+        return True
     kept: list[str] = []
     repeated = False
     for clause in _clauses(answer):
@@ -266,21 +343,71 @@ def agrees(answer: str, change: Change, *, cancels: bool, moves_from: Change | N
             return False
         if (cancels or moves_from is not None) and _KEEP_IT.search(clause):
             return False
+        if cancels and moves_from is None and _FITS.search(clause) and _is_about(clause, change):
+            return False
         kept.append(clause)
-    if repeated:
-        # Judge what's left without the repeated change, and never accept a question.
-        return "?" not in answer and _is_yes(", ".join(kept))
-    if (cancels or moves_from is not None) and not all(_only_agrees(c, change) for c in kept):
+    if repeated or cancels or moves_from is not None:
+        # What's left without the repeated change must still be a yes.
+        return "?" not in answer and _is_clear(kept, change)
+    if len(kept) > 1 and _OPENER.fullmatch(kept[0]):
+        kept = kept[1:]
+    kept = [" ".join(_BOOKING_PHRASES.sub(" ", clause).split()) for clause in kept]
+    return "?" not in answer and _is_clear(kept, change, _BOOKING_WORDS)
+
+
+def _is_about(clause: str, change: Change) -> bool:
+    """Whether ``clause`` names something of ``change``, or calls it "that one"."""
+    names = set(change.practitioner.split()) & set(clause.split())
+    patterns = (*_DATES, *_TIMES, re.compile(rf"\b{_WEEKDAY}\b"), _THAT_ONE)
+    return bool(names) or any(pattern.search(clause) for pattern in patterns)
+
+
+def _is_clear(clauses: list[str], change: Change, others: frozenset[str] = frozenset()) -> bool:
+    """Whether ``clauses`` are a yes and nothing else.
+
+    A lone "right" only shows that the caller is listening: "Right, Tuesday at two."
+    """
+    clauses = [clause for clause in clauses if clause]
+    if _NO_YES.search(" ".join(clauses)):
         return False
-    return _is_yes(answer)
+    for clause in clauses:
+        if _CUT_OFF.search(clause) or _ASKS.match(clause):
+            return False
+        if not _only_agrees(clause, change, others):
+            return False
+    return _is_yes(", ".join(clause for clause in clauses if clause != "right"))
 
 
-def _only_agrees(clause: str, change: Change) -> bool:
-    """Whether ``clause`` holds nothing but agreement and the words of ``change``."""
+def _only_agrees(clause: str, change: Change, others: frozenset[str] = frozenset()) -> bool:
+    """Whether ``clause`` holds nothing but agreement, ``others`` and the words of ``change``."""
     for pattern in (*_DATES, *_TIMES, re.compile(rf"\b{_WEEKDAY}\b")):
         clause = pattern.sub(" ", clause)
     named = {*change.practitioner.split(), *change.service.split(), *_AROUND_A_TIME}
-    return set(clause.split()) <= _AGREEMENT | named
+    return set(clause.split()) <= _AGREEMENT | named | others
+
+
+def count_times(text: str) -> int:
+    """How many different times ``text``, in normalised words, names."""
+    return len(set(_times(text)))
+
+
+def picks_and_agrees(answer: str, change: Change) -> bool:
+    """Whether ``answer`` names the time of ``change`` and is a clear yes as well.
+
+    For two times that were offered together: "Two o'clock, yes." picks one, "Yes."
+    alone doesn't. Only a whole time counts ("two o'clock", "two pm", "at two"),
+    since "one" and "two" have other uses. Any word besides the time, the yes and the
+    offer's own day and names means asking again: "after two o'clock" is another wish.
+    """
+    clauses = _clauses(answer)
+    said = " . ".join(clauses)
+    rest = said
+    for pattern in _WHOLE_TIMES:
+        rest = pattern.sub(" ", rest)
+    if "?" in answer or rest == said or not any(_is_yes(clause) for clause in clauses):
+        return False
+    understood = all(_only_agrees(clause, change, _PICKING) for clause in rest.split(" . "))
+    return understood and agrees(answer, change, cancels=False, moves_from=None)
 
 
 def says_it_works(answer: str, change: Change) -> bool:
