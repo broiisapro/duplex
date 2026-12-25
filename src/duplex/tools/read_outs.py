@@ -24,6 +24,7 @@ class EnglishReadOuts:
     nothing_free = "There's nothing free then. Shall I look at another day?"
     no_answer = "I'm sorry, I don't have any information about that."
     anything_else = "Is there anything else I can help with?"
+    which_one = "Which one shall I book?"
 
     def clock(self, start: str) -> str:
         """A slot's ISO start the way the clinic's summaries write it ("2:00 PM")."""
@@ -33,6 +34,20 @@ class EnglishReadOuts:
     def offer(self, times: Sequence[str], *, taken: bool) -> str:
         sorry = "That time isn't free. " if taken else ""
         return f"{sorry}I have {' or '.join(times)}. Which suits you?"
+
+    def offer_both(self, first: str, second: str) -> str | None:
+        """Two proposals in one sentence, each with all its details, or ``None``.
+
+        The day is said once, and so is the practitioner if both are with the same one.
+        """
+        one, two = _SUMMARY_RE.search(first), _SUMMARY_RE.search(second)
+        if one is None or two is None or one["day"] != two["day"]:
+            return None
+        other = two["time"]
+        if one["who"] != two["who"]:
+            other = f"with {two['who']} at {two['time']}"
+            first += ","
+        return f"I have {first} or {other}. {self.which_one}"
 
     def book(self, summary: str) -> str:
         return f"That's {summary}. Shall I book it?"

@@ -1,0 +1,4 @@
+# Laid over config/agent.toml by `make eval-aec`: the agent cancels the echo of
+# callers whose device leaves it in.
+[audio]
+server_aec = true

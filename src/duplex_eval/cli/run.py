@@ -22,7 +22,7 @@ import typer
 def run_command(
     suite: Annotated[
         str,
-        typer.Option(help="Suite name: smoke | ci | core | full | concurrency | echo_leak."),
+        typer.Option(help="Suite name: smoke | ci | full | fr | sip-core | concurrency."),
     ],
     engines: Annotated[
         str | None,
@@ -90,6 +90,24 @@ def run_command(
             )
         ),
     ] = 1.0,
+    client_aec: Annotated[
+        str | None,
+        typer.Option(
+            help=(
+                "on | off: whether the callers' devices cancel echo. With off, the agent's "
+                "voice comes back in every call (default: only in the echo_leak scenarios)."
+            )
+        ),
+    ] = None,
+    server_aec: Annotated[
+        str | None,
+        typer.Option(
+            help=(
+                "on | off: whether the agent cancels echo (default: its own setting). A "
+                "server must have been started that way; the run refuses another one."
+            )
+        ),
+    ] = None,
     require_gpu_free: Annotated[
         bool,
         typer.Option(
@@ -108,6 +126,7 @@ def run_command(
         RunError,
         RunOptions,
         parse_levels,
+        parse_on_off,
         parse_only,
         run_suite,
         validate_options,
@@ -132,6 +151,8 @@ def run_command(
             slowdown=slowdown,
             require_gpu_free=require_gpu_free,
             only=parse_only(only),
+            client_aec=parse_on_off("--client-aec", client_aec),
+            server_aec=parse_on_off("--server-aec", server_aec),
         )
         validate_options(options)
     except RunError as exc:
