@@ -72,8 +72,26 @@ async def test_the_question_holds_the_callers_words_and_no_tools() -> None:
     assert model.tools == []
 
 
-@pytest.mark.parametrize("said", ["", "  ", "...", "?!"])
-async def test_nothing_said_is_not_asked_about(said: str) -> None:
+async def test_a_french_caller_is_judged_in_french() -> None:
+    model = Answers()
+    question = DangerQuestion(model)
+    await question.ask("J'ai mal au genou.", CancelToken(), language="fr-CA")
+    await question.ask("My knee hurts.", CancelToken(), language="en")
+    (french, said), (english, _) = model.asked
+    assert "yes ou no" in french.content
+    assert "J'ai mal au genou." in said.content
+    assert "yes or no" in english.content
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        *["", "  ", "...", "?!"],
+        *["B K underscore seed zero zero zero one.", "It's bk_seed_0001."],
+        "four one six five five five",
+    ],
+)
+async def test_silence_and_references_are_not_asked_about(said: str) -> None:
     model = Answers()
     assert not await DangerQuestion(model).ask(said, CancelToken())
     assert model.asked == []
@@ -120,6 +138,20 @@ def test_replayed_calls_ask_no_extra_question(
     assert make_danger_question(Settings(llm_provider=provider), env={}) is None
 
 
+@pytest.mark.parametrize("said", ["nine one one", "I can't.", "One two, I can't breathe"])
+async def test_short_words_that_may_be_danger_are_asked_about(said: str) -> None:
+    assert await DangerQuestion(Answers()).ask(said, CancelToken())
+
+
+def test_it_uses_the_model_of_the_call() -> None:
+    """Another name would load a second model beside the first."""
+    question = make_danger_question(Settings(llm_provider="mlx"), model="qwen3-8b", env={})
+    assert question is not None
+    provider = question.provider
+    assert isinstance(provider, MLXLocalProvider)
+    assert provider.model == "qwen3-8b"
+
+
 def test_the_local_model_is_asked_unless_it_is_switched_off() -> None:
     settings = Settings(llm_provider="mlx")
     assert make_danger_question(settings, env={}) is not None
@@ -160,15 +192,28 @@ async def test_it_waits_behind_answers_and_leaves_their_prompt_alone(
 
 @pytest.mark.mlx
 @pytest.mark.parametrize(
-    ("name", "danger", "at_least"), [("danger_now", True, 76), ("no_danger", False, 95)]
+    ("name", "language", "danger", "at_least"),
+    [
+        ("danger_now", "en", True, 76),
+        ("no_danger", "en", False, 95),
+        ("danger_now_fr", "fr", True, 47),
+        ("no_danger_fr", "fr", False, 57),
+    ],
 )
 async def test_the_model_knows_danger_when_it_hears_it(
-    name: str, danger: bool, at_least: int
+    name: str, language: str, danger: bool, at_least: int
 ) -> None:
     """Sentences that neither the patterns nor the question were written with."""
     question = make_danger_question(Settings(llm_provider="mlx"), env={})
     assert question is not None
+    # The first answer loads the model. That takes longer than a question may.
+    async for _ in question.provider.stream(
+        [Message(role="user", content="Hi")], [], CancelToken()
+    ):
+        pass
     lines = (DATA / f"{name}.txt").read_text("utf-8").splitlines()
-    wrong = [x for x in lines if x and await question.ask(x, CancelToken()) is not danger]
+    wrong = [
+        x for x in lines if await question.ask(x, CancelToken(), language=language) is not danger
+    ]
     print(f"\n{name}: {len(lines) - len(wrong)} of {len(lines)}", *wrong, sep="\n  ")
     assert len(lines) - len(wrong) >= at_least
