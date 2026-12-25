@@ -605,7 +605,7 @@
   },
   "result": {
    "error": "unknown_booking",
-   "message": "no booking with id 'ID9'"
+   "message": "no booking with id 'ID9'. If confirm_booking has not run in this call, nothing is booked: say that nothing is booked yet, so there is nothing to cancel. Ask for a reference only for a booking from before this call."
   }
  },
  {
