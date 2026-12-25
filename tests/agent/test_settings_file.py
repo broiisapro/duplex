@@ -43,7 +43,7 @@ lookahead_ms = 180
 max_chunks = 3
 
 [audio]
-server_aec = true
+server_aec = false
 
 [asr]
 partial_cadence_ms = 250
@@ -102,8 +102,8 @@ def test_the_committed_file_carries_the_prd_defaults() -> None:
     assert config.overlay is None
     assert config.playback.lookahead_ms == 200
     assert config.playback.max_chunks == 4
-    assert config.audio.server_aec is False
-    assert config.session.server_aec is False
+    assert config.audio.server_aec is True
+    assert config.session.server_aec is True
     assert config.session.speculative is False
 
 
@@ -118,7 +118,7 @@ def test_every_section_round_trips(tmp_path: Path) -> None:
     assert config.session.playback_lookahead_ms == 180
     assert config.session.chunk_queue_max == 3
     assert config.session.voice == "af_bella"
-    assert config.session.server_aec is True
+    assert config.session.server_aec is False
     assert config.session.speculative is True
     assert config.playback.lookahead_ms == 180
     assert config.playback.max_chunks == 3
