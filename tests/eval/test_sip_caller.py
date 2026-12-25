@@ -16,7 +16,7 @@ from duplex.core.clock import MonotonicClock
 from duplex.core.types import AudioFrame
 from duplex.server.tokens import LiveKitCredentials
 from duplex_eval.caller import CallerError
-from duplex_eval.sip_caller import PhoneChannel, mu_law_decode, mu_law_encode
+from duplex_eval.sip_caller import PhoneChannel, _Losses, mu_law_decode, mu_law_encode
 
 CREDENTIALS = LiveKitCredentials(api_key="devkey", api_secret="secret", url="ws://127.0.0.1:1")
 
@@ -157,6 +157,21 @@ async def _first(channel: PhoneChannel, count: int) -> AsyncIterator[AudioFrame]
             count -= 1
             if count == 0:
                 return
+
+
+@pytest.mark.parametrize(("share", "in_a_row", "run"), [(0.05, None, 1 / 0.95), (0.05, 5, 5.0)])
+def test_as_much_is_lost_as_asked_for(share: float, in_a_row: float | None, run: float) -> None:
+    losses = _Losses(share, in_a_row, [1, 0])
+    lost = np.array([False, *(losses.next() for _ in range(200_000)), False])
+    runs = np.count_nonzero(lost[1:] & ~lost[:-1])
+    assert lost.mean() == pytest.approx(share, rel=0.06)
+    assert lost.sum() / runs == pytest.approx(run, rel=0.05)
+
+
+def test_an_impossible_loss_is_refused() -> None:
+    for share, in_a_row in ((1.0, None), (-0.1, None), (0.05, 0.5)):
+        with pytest.raises(ValueError, match="can't lose"):
+            _Losses(share, in_a_row, [1, 0])
 
 
 async def test_a_bad_line_loses_packets_both_ways(server: FakePhoneServer) -> None:
