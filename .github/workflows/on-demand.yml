@@ -164,6 +164,22 @@ jobs:
             done
           fi
 
+          # Trial: record the ci suite with the live model, then replay it three times.
+          rec="$out/recorded.jsonl"
+          code=0
+          DUPLEX_EVAL_DETERMINISTIC_IDS=1 DUPLEX_LLM_RECORD=1 DUPLEX_LLM_RECORD_PATH="$rec" \
+            uv run duplex-eval run --suite ci --engines fake --llm mlx --transport loopback \
+            --seed 1234 --slowdown 4 --out "$out/run-1" > "$out/run-1.log" 2>&1 || code=$?
+          grep -E "^SUITE|^FAIL" "$out/run-1.log" || tail -n 40 "$out/run-1.log"
+          mkdir -p evals/fixtures/llm/ci
+          cp "$rec" evals/fixtures/llm/ci/recorded.jsonl
+          for i in 1 2 3; do
+            make ci-suite > "$out/replay-$i.log" 2>&1 || code=1
+            grep -E "^SUITE|^FAIL" "$out/replay-$i.log" || tail -n 20 "$out/replay-$i.log"
+            cp -R evals/results/ci "$out/replay-$i"
+          done
+          exit "$code"
+
           failed=0
           for i in $(seq 1 "$REPEAT"); do
             if [ "$KIND" = eval ]; then
