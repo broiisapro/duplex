@@ -44,7 +44,7 @@ async function sameSecret(given: string | null, secret: string | undefined): Pro
 }
 
 async function startCall(request: Request, env: Env): Promise<Response> {
-  const address = request.headers.get("cf-connecting-ip") ?? "unknown";
+  const address = request.headers.get("x-visitor") ?? "unknown";
   // Test callers can't solve the human check, and a whole suite needs more than a
   // day's calls. Nothing skips the limits on calls at once and per month.
   const given = request.headers.get("x-duplex-test-bypass");

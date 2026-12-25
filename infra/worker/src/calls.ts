@@ -77,7 +77,7 @@ export class Calls extends DurableObject<Env> {
    */
   async reserve(address: string | null): Promise<{ id: string; now: number } | { refused: Refusal }> {
     const now = Date.now();
-    const day = new Date(now).toISOString().slice(0, 10);
+    const day = new Date(now + Number(this.env.DAY_SHIFT_MS ?? 0)).toISOString().slice(0, 10);
     const month = day.slice(0, 7);
     const hash = address === null ? "" : await this.hash(address, day);
 
@@ -126,7 +126,7 @@ export class Calls extends DurableObject<Env> {
       .toArray();
     if (rows.length === 0) {
       const today = this.sql.exec("SELECT day FROM salts").toArray().length > 0;
-      if (today) await this.ctx.storage.setAlarm(new Date().setUTCHours(24, 0, 1, 0));
+      if (today) await this.ctx.storage.setAlarm(new Date(Date.now() + Number(this.env.DAY_SHIFT_MS ?? 0)).setUTCHours(24, 0, 1, 0) - Number(this.env.DAY_SHIFT_MS ?? 0));
       return;
     }
 
@@ -184,7 +184,7 @@ export class Calls extends DurableObject<Env> {
   /** Delete the keys of the days before today, and their calls once they are over. */
   private forgetEarlierDays(): void {
     const now = Date.now();
-    const day = new Date(now).toISOString().slice(0, 10);
+    const day = new Date(now + Number(this.env.DAY_SHIFT_MS ?? 0)).toISOString().slice(0, 10);
     this.sql.exec("DELETE FROM salts WHERE day < ?", day);
     this.sql.exec(
       "DELETE FROM calls WHERE day < ? AND ended IS NOT NULL AND token_until < ?",
