@@ -63,6 +63,7 @@ from duplex.core.config import Settings
 from duplex.core.protocols import LLMProvider
 from duplex.schemas.eval_summary import EvalSummary
 from duplex.schemas.scenario import Scenario, load_scenario_file
+from duplex.server.tokens import LiveKitCredentials
 from duplex_eval.caller import LiveKitCaller, fetch_clinic_state
 from duplex_eval.cloud import CALLS_AT_ONCE, CloudError, HostedDemo
 from duplex_eval.driver import Hearer, TurnSource
@@ -77,6 +78,7 @@ from duplex_eval.loopback_caller import (
 from duplex_eval.metrics import measure_call
 from duplex_eval.records import CallRecord, RunMeta
 from duplex_eval.report import RunPaths, compute_summary, write_run
+from duplex_eval.sip_caller import SipCaller
 from duplex_eval.synth import CallerSynth, CallerSynthesizer, FakeCallerSynth
 
 __all__ = [
@@ -134,7 +136,7 @@ MAX_INTRA_TURN_GAP_NS: Final = 400_000_000
 logger = logging.getLogger("duplex_eval.runner")
 
 type EngineProfile = Literal["fake", "real"]
-type TransportName = Literal["livekit", "loopback"]
+type TransportName = Literal["livekit", "loopback", "sip"]
 
 
 def _default_url(port: int) -> str:
@@ -193,6 +195,16 @@ class RunOptions:
     target: str = "local"
     #: Scenario ids to run; empty runs the whole suite.
     only: tuple[str, ...] = ()
+    #: Whether the callers' devices cancel echo. Without it the agent's voice comes
+    #: back in every call; ``None`` leaves that to the ``echo_leak`` scenarios.
+    client_aec: bool | None = None
+    #: The agent's ``server_aec``. A loopback call gets it; a server must have it.
+    server_aec: bool | None = None
+
+    @property
+    def echo(self) -> bool | None:
+        """Whether the agent's voice comes back; ``None``: as the scenario says."""
+        return None if self.client_aec is None else not self.client_aec
 
     @property
     def live_model(self) -> bool:
@@ -487,6 +499,15 @@ def load_suite_plan(
     return _fallback_suite(suite_file, scenarios_dir=scenario_root)
 
 
+def parse_on_off(option: str, raw: str | None) -> bool | None:
+    """Parse ``on`` or ``off``; an option that isn't given stays ``None``."""
+    if raw is None:
+        return None
+    if raw not in ("on", "off"):
+        raise RunError(f"{option} must be on or off (got {raw!r})")
+    return raw == "on"
+
+
 def parse_only(raw: str | None) -> tuple[str, ...]:
     """Parse ``--only`` (``faq_hours,booking_basic_tuesday``) into unique ids."""
     if raw is None:
@@ -534,8 +555,8 @@ def validate_options(options: RunOptions) -> None:
         raise RunError("--suite must not be empty")
     if options.engines not in ("fake", "real"):
         raise RunError(f"--engines must be fake or real (got {options.engines!r})")
-    if options.transport not in ("livekit", "loopback"):
-        raise RunError(f"--transport must be livekit or loopback (got {options.transport!r})")
+    if options.transport not in ("livekit", "loopback", "sip"):
+        raise RunError(f"--transport must be livekit, loopback or sip (got {options.transport!r})")
     if options.llm not in ("mlx", "recorded", "scripted", "openai_compat"):
         raise RunError(
             f"--llm must be mlx, recorded, scripted or openai_compat (got {options.llm!r})"
@@ -555,6 +576,10 @@ def validate_options(options: RunOptions) -> None:
             raise RunError("--target cloud needs --transport livekit")
         if max(options.sessions, default=1) > CALLS_AT_ONCE:
             raise RunError(f"--target cloud takes at most {CALLS_AT_ONCE} calls at once")
+        if options.server_aec is not None:
+            raise RunError("--server-aec can't be checked with --target cloud")
+    if options.transport == "sip" and options.client_aec is not None:
+        raise RunError("--client-aec is for a browser; a phone can't say what it cancels")
     if options.repeat < 1:
         raise RunError(f"--repeat must be at least 1 (got {options.repeat})")
     if not options.sessions or any(level < 1 for level in options.sessions):
@@ -579,10 +604,10 @@ def build_synth(options: RunOptions) -> CallerSynthesizer:
         from duplex.tts.kokoro_mlx import KokoroTTS
 
         return CallerSynth(KokoroTTS(), DEFAULT_CACHE_DIR)
-    if (options.replay or options.transport == "livekit") and (
+    if (options.replay or options.transport != "loopback") and (
         DEFAULT_EXPORT_DIR / "manifest.json"
     ).is_file():
-        return CallerSynth(None, DEFAULT_CACHE_DIR, export_dir=DEFAULT_EXPORT_DIR)
+        return CallerSynth(None, DEFAULT_CACHE_DIR)
     return FakeCallerSynth()
 
 
@@ -639,6 +664,8 @@ class ClinicProcess:
                 process.kill()
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=5.0)
+        if process.stdin is not None:
+            process.stdin.close()
 
 
 def _is_loopback_url(url: str) -> bool:
@@ -654,6 +681,17 @@ async def _clinic_healthy(client: httpx.AsyncClient, clinic_url: str) -> bool:
     return response.status_code == 200
 
 
+#: Runs first in the clinic's process. Its input is a pipe that only this process
+#: holds, and it closes however this process ends, even when it is killed.
+_END_WITH_THE_RUN: Final = """
+import os, signal, threading
+def wait():
+    while os.read(0, 1): pass
+    os.kill(os.getpid(), signal.SIGTERM)
+threading.Thread(target=wait, daemon=True).start()
+"""
+
+
 def _spawn_clinic(
     command: Sequence[str], env: Mapping[str, str], log_path: Path | None
 ) -> subprocess.Popen[bytes]:
@@ -661,7 +699,7 @@ def _spawn_clinic(
     kwargs: dict[str, Any] = {
         "cwd": REPO_ROOT,
         "env": dict(env),
-        "stdin": subprocess.DEVNULL,
+        "stdin": subprocess.PIPE,
         "stderr": subprocess.STDOUT,
         "start_new_session": True,
     }
@@ -710,11 +748,14 @@ async def ensure_clinic(
         host = parsed.hostname or "127.0.0.1"
         port = parsed.port or 8100
         start_clinic = (
-            [str(FIXED_IDS_CLINIC)] if fixed_ids else ["-c", "from clinic.cli import main; main()"]
+            f"import runpy; runpy.run_path({str(FIXED_IDS_CLINIC)!r}, run_name='__main__')"
+            if fixed_ids
+            else "from clinic.cli import main; main()"
         )
         command = [
             sys.executable,
-            *start_clinic,
+            "-c",
+            _END_WITH_THE_RUN + start_clinic,
             "serve",
             "--seed",
             str(seed),
@@ -770,12 +811,15 @@ def _engine_names(options: RunOptions) -> dict[str, str]:
     }
 
 
-def _local_config_sha256() -> str:
+def _local_config_sha256(server_aec: bool | None = None) -> str:
     """The fingerprint of the agent settings this process would use."""
     from duplex.agent.settings_file import ConfigFileError, load_agent_config
 
     try:
-        return load_agent_config(env=os.environ).fingerprint()
+        config = load_agent_config(env=os.environ)
+        if server_aec is not None:
+            config = replace(config, audio=replace(config.audio, server_aec=server_aec))
+        return config.fingerprint()
     except (ConfigFileError, OSError) as exc:
         raise RunError(f"the agent settings can't be read: {exc}") from exc
 
@@ -787,6 +831,24 @@ def _server_config_sha256(health: Mapping[str, Any]) -> str | None:
     if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value):
         return value
     return None
+
+
+def _echo_label(side: str, aec: bool | None) -> str:
+    """Tells runs apart that differ only in who cancels the echo."""
+    return "" if aec is None else f"-{side}-aec-{'on' if aec else 'off'}"
+
+
+def _require_server_aec(health: Mapping[str, Any], wanted: bool) -> None:
+    """Refuse a server whose ``server_aec`` isn't the one this run is about."""
+    found: Any = health
+    for key in ("config", "values", "audio", "server_aec"):
+        found = found.get(key) if isinstance(found, dict) else None
+    if found is not wanted:
+        state = "on" if found is True else "off" if found is False else "unknown"
+        raise RunError(
+            f"--server-aec {'on' if wanted else 'off'}: it is {state} in the agent server. "
+            "Start the server with server_aec in the [audio] section of its settings"
+        )
 
 
 def _names_from_server(assumed: dict[str, str], reported: dict[str, Any]) -> dict[str, str]:
@@ -1139,7 +1201,7 @@ async def run_suite(
         )
     if (
         built_synth
-        and options.transport == "livekit"
+        and options.transport != "loopback"
         and options.engines == "fake"
         and not (DEFAULT_EXPORT_DIR / "manifest.json").is_file()
     ):
@@ -1148,7 +1210,7 @@ async def run_suite(
             "may ignore the synthetic fake caller"
         )
     pinned = os.environ.get("CLINIC_TODAY", "").strip()
-    if options.transport == "livekit" and pinned and pinned != plan.clinic_today:
+    if options.transport != "loopback" and pinned and pinned != plan.clinic_today:
         warnings.append(
             f"CLINIC_TODAY is {pinned} but the suite pins {plan.clinic_today}; "
             "the server's calendar will not match the scenario expectations"
@@ -1160,9 +1222,11 @@ async def run_suite(
     session_stats_by_id: dict[str, SessionRuntimeStats] = {}
     health_payload: dict[str, Any] | None = None
     demo: HostedDemo | None = None
-    local_server = options.transport == "livekit" and options.target == "local"
+    local_server = options.transport != "loopback" and options.target == "local"
     # Read before the first call, so an edit during the run can't change it.
-    agent_config_sha256 = _local_config_sha256() if options.transport == "loopback" else None
+    agent_config_sha256 = (
+        _local_config_sha256(options.server_aec) if options.transport == "loopback" else None
+    )
 
     if options.require_gpu_free:
         holder = gpu_lock_holder()
@@ -1182,7 +1246,9 @@ async def run_suite(
             engines = _names_from_server(engines, health_payload["engines"])
         meta = RunMeta(
             run_id=f"{plan.name}-s{options.seed}-l{'-'.join(str(level) for level in stats)}"
-            + (f"-{options.slowdown:g}x-slower" if options.slowdown > 1 else ""),
+            + (f"-{options.slowdown:g}x-slower" if options.slowdown > 1 else "")
+            + _echo_label("client", options.client_aec)
+            + _echo_label("server", options.server_aec),
             git_sha=_git_sha(),
             engines=engines,
             sessions=list(stats),
@@ -1217,6 +1283,7 @@ async def run_suite(
             except Exception as exc:
                 raise RunError(f"the live model engines did not load: {exc}") from exc
             cleanup.push_async_callback(live_engines.aclose)
+            live_engines.echo = options.echo
             factory = live_engines.for_scenario
         if options.reset_clinic and options.start_clinic:
             clinic_handle = await ensure_clinic(
@@ -1232,13 +1299,15 @@ async def run_suite(
                     await demo.require_live()
                 except CloudError as exc:
                     raise RunError(str(exc)) from exc
-            elif options.transport == "livekit":
+            elif options.transport != "loopback":
                 health_payload = await server_health(client, agent_url)
                 if health_payload is None:
                     raise RunError(
                         f"no agent server at {agent_url} (GET /api/health failed); "
                         "start one with `duplex serve`"
                     )
+                if options.server_aec is not None:
+                    _require_server_aec(health_payload, options.server_aec)
                 agent_config_sha256 = _server_config_sha256(health_payload)
                 if agent_config_sha256 is None:
                     warnings.append(
@@ -1389,6 +1458,18 @@ async def _one_call(
     """Run one simulated call and return its record (errors become a record)."""
     session_id = f"eval-{scenario.id}-l{level}-r{repeat}-n{ordinal}"
     turn_source, hearer = _persona_hooks(options, scenario, synth, settings)
+    if options.transport == "sip":
+        phone_caller = SipCaller(
+            LiveKitCredentials.from_settings(settings),
+            clock=clock,
+            clinic_base_url=clinic_url,
+            port=int(os.environ.get("SIP_PORT") or 5060),
+        )
+        record = await phone_caller.run(
+            scenario, synth, turn_source=turn_source, hearer=hearer, timeout_s=options.timeout_s
+        )
+        stats, stats_error = await fetch_session_stats(agent_url, record.session_id)
+        return CallRun(record=record, stats=stats, stats_error=stats_error)
     if options.transport == "livekit":
         live_caller = LiveKitCaller(
             agent_url,
@@ -1404,6 +1485,7 @@ async def _one_call(
             turn_source=turn_source,
             hearer=hearer,
             timeout_s=options.timeout_s,
+            echo=options.echo,
         )
         if demo is not None:
             # The computer behind the demo shows its numbers to nobody.
@@ -1416,6 +1498,8 @@ async def _one_call(
         engines_factory=engines_factory,
         engine_profile=options.engines,
         settings=settings,
+        echo=options.echo,
+        server_aec=options.server_aec,
     )
     # The limit for a whole call is the only one that isn't on the call's clock.
     call = await loop_caller.run_call(

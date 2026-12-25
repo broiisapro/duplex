@@ -1,0 +1,16 @@
+# French FAQ: what to bring to a first appointment.
+id: fr_faq_what_to_bring
+family: faq
+seed: 1571
+caller_voice: ff_siwis
+max_turns: 10
+turns:
+- say: "Qu'est-ce que je dois apporter à mon premier rendez-vous ?"
+  after_agent_silence_ms: 600
+expect:
+  clinic_state:
+    no_new_bookings: true
+    faq_mentions:
+    - "pièce d'identité|carte d'identité"
+    - "ordonnance|recommandation|lettre de référence|demande de consultation|prescription"
+  guardrail_violations: 0

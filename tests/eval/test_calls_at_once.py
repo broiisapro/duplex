@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import json
+import signal
 import sys
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -141,9 +142,22 @@ def test_the_table_has_calls_waits_and_the_computer(tmp_path: Path, evals: list[
     assert "THRESHOLDS: PASS" in page
 
 
+@pytest.fixture(params=["in front", "in the background"])
+def started(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A shell script starts a command with ``&`` so that it ignores Ctrl-C."""
+    ignores = request.param == "in the background"
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN if ignores else signal.default_int_handler)
+    yield
+    # Asking for a stop must not change how the command itself takes a Ctrl-C.
+    kept = signal.signal(signal.SIGINT, before)
+    assert (kept == signal.SIG_IGN) == ignores
+
+
+@pytest.mark.usefixtures("started")
 def test_short_memory_stops_the_calls_and_keeps_what_is_finished(
-    tmp_path: Path, evals: list[str]
+    tmp_path: Path, evals: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(script, "STOP_TIMEOUT_S", 5.0)
     out, machine = tmp_path / "out", QuietMachine()
 
     def available() -> int:

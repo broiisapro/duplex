@@ -7,7 +7,8 @@
  * A token's expiry only stops new joins and doesn't end a running call. While a
  * call may be running, an alarm therefore asks LiveKit every ten seconds which
  * rooms exist: it deletes a room after three minutes, and gives the place back
- * once the room is gone.
+ * once the room is gone. One more alarm after midnight (UTC) deletes what is
+ * left of the day.
  */
 
 import { DurableObject } from "cloudflare:workers";
@@ -97,7 +98,8 @@ export class Calls extends DurableObject<Env> {
     );
     this.addMinutes(month, MINUTES_PER_CALL);
 
-    if ((await this.ctx.storage.getAlarm()) === null) {
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm === null || alarm > now + CHECK_MS) {
       await this.ctx.storage.setAlarm(now + CHECK_MS);
     }
     return { id, now };
@@ -114,6 +116,7 @@ export class Calls extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    this.forgetEarlierDays();
     // A call that is over stays in the list while its token still opens the room.
     const rows = this.sql
       .exec<Row>(
@@ -121,7 +124,11 @@ export class Calls extends DurableObject<Env> {
         Date.now(),
       )
       .toArray();
-    if (rows.length === 0) return;
+    if (rows.length === 0) {
+      const today = this.sql.exec("SELECT day FROM salts").toArray().length > 0;
+      if (today) await this.ctx.storage.setAlarm(new Date().setUTCHours(24, 0, 1, 0));
+      return;
+    }
 
     let next = Date.now() + CHECK_MS;
     try {
@@ -174,17 +181,25 @@ export class Calls extends DurableObject<Env> {
     this.addMinutes(row.month, used - MINUTES_PER_CALL);
   }
 
-  /**
-   * Addresses are never stored. The key changes every day and yesterday's is
-   * deleted, so an old entry can't be matched to anybody.
-   */
-  private async hash(address: string, day: string): Promise<string> {
+  /** Delete the keys of the days before today, and their calls once they are over. */
+  private forgetEarlierDays(): void {
+    const now = Date.now();
+    const day = new Date(now).toISOString().slice(0, 10);
     this.sql.exec("DELETE FROM salts WHERE day < ?", day);
     this.sql.exec(
       "DELETE FROM calls WHERE day < ? AND ended IS NOT NULL AND token_until < ?",
       day,
-      Date.now(),
+      now,
     );
+  }
+
+  /**
+   * Addresses are never stored, only this hash. Its key changes every day and
+   * is deleted after midnight. Cloudflare lets the account's owner put the
+   * storage back to any point of the last 30 days, so only then is it gone for good.
+   */
+  private async hash(address: string, day: string): Promise<string> {
+    this.forgetEarlierDays();
     this.sql.exec(
       "INSERT OR IGNORE INTO salts (day, salt) VALUES (?, ?)",
       day,

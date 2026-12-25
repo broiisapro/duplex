@@ -1,0 +1,18 @@
+# French booking: a first visit on Saturday morning.
+id: fr_booking_saturday_morning
+family: booking
+seed: 1438
+caller_voice: ff_siwis
+max_turns: 10
+turns:
+- say: "Avez-vous de la place samedi matin pour un bilan initial ?"
+  after_agent_silence_ms: 600
+- say: "Dix heures me convient. Oui, réservez, s'il vous plaît."
+  after_agent_silence_ms: 400
+expect:
+  clinic_state:
+    bookings:
+    - service: initial_assessment
+      weekday: saturday
+      hour_lte: 12
+  guardrail_violations: 0

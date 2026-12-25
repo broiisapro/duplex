@@ -468,7 +468,8 @@
     ]
    },
    "status": "booked",
-   "created_at": "TIME"
+   "created_at": "TIME",
+   "next_step": "If the caller wants to cancel this booking, call propose_cancellation with booking_id ID3 now, before you say anything. If they want to move it and named a day, call find_slots with moving_booking_id ID3 now. Otherwise answer what they asked."
   }
  },
  {
@@ -605,7 +606,7 @@
   },
   "result": {
    "error": "unknown_booking",
-   "message": "no booking with id 'ID9'"
+   "message": "no booking with id 'ID9'. If confirm_booking has not run in this call, nothing is booked: say that nothing is booked yet, so there is nothing to cancel. Ask for a reference only for a booking from before this call."
   }
  },
  {

@@ -20,7 +20,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Any, Final, Self
 
 import httpx
@@ -54,10 +54,20 @@ _PHONE_RE: Final[re.Pattern[str]] = re.compile(r"\+?\(?\d[\d\s().-]{7,}\d")
 _NOON: Final = "12:00"
 #: Where a part of the day starts, for "after".
 _PARTS_OF_THE_DAY: Final = {"morning": "08:00", "afternoon": "12:00", "evening": "17:00"}
+#: Said before a practitioner's name.
+_TITLES: Final = frozenset({"dr", "doctor", "docteur", "docteure"})
 _MAX_NEARBY_SLOTS: Final[int] = 2
 #: What the model should do with the slots it found. It says ``read_out``: left to
 #: itself, it reads the whole day out or repeats the times of the prompt's examples.
 _OFFER_TWO: Final = "Say read_out word for word. When the caller picks one of them or another time, call find_slots again with it."
+#: Two times this close are offered together. Further apart, the earlier one is
+#: proposed alone, so that a plain yes is enough.
+_CLOSE_MINUTES: Final[int] = 60
+_PICK_ONE: Final = (
+    "Both times are already proposed, but not booked. Say read_out word for word. If the caller "
+    "names one of the two and says yes, call confirm_booking with its proposal_id: {ids}. After "
+    "any other answer, call find_slots again with the time the caller wants."
+)
 _READ_IT_BACK: Final = (
     "The first slot is already proposed, but not booked. Say read_out word for word. After a "
     "clear yes, call confirm_booking with this proposal_id."
@@ -99,6 +109,19 @@ _READ_THE_MOVE: Final = (
     "a clear yes, call confirm_booking with proposal_id {new}, then confirm_cancellation with "
     "booking_id {booking_id} and proposal_id {old}."
 )
+#: Left to itself, the model asks "Shall I cancel it?" without a proposal, and the
+#: caller's yes then has nothing to confirm.
+_FOUND: Final = (
+    "If the caller wants to cancel this booking, call propose_cancellation with booking_id "
+    "{booking_id} now, before you say anything. If they want to move it and named a day, call "
+    "find_slots with moving_booking_id {booking_id} now. Otherwise answer what they asked."
+)
+#: The local model makes up a booking id when a caller cancels before anything is booked.
+_NOTHING_TO_CANCEL: Final = (
+    "If confirm_booking has not run in this call, nothing is booked: say that nothing is booked "
+    "yet, so there is nothing to cancel. Ask for a reference only for a booking from before this "
+    "call."
+)
 _MAX_FAQ_MATCHES_RETURNED: Final[int] = 3
 #: How many proposals the client remembers, over all calls it serves.
 _MAX_REMEMBERED: Final[int] = 256
@@ -135,6 +158,8 @@ class ClinicClient:
         self._today = today
         #: One sentence per service id with its price; the same for every caller.
         self._about_services: dict[str, str] | None = None
+        #: The practitioners' names by their id; the same for every caller.
+        self._practitioners: dict[str, str] | None = None
         # Keyed by random proposal and booking ids, so callers never see each other's.
         self._summaries: dict[str, str] = {}
         self._moves: dict[str, _Move] = {}
@@ -163,7 +188,7 @@ class ClinicClient:
             "find_slots": self._find_slots,
             "propose_booking": self._propose_booking,
             "confirm_booking": self._confirm_booking,
-            "get_booking": self._get_booking,
+            "get_booking": self._look_up,
             "propose_cancellation": self._propose_cancellation,
             "confirm_cancellation": self._confirm_cancellation,
             "clinic_faq": self._clinic_faq,
@@ -248,7 +273,15 @@ class ClinicClient:
         return {"services": services, "practitioners": practitioners}
 
     async def _find_slots(self, args: dict[str, Any]) -> dict[str, Any]:
-        found = await self._search(args)
+        moving = _optional_string(args, "moving_booking_id")
+        moved = None
+        if moving:
+            with contextlib.suppress(ToolError):  # proposing the move says what is wrong
+                moved = await self._get_booking({"booking_id": moving})
+                args = {**args, "moving_booking_id": str(moved["booking_id"])}
+        if moved is not None and _optional_string(args, "service") is None:
+            args = {**args, "service": str(moved["service"]["id"])}
+        found = await self._search(args, moved)
         if self._about_services is None:
             with contextlib.suppress(ToolError):  # the free times matter more
                 services = await self._request("GET", "/services")
@@ -256,22 +289,28 @@ class ClinicClient:
         about = (self._about_services or {}).get(str(args["service"]).strip())
         return {**found, "about_service": about} if about else found
 
-    async def _search(self, args: dict[str, Any]) -> dict[str, Any]:
+    async def _search(
+        self, args: dict[str, Any], moved: Mapping[str, Any] | None
+    ) -> dict[str, Any]:
         service = _required_string(args, "find_slots", "service")
         day = _required_string(args, "find_slots", "day")
         practitioner = _optional_string(args, "practitioner")
         after = _optional_string(args, "after")
         time = _optional_string(args, "time")
         moving = _optional_string(args, "moving_booking_id")
+        if time and _part_of_the_day(self._words(time)):
+            time, after = None, after or time  # "morning" is no time, but clear enough
         wanted = _validated_time(self._words(time), "time") if time else None
         start_day = await self._resolve_day(day)
+        if moved is not None:
+            start_day = await self._later_than_today(day, start_day, moved)
         params: dict[str, str] = {
             "service": service,
             "from": start_day.isoformat(),
             "to": start_day.isoformat(),
         }
         if practitioner:
-            params["practitioner"] = practitioner
+            params["practitioner"] = await self._practitioner_id(practitioner)
         if after and not wanted:
             params["from"] = (
                 f"{start_day.isoformat()}T{_validated_time(self._words(after), 'after')}"
@@ -291,6 +330,12 @@ class ClinicClient:
                 proposal = await self._propose_booking({"service": service, "slot_id": slot_id})
             if proposal is not None and moving:
                 return {**found, **await self._propose_move(proposal, moving)}
+            if (
+                proposal is not None
+                and not wanted
+                and (both := await self._offer_both(service, proposal, slots, str(after)))
+            ):
+                return {**found, **both}
             if proposal is not None:
                 read_out = self._say.book(str(proposal["summary"]))
                 return {**found, **proposal, "read_out": read_out, "next_step": _READ_IT_BACK}
@@ -298,6 +343,38 @@ class ClinicClient:
         if moving:
             offer["next_step"] += " " + _MOVE_LATER.format(booking_id=moving)
         return {**found, **offer}
+
+    async def _offer_both(
+        self, service: str, first: dict[str, Any], slots: list[dict[str, Any]], after: str
+    ) -> dict[str, Any] | None:
+        """``first`` and the next free time as two proposals, if they are close together."""
+        close = _close_second(
+            slots, morning=_part_of_the_day(self._words(after)) == _PARTS_OF_THE_DAY["morning"]
+        )
+        if close is None or self._french:  # no yes to one of two times in French yet
+            return None
+        try:
+            second = await self._propose_booking({"service": service, "slot_id": str(close["id"])})
+        except ToolError:  # taken in the meantime
+            return None
+        read_out = self._say.offer_both(str(first["summary"]), str(second["summary"]))
+        if read_out is None:
+            return None
+        options = [first, second]
+        clocks = [self._say.clock(str(slot["start"])) for slot in (slots[0], close)]
+        ids = ", ".join(
+            f"{clock} is {option['proposal_id']}"
+            for clock, option in zip(clocks, options, strict=True)
+        )
+        return {
+            "slots": [slots[0], close],
+            "options": [
+                {"proposal_id": option["proposal_id"], "summary": option["summary"]}
+                for option in options
+            ],
+            "read_out": read_out,
+            "next_step": _PICK_ONE.format(ids=ids),
+        }
 
     async def _propose_move(self, proposal: dict[str, Any], booking_id: str) -> dict[str, Any]:
         """Both halves of a move, so that one read-back and one yes cover them."""
@@ -337,6 +414,35 @@ class ClinicClient:
             raise ToolError("invalid_arguments", msg)
         return found
 
+    async def _later_than_today(self, day: str, found: date, moved: Mapping[str, Any]) -> date:
+        """``found``, or a week later when "Monday" can't mean today.
+
+        On a Monday, a caller who moves Friday's appointment to "Monday" means the
+        next one: for the same day people say "today".
+        """
+        today = await self._clinic_today()
+        booked_for = date.fromisoformat(str(moved["slot"]["start"])[:10])
+        names_the_weekday = today.strftime("%A").lower() in self._words(day).lower()
+        if found == today < booked_for and names_the_weekday:
+            return found + timedelta(weeks=1)
+        return found
+
+    async def _practitioner_id(self, named: str) -> str:
+        """The id of the practitioner that ``named`` names; the model often passes the name."""
+        if self._practitioners is None:
+            listed = await self._request("GET", "/practitioners")
+            self._practitioners = {str(item["id"]): str(item["name"]) for item in listed}
+        words = set(re.findall(r"[^\W\d_]+", named.lower())) - _TITLES
+        # A surname is easily misheard, so one name is enough if it fits nobody else.
+        fits = [
+            id_ for id_, name in self._practitioners.items() if words & set(name.lower().split())
+        ]
+        if len(fits) == 1:
+            return fits[0]
+        names = ", ".join(self._practitioners.values())
+        msg = f"no practitioner is called {named!r}; the clinic has {names}"
+        raise ToolError("unknown_practitioner", msg)
+
     async def _propose_booking(self, args: dict[str, Any]) -> dict[str, Any]:
         body: dict[str, Any] = {
             "service": _required_string(args, "propose_booking", "service"),
@@ -375,12 +481,40 @@ class ClinicClient:
 
     async def _get_booking(self, args: dict[str, Any]) -> dict[str, Any]:
         booking_id = _required_string(args, "get_booking", "booking_id")
-        return _as_object(await self._request("GET", f"/bookings/{booking_id}"))
+        try:
+            return _as_object(await self._request("GET", f"/bookings/{booking_id}"))
+        except ToolError as error:
+            if error.code != "unknown_booking":
+                raise
+            for spelling in _other_spellings(booking_id):
+                with contextlib.suppress(ToolError):
+                    return _as_object(await self._request("GET", f"/bookings/{spelling}"))
+            raise
+
+    async def _look_up(self, args: dict[str, Any]) -> dict[str, Any]:
+        """The booking for the model, with what to do if the caller wants to change it."""
+        booking = await self._get_booking(args)
+        if booking["status"] == "cancelled":
+            return booking
+        return {**booking, "next_step": _FOUND.format(booking_id=booking["booking_id"])}
+
+    async def _booking_id(self, args: dict[str, Any], tool: str) -> str:
+        """The booking's id as the clinic writes it, or as it was given if nobody knows it."""
+        given = _required_string(args, tool, "booking_id")
+        if _other_spellings(given):
+            with contextlib.suppress(ToolError):
+                return str((await self._get_booking({"booking_id": given}))["booking_id"])
+        return given
 
     async def _propose_cancellation(self, args: dict[str, Any]) -> dict[str, Any]:
-        booking_id = _required_string(args, "propose_cancellation", "booking_id")
+        booking_id = await self._booking_id(args, "propose_cancellation")
         path = f"/bookings/{booking_id}/cancel/propose"
-        proposal = _as_object(await self._request("POST", path))
+        try:
+            proposal = _as_object(await self._request("POST", path))
+        except ToolError as error:
+            if error.code != "unknown_booking":
+                raise
+            raise ToolError(error.code, f"{error.message}. {_NOTHING_TO_CANCEL}") from error
         self._remember(proposal)
         question = self._say.cancel(str(proposal["summary"]))
         if question is None:
@@ -388,7 +522,7 @@ class ClinicClient:
         return {**proposal, "read_out": question, "next_step": _ASK_TO_CANCEL}
 
     async def _confirm_cancellation(self, args: dict[str, Any]) -> dict[str, Any]:
-        booking_id = _required_string(args, "confirm_cancellation", "booking_id")
+        booking_id = await self._booking_id(args, "confirm_cancellation")
         proposal_id = _required_string(args, "confirm_cancellation", "proposal_id")
         path = f"/bookings/{booking_id}/cancel/confirm"
         move = self._half_moved.get(booking_id)
@@ -503,15 +637,38 @@ def _optional_string(args: Mapping[str, Any], key: str) -> str | None:
     return None
 
 
+def _other_spellings(booking_id: str) -> list[str]:
+    """How the clinic may write a dictated reference, other than ``booking_id`` itself.
+
+    "B K underscore seed zero zero zero one" reaches a tool as "bk_seed0001". Only
+    the separators and capitals may differ, never a letter or a number.
+    """
+    plain = re.sub(r"[^a-z0-9]", "", booking_id.lower())
+    if not plain.startswith("bk") or re.fullmatch(r"bk_[0-9a-f]{12}", booking_id):
+        return []
+    body = plain[len("bk") :]
+    word_and_number = re.sub(r"^([a-z]+)(\d+)$", r"\1_\2", body)
+    clinics = dict.fromkeys([f"bk_{word_and_number}", f"bk_{body}"])
+    return [spelling for spelling in clinics if spelling != booking_id]
+
+
 def _validated_time(value: str, key: str) -> str:
     """``value`` as HH:MM; takes a clock time or the caller's own words."""
     time = spoken_time(value)
     if time is None and key == "after":
-        time = _PARTS_OF_THE_DAY.get(value.lower().split()[-1])
+        time = _part_of_the_day(value)
     if time is None:
         msg = f"{key} must be one time, such as 'half past ten' or '15:30', got {value!r}"
         raise ToolError("invalid_arguments", msg)
     return time
+
+
+def _part_of_the_day(value: str) -> str | None:
+    """When the part of the day starts that ``value`` ends in, unless it names a time."""
+    words = value.lower().split()
+    if not words or spoken_time(value) is not None:
+        return None
+    return _PARTS_OF_THE_DAY.get(words[-1])
 
 
 def _two_of(slots: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -523,6 +680,21 @@ def _two_of(slots: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if slots and str(slots[0]["start"])[11:16] < _NOON and afternoon:
         return [slots[0], afternoon[0]]
     return slots[:2]
+
+
+def _close_second(slots: list[dict[str, Any]], *, morning: bool) -> dict[str, Any] | None:
+    """The first slot that starts after ``slots[0]``, if that is within the hour.
+
+    A caller who asked for a morning is not offered the afternoon with it.
+    """
+    start = datetime.fromisoformat(str(slots[0]["start"]))
+    for slot in slots[1:]:
+        later = datetime.fromisoformat(str(slot["start"]))
+        if later > start:
+            close = later - start <= timedelta(minutes=_CLOSE_MINUTES)
+            in_part = not morning or str(slot["start"])[11:16] < _NOON
+            return slot if close and in_part else None
+    return None
 
 
 def _slots_at(slots: list[dict[str, Any]], wanted: str) -> dict[str, Any]:

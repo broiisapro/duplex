@@ -1,9 +1,9 @@
 """Whisper ASR on MLX (the comparison engine, selected with ``DUPLEX_ASR=whisper``).
 
 Whisper is not a streaming model, so ``WhisperASR`` produces partials by
-re-transcribing the growing turn buffer at most every ``partial_interval_ms``
+re-transcribing the last 15 s of the turn at most every ``partial_interval_ms``
 of pushed audio, and the one final per turn with a full transcribe of the
-buffer (≤ ``max_turn_seconds``). The model
+turn (≤ ``max_turn_seconds``, the same as for Parakeet). The model
 (``mlx-community/whisper-large-v3-turbo``, the registry's ``full`` profile) is
 loaded from the registry's local directory on a
 :class:`~duplex.models.host.ModelHost` thread at ASR priority.
@@ -37,7 +37,10 @@ _MODEL_NAME: Final = "whisper-turbo"
 _SAMPLE_RATE: Final = 16000
 #: Default re-transcription interval: at most one partial per 600 ms of audio.
 DEFAULT_PARTIAL_INTERVAL_MS: Final = 600
-DEFAULT_MAX_TURN_SECONDS: Final = 15.0
+#: The final covers at most this much of the turn, and keeps the most recent audio.
+DEFAULT_MAX_TURN_SECONDS: Final = 45.0
+#: A partial covers at most this much, so a long turn doesn't make each one slower.
+PARTIAL_WINDOW_SECONDS: Final = 15.0
 _EVENT_QUEUE_MAX: Final = 64
 
 
@@ -207,11 +210,7 @@ class _WhisperStream:
                 and self._pushed_ns - self._transcribed_ns >= self._engine._interval_ns
             ):
                 turn = self._turn_id
-                pcm = (
-                    np.concatenate(self._turn_arrays)
-                    if self._turn_arrays
-                    else np.empty(0, np.int16)
-                )
+                pcm = self._recent_audio()
                 self._transcribed_ns = self._pushed_ns
                 text: str = await self._engine._submit(
                     lambda model, pcm=pcm: self._engine._transcribe_blocking(
@@ -231,6 +230,16 @@ class _WhisperStream:
                 )
             if self._pushed_ns - self._transcribed_ns >= self._engine._interval_ns:
                 self._wake.set()
+
+    def _recent_audio(self) -> np.ndarray:
+        """The last ``PARTIAL_WINDOW_SECONDS`` of the turn."""
+        left = int(PARTIAL_WINDOW_SECONDS * _SAMPLE_RATE)
+        start = len(self._turn_arrays)
+        while start and left >= len(self._turn_arrays[start - 1]):
+            start -= 1
+            left -= len(self._turn_arrays[start])
+        recent = self._turn_arrays[start:]
+        return np.concatenate(recent) if recent else np.empty(0, np.int16)
 
     def _put_event(self, event: ASREvent | None) -> None:
         try:

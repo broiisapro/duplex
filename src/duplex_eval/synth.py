@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Protocol
@@ -42,6 +43,7 @@ __all__ = [
     "AGENT_VOICE",
     "DEFAULT_CACHE_DIR",
     "DEFAULT_EXPORT_DIR",
+    "EXPORT_DIRS",
     "FAKE_CALLER_MS_PER_WORD",
     "PAD_MS",
     "SAMPLE_RATE",
@@ -76,6 +78,12 @@ DEFAULT_CACHE_DIR: Final = Path(".cache") / "duplex-eval" / "synth"
 #: Repository-relative export directory used by ``duplex-eval synth-cache``.
 DEFAULT_EXPORT_DIR: Final = (
     Path(__file__).resolve().parents[2] / "evals" / "fixtures" / "audio" / "ci"
+)
+#: Every committed export. ``full`` and ``fr`` hold only what ``ci`` doesn't have.
+EXPORT_DIRS: Final = (
+    DEFAULT_EXPORT_DIR,
+    DEFAULT_EXPORT_DIR.parent / "full",
+    DEFAULT_EXPORT_DIR.parent / "fr",
 )
 #: Manifest filename inside an export directory.
 MANIFEST_NAME: Final = "manifest.json"
@@ -296,8 +304,8 @@ def _write_cache(path: Path, clip: CallerClip) -> None:
 class CallerSynth:
     """Render caller utterances with Kokoro, cached on disk and exportable.
 
-    Lookup order for ``(text, voice)``: the on-disk cache, then an exported
-    fixture directory (:data:`DEFAULT_EXPORT_DIR` by default), then the injected
+    Lookup order for ``(text, voice)``: the on-disk cache, then the exported
+    fixture directories (:data:`EXPORT_DIRS` by default), then the injected
     TTS. A clip loaded from an export is written into the cache, so later calls
     are local reads. On a machine without Kokoro (Linux CI) pass ``tts=None``:
     only the cache and export are consulted.
@@ -314,7 +322,7 @@ class CallerSynth:
         *,
         model_revision: str | None = None,
         seed: int = 0,
-        export_dir: Path | str | None = DEFAULT_EXPORT_DIR,
+        export_dir: Path | str | Sequence[Path] | None = EXPORT_DIRS,
         use_export: bool = True,
     ) -> None:
         self._tts = tts
@@ -322,10 +330,13 @@ class CallerSynth:
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._revision = model_revision or kokoro_revision()
         self._seed = seed
-        self._export_dir = Path(export_dir) if export_dir is not None else None
-        self._use_export = use_export and self._export_dir is not None
-        self._manifest: dict[str, Any] | None = None
-        self._manifest_loaded = False
+        if export_dir is None or not use_export:
+            self._export_dirs: tuple[Path, ...] = ()
+        elif isinstance(export_dir, Path | str):
+            self._export_dirs = (Path(export_dir),)
+        else:
+            self._export_dirs = tuple(export_dir)
+        self._clips: dict[str, tuple[Path, dict[str, Any]]] | None = None
         #: Counters for the runner / tests.
         self.cache_hits = 0
         self.export_hits = 0
@@ -431,26 +442,26 @@ class CallerSynth:
 
     # -- exported fixtures ---------------------------------------------------
 
-    def _load_manifest(self) -> dict[str, Any] | None:
-        if self._manifest_loaded:
-            return self._manifest
-        self._manifest_loaded = True
-        if not self._use_export or self._export_dir is None:
-            return None
-        try:
-            self._manifest = load_manifest(self._export_dir)
-        except CallerSynthError:
-            self._manifest = None
-        return self._manifest
+    def _exported_clips(self) -> dict[str, tuple[Path, dict[str, Any]]]:
+        """Every exported clip by its key; the first directory wins."""
+        if self._clips is None:
+            self._clips = {}
+            for directory in self._export_dirs:
+                try:
+                    manifest = load_manifest(directory)
+                except CallerSynthError:
+                    continue
+                for key, entry in manifest["clips"].items():
+                    if isinstance(entry, dict):
+                        self._clips.setdefault(key, (directory, entry))
+        return self._clips
 
     def _from_export(self, key: str) -> CallerClip | None:
-        manifest = self._load_manifest()
-        if manifest is None or self._export_dir is None:
+        found = self._exported_clips().get(key)
+        if found is None:
             return None
-        entry = manifest["clips"].get(key)
-        if not isinstance(entry, dict):
-            return None
-        path = self._export_dir / str(entry.get("file", ""))
+        directory, entry = found
+        path = directory / str(entry.get("file", ""))
         try:
             import soundfile as sf
         except ImportError:  # pragma: no cover - soundfile is a dependency

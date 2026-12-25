@@ -1,9 +1,13 @@
 """``duplex host --public``: answer the calls of the public demo on this computer.
 
-It makes outgoing connections only, uses the local models only, and records
-nothing. LiveKit's address and keys, the Worker's address and the heartbeat
-secret come from the environment, best from a file of their own, so that the
-local commands never see them::
+It makes outgoing connections only and uses the local models only. It saves no
+sound, but it keeps the usual trace of every call, with the words of both sides,
+in ``runs/<call>/trace.v1.json``. Phone numbers and email addresses are masked
+there, names are not.
+
+LiveKit's address and keys, the Worker's address and the heartbeat secret come
+from the environment, best from a file of their own, so that the local commands
+never see them::
 
     uv run --env-file .env.public duplex host --public
 """

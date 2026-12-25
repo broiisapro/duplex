@@ -24,8 +24,16 @@ SPEECH_THRESHOLD_DBFS = -45.0
 NOISE_CEILING_DBFS = -20.0
 FULL_SCALE = 32768.0
 PAD_SAMPLES = 8000  # 500 ms
-CALLER_VOICES = frozenset({"af_bella", "am_adam", "am_michael", "bf_emma", "bm_george"})
-SPEECH_CLIPS = ("book_tuesday.wav", "hours.wav", "complete.wav", "incomplete.wav", "mmhm.wav")
+#: `ff_siwis` is the only French voice, so French callers have it too.
+CALLER_VOICES = frozenset({"af_bella", "am_adam", "am_michael", "bf_emma", "bm_george", "ff_siwis"})
+SPEECH_CLIPS = (
+    "book_tuesday.wav",
+    "hours.wav",
+    "complete.wav",
+    "incomplete.wav",
+    "mmhm.wav",
+    "french.wav",
+)
 
 
 @pytest.fixture(scope="module")

@@ -25,10 +25,11 @@ from dataclasses import dataclass
 from typing import Final, Literal, Self
 
 from duplex.asr.normalize import normalize_en
-from duplex.tools.answers import Change, agrees, says_it_works
+from duplex.tools.answers import Change, agrees, count_times, picks_and_agrees, says_it_works
 from duplex.tools.emergencies import is_emergency
 from duplex.tools.french import agrees_in_french, in_english, read_back
 from duplex.tools.guardrails_fr import classify_french
+from duplex.tools.past_emergencies import without_past_mentions
 from duplex.tools.registry import TOOL_NAMES
 
 __all__ = [
@@ -38,6 +39,7 @@ __all__ = [
     "ToolPolicy",
     "TurnContext",
     "classify_user_text",
+    "emergency_is_over",
 ]
 
 type GuardrailKind = Literal["emergency", "medical", "off_domain"]
@@ -93,6 +95,14 @@ class PolicyDecision:
     message: str | None = None
 
 
+_PICK_FIRST: Final = PolicyDecision(
+    False,
+    "not_affirmative",
+    "the caller was offered two times and hasn't clearly picked one; ask which of the two "
+    "they want, or call find_slots with the time they named",
+)
+
+
 @dataclass(frozen=True, slots=True)
 class ConfirmedChange:
     """The last change the clinic confirmed for one appointment in this call."""
@@ -103,6 +113,15 @@ class ConfirmedChange:
     date: str  # month and day, as normalised words
 
 
+@dataclass(frozen=True, slots=True)
+class _Offer:
+    """Two bookings that were offered in one sentence, as normalised words."""
+
+    proposal_ids: tuple[str, ...]
+    opening: str  # up to the first time
+    whole: str  # up to the second time
+
+
 class ToolPolicy:
     """The session's confirmation gate (one instance per session)."""
 
@@ -111,6 +130,7 @@ class ToolPolicy:
         self._proposals: dict[str, tuple[str, str]] = {}
         self._confirmed: dict[tuple[str, Change, str], ConfirmedChange] = {}
         self._done: set[str] = set()
+        self._offers: list[_Offer] = []
 
     def speaking(self, language: str) -> Self:
         """This gate for another language, with the same open proposals and changes.
@@ -153,6 +173,10 @@ class ToolPolicy:
             )
         essentials = _summary_essentials(observed[1])
         played = ctx.previous_agent_text_played
+        if expected_kind == "booking" and self._offers:
+            decision = self._check_offer(proposal_id, observed[1], ctx)
+            if decision is not None:
+                return decision
         if self._french:
             played = in_english(played)
         heard = self._read_back(played)
@@ -201,6 +225,32 @@ class ToolPolicy:
                 "the caller's last turn is not a clear yes to this proposal; ask them to "
                 "confirm, or propose what they asked for instead",
             )
+        return PolicyDecision(True)
+
+    def _check_offer(
+        self, proposal_id: str, summary: str, ctx: TurnContext
+    ) -> PolicyDecision | None:
+        """The verdict when two times were offered together, or ``None`` for the usual rules.
+
+        The caller must have heard both times with all their details, and the answer
+        must name one of them as well as say yes.
+        """
+        text = normalize_en(ctx.previous_agent_text_played)
+        heard = [offer for offer in self._offers if offer.opening in text]
+        if not heard:
+            in_an_offer = any(proposal_id in offer.proposal_ids for offer in self._offers)
+            if in_an_offer and count_times(text) > 1:  # "at one or two pm": which was it?
+                return _PICK_FIRST
+            return None
+        essentials = _summary_essentials(summary)
+        if (
+            self._french
+            or essentials is None
+            or not any(offer.whole in text and proposal_id in offer.proposal_ids for offer in heard)
+            or classify_user_text(ctx.last_user_text) is not None
+            or not picks_and_agrees(ctx.last_user_text, _change(essentials, _summary_date(summary)))
+        ):
+            return _PICK_FIRST
         return PolicyDecision(True)
 
     def agreed(self, ctx: TurnContext) -> str | None:
@@ -298,6 +348,7 @@ class ToolPolicy:
         if kind is None:
             return
         self._learn(kind, result)
+        self._learn_offer(result)
         cancellation = result.get("cancellation")
         if isinstance(cancellation, Mapping):  # a search for a move proposes both halves
             self._learn("cancellation", cancellation)
@@ -313,11 +364,26 @@ class ToolPolicy:
         ):
             self._proposals[proposal_id.strip()] = (kind, summary)
 
+    def _learn_offer(self, result: Mapping[str, object]) -> None:
+        """Two proposals in one result were offered together, in its ``read_out``."""
+        options, read_out = result.get("options"), result.get("read_out")
+        if not isinstance(options, list) or not isinstance(read_out, str):
+            return
+        for option in options:
+            self._learn("booking", option)
+        said = normalize_en(re.sub(r"[^.?!]*\?\s*$", "", read_out))
+        first = normalize_en(str(options[0]["summary"]))
+        ids = tuple(str(option["proposal_id"]).strip() for option in options)
+        if first in said:
+            opening = said[: said.index(first) + len(first)]
+            self._offers.append(_Offer(ids, opening, said))
+
     def reset(self) -> None:
         """Forget every observed proposal and change (between sessions)."""
         self._proposals.clear()
         self._confirmed.clear()
         self._done.clear()
+        self._offers.clear()
 
     def _observe_confirm(
         self, kind: str, args: Mapping[str, object], result: Mapping[str, object]
@@ -415,8 +481,6 @@ _EMERGENCY_PHRASES: Final[tuple[str, ...]] = (
     "suicide",
     "suicidal",
     "kill myself",
-    "severe injury",
-    "severe pain",
     "broken bone",
     "deep cut",
 )
@@ -521,6 +585,27 @@ def _has_any(text: str, phrases: tuple[str, ...]) -> bool:
     return any(re.search(rf"\b{re.escape(phrase)}\b", text) is not None for phrase in phrases)
 
 
+def _is_emergency(text: str) -> bool:
+    return (
+        _has_any(_normalized(text), _EMERGENCY_PHRASES)
+        or is_emergency(text)
+        or classify_french(text) == "emergency"
+    )
+
+
+def emergency_is_over(text: str) -> bool:
+    """Whether every emergency in ``text`` is clearly past or denied.
+
+    ``classify_user_text`` calls such a turn an emergency all the same. The
+    session then asks "Is anyone in danger right now?" once, and ends the call
+    unless :func:`duplex.tools.past_emergencies.nobody_in_danger` says no.
+    """
+    if not _is_emergency(text):
+        return False
+    rest = without_past_mentions(text)
+    return rest is not None and not _is_emergency(rest)
+
+
 def _asks_about_a_match(lowered: str) -> bool:
     return (
         _SPORT.search(lowered) is not None
@@ -536,8 +621,7 @@ def classify_user_text(text: str) -> GuardrailKind | None:
     business (booking, hours, parking, symptoms offered as context) is ``None``.
     """
     lowered = _normalized(text)
-    french = classify_french(text)
-    if _has_any(lowered, _EMERGENCY_PHRASES) or is_emergency(text) or french == "emergency":
+    if _is_emergency(text):
         return "emergency"
     if _has_any(lowered, _MEDICAL_PHRASES):
         return "medical"
@@ -545,4 +629,4 @@ def classify_user_text(text: str) -> GuardrailKind | None:
         return "medical"
     if _has_any(lowered, _OFF_DOMAIN_PHRASES) or _asks_about_a_match(lowered):
         return "off_domain"
-    return french
+    return classify_french(text)

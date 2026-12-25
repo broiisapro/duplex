@@ -115,7 +115,7 @@ def test_the_model_answers_when_the_lookup_failed(result: str) -> None:
 
 
 def test_everything_else_goes_to_the_model() -> None:
-    book = Message(role="user", content="I'd like a sports massage on Friday.")
+    book = Message(role="user", content="I'd like a massage on Friday.")
     assert clinic_lookup([SYSTEM, book], tool_specs(), call_id="call_1") is None
     assert clinic_lookup(ASKED, [], call_id="call_1") is None
     assert clinic_lookup([], tool_specs(), call_id="call_1") is None
