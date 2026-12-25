@@ -378,8 +378,9 @@ class AgentSession:
         self._notice_tasks: set[asyncio.Task[None]] = set()
         #: The recording notice was cut off and has to be spoken again.
         self._notice_due = False
-        #: The caller talked over the greeting before it said that this is an AI.
+        #: The caller hasn't heard yet, in their language, that this is an AI.
         self._introduction_due = False
+        self._introduced_in = {DEFAULT_LANGUAGE}
         #: The caller reported an emergency. Every later turn gets the emergency
         #: text too, until one is heard to its end, which also ends the call.
         self._emergency = False
@@ -1159,6 +1160,11 @@ class AgentSession:
         if isinstance(self._policy, Multilingual):
             self._policy = self._policy.speaking(language)
         self._history.set_system_prompt(system_prompt(self._today_iso, language=language))
+        if language not in self._introduced_in:
+            # Nobody knows the language before the caller speaks, so the greeting
+            # was English, and not everyone understands that.
+            self._introduced_in.add(language)
+            self._introduction_due = True
         logger.info("session %s: going on in %r", self.session_id, language)
 
     async def _start_opening_turn(self) -> None:
