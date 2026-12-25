@@ -394,11 +394,41 @@ test("a new call doesn't wait for the alarm at midnight", async () => {
 const status = async (): Promise<unknown> =>
   (await worker.fetch("https://calls.test/status")).json();
 
-const beat = (secret?: string): Promise<Response> =>
+const beat = (secret?: string, body?: object): Promise<Response> =>
   worker.fetch("https://calls.test/heartbeat", {
     method: "POST",
     headers: secret === undefined ? {} : { authorization: `Bearer ${secret}` },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
+
+test("a call too short for the alarm frees its place as soon as it is over", async () => {
+  const { session_id } = await start();
+  await start();
+  await after(4); // the caller came and left, and no look at the rooms saw it
+  expect(await refusal(await ask())).toEqual([429, "capacity"]);
+  expect((await beat(env.HEARTBEAT_SECRET, { ended: session_id })).status).toBe(204);
+  await start();
+  expect(await refusal(await ask())).toEqual([429, "capacity"]);
+  // One started minute for each of the two people, and two full calls.
+  expect(await minutesUsed()).toBe(2 + 2 * 6);
+});
+
+test("the end of a call counts once, and only with the secret", async () => {
+  const { session_id } = await start();
+  expect((await beat("wrong", { ended: session_id })).status).toBe(401);
+  expect(await minutesUsed()).toBe(6);
+  for (let i = 0; i < 2; i++) await beat(env.HEARTBEAT_SECRET, { ended: session_id });
+  await beat(env.HEARTBEAT_SECRET, { ended: "no such call" });
+  expect(await minutesUsed()).toBe(2);
+  expect(await status()).toEqual({ live: false, last_heartbeat_s: null }); // not a heartbeat
+});
+
+test("the page is offline as soon as the computer says goodbye", async () => {
+  await beat(env.HEARTBEAT_SECRET);
+  expect(await status()).toEqual({ live: true, last_heartbeat_s: 0 });
+  await beat(env.HEARTBEAT_SECRET, { live: false });
+  expect(await status()).toEqual({ live: false, last_heartbeat_s: null });
+});
 
 test("live means a heartbeat less than 90 seconds ago", async () => {
   expect(await status()).toEqual({ live: false, last_heartbeat_s: null });

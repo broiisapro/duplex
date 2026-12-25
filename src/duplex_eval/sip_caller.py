@@ -12,6 +12,8 @@ the data channel. The latencies still come from the sound the phone received.
 ``loss=0.05`` leaves out 5 % of the sound packets, picked by ``seed``, each way.
 Nothing on a phone line sends sound again, so to both ends that is the same as
 packets lost on the way. The messages that start and end the call get through.
+With ``in_a_row=5`` the same share is lost, but five packets (100 ms) at a time
+on average, as real lines do.
 """
 
 from __future__ import annotations
@@ -123,6 +125,24 @@ def _header(name: str, message: str) -> str:
     return match[1] if match else ""
 
 
+class _Losses:
+    """Which packets of one direction get lost: ``share`` of all, in runs when asked."""
+
+    def __init__(self, share: float, in_a_row: float | None, seed: list[int]) -> None:
+        if not 0 <= share < 1 or (in_a_row is not None and in_a_row < 1):
+            msg = f"can't lose {share} of the packets, {in_a_row} in a row"
+            raise ValueError(msg)
+        self._random = np.random.default_rng(seed)
+        self._losing = False
+        # Each one on its own, or a run that begins and ends by chance.
+        self._begin = share if in_a_row is None else share / (in_a_row * (1 - share))
+        self._go_on = share if in_a_row is None else 1 - 1 / in_a_row
+
+    def next(self) -> bool:
+        self._losing = bool(self._random.random() < (self._go_on if self._losing else self._begin))
+        return self._losing
+
+
 class PhoneChannel:
     """A ``CallerChannel`` over one phone call and its unseen listener."""
 
@@ -134,14 +154,14 @@ class PhoneChannel:
         host: str = "127.0.0.1",
         port: int = 5060,
         loss: float = 0.0,
+        in_a_row: float | None = None,
         seed: int = 0,
     ) -> None:
         self._credentials = credentials
         self._clock = clock
-        self._loss = loss
         # One for each direction, so that neither depends on the other's timing.
-        self._loses_out = np.random.default_rng([seed, 0])
-        self._loses_in = np.random.default_rng([seed, 1])
+        self._losses_out = _Losses(loss, in_a_row, [seed, 0])
+        self._losses_in = _Losses(loss, in_a_row, [seed, 1])
         self._server = (host, port)
         self._call_id = secrets.token_hex(16)
         self._tag = secrets.token_hex(4)
@@ -205,7 +225,7 @@ class PhoneChannel:
         )
         self._sent += 1
         payload = mu_law_encode(_int16(self._out(frame.pcm.astype(np.float64))[::2]))
-        if self._loses_out.random() < self._loss:
+        if self._losses_out.next():
             self.withheld[0] += 1
             return
         self._sound.sendto(packet + payload, self._media)
@@ -317,7 +337,7 @@ class PhoneChannel:
     def _on_sound(self, packet: bytes) -> None:
         if len(packet) <= 12 or packet[1] & 0x7F != PAYLOAD_TYPE:
             return
-        if self._loses_in.random() < self._loss:
+        if self._losses_in.next():
             self.withheld[1] += 1
             return
         sequence = int.from_bytes(packet[2:4], "big")
@@ -431,10 +451,12 @@ class SipCaller:
         host: str = "127.0.0.1",
         port: int = 5060,
         loss: float = 0.0,
+        in_a_row: float | None = None,
         seed: int = 0,
     ) -> None:
         self._credentials = credentials
         self._loss = loss
+        self._in_a_row = in_a_row
         self._seed = seed
         self._clock = clock or MonotonicClock()
         self._clinic_base_url = clinic_base_url
@@ -459,6 +481,7 @@ class SipCaller:
             host=self._host,
             port=self._port,
             loss=self._loss,
+            in_a_row=self._in_a_row,
             seed=self._seed,
         )
         try:

@@ -44,6 +44,7 @@ from typing import Any, Final
 
 import livekit.rtc as rtc
 import numpy as np
+from livekit.rtc.participant import PublishDataError
 
 from duplex.core.clock import Clock
 from duplex.core.events import (
@@ -82,6 +83,8 @@ def load_library() -> None:
 
 #: How long the process waits for the SDK's last callbacks when it exits.
 _EXIT_GRACE_S: Final = 0.2
+#: How long after a failed message the SDK may take to say that the room is gone.
+_GONE_WITHIN_S: Final = 1.0
 
 
 def _let_sdk_callbacks_finish() -> None:
@@ -94,7 +97,9 @@ def _let_sdk_callbacks_finish() -> None:
     callbacks, when it is first used and so after this module is imported. This
     one therefore runs after it, with only running callbacks left to wait for.
     """
-    time.sleep(_EXIT_GRACE_S)
+    # A second Ctrl-C would only print a traceback after everything is done.
+    with contextlib.suppress(KeyboardInterrupt):
+        time.sleep(_EXIT_GRACE_S)
 
 
 atexit.register(_let_sdk_callbacks_finish)
@@ -190,6 +195,8 @@ class LiveKitTransport:
         #: Set when the caller has left or the room is lost, even if nobody reads
         #: ``incoming_audio()`` any more.
         self.caller_left = asyncio.Event()
+        #: Set once this side has lost the room, which ``caller_left`` alone doesn't say.
+        self._gone = asyncio.Event()
 
     # -- read-only view ------------------------------------------------------
 
@@ -530,7 +537,17 @@ class LiveKitTransport:
         if room is None or self._closed:
             logger.debug("livekit: dropping %s after close", event.type)
             return
-        await room.local_participant.publish_data(payload, reliable=True, topic=EVENTS_TOPIC)
+        try:
+            await room.local_participant.publish_data(payload, reliable=True, topic=EVENTS_TOPIC)
+        except PublishDataError:
+            # The connection can close a moment before the SDK reports it.
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(_GONE_WITHIN_S):
+                    await self._gone.wait()
+            if not self._gone.is_set():
+                raise
+            logger.debug("livekit: dropping %s, the room is gone", event.type)
+            return
         self._sent_events += 1
 
     def client_events(self) -> AsyncIterator[ClientEvent]:
@@ -570,6 +587,7 @@ class LiveKitTransport:
         if self._closed or self._disconnected:
             return
         self._disconnected = True
+        self._gone.set()
         self.caller_left.set()
         _put_sentinel(self._inbound)
         _put_sentinel(self._client_in)

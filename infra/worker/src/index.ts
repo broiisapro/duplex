@@ -79,7 +79,12 @@ async function answer(request: Request, env: Env): Promise<Response> {
       if (!(await sameSecret(given, env.HEARTBEAT_SECRET))) {
         return Response.json({ error: "unauthorized" }, { status: 401 });
       }
-      await calls(env).beat();
+      const body = await request
+        .json<{ ended?: unknown; live?: unknown } | null>()
+        .catch(() => null);
+      if (typeof body?.ended === "string") await calls(env).hungUp(body.ended);
+      else if (body?.live === false) await calls(env).goodbye();
+      else await calls(env).beat();
       return new Response(null, { status: 204 });
     }
     default:

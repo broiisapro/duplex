@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 import livekit.rtc as rtc
 import numpy as np
 import pytest
+from livekit.rtc.participant import PublishDataError
 
 from duplex.core.clock import FakeClock
 from duplex.core.events import (
@@ -285,6 +286,33 @@ async def test_send_event_after_close_is_a_noop() -> None:
     await _close(transport)
     await transport.send_event(SessionEndEvent(session_id="s1", seq=1, reason="done"))
     assert transport.sent_events == 0
+
+
+async def test_an_event_for_a_room_that_is_just_closing_is_dropped() -> None:
+    """Sending fails a moment before the SDK reports the closed connection."""
+    transport, _, _ = transport_with_source()
+
+    async def closes(*_args: object, **_options: object) -> None:
+        asyncio.get_running_loop().call_later(0.01, transport._on_disconnected)
+        raise PublishDataError("engine is closed")
+
+    transport._room = cast(rtc.Room, MagicMock())
+    transport._room.local_participant.publish_data = closes  # type: ignore[method-assign]
+    await transport.send_event(SessionEndEvent(session_id="s1", seq=1, reason="done"))
+
+
+async def test_an_event_that_fails_in_an_open_room_is_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("duplex.transport.livekit_rt._GONE_WITHIN_S", 0.01)
+    transport, _, _ = transport_with_source()
+    transport.caller_left.set()  # that alone doesn't mean the room is gone
+    transport._room = cast(rtc.Room, MagicMock())
+    transport._room.local_participant.publish_data = AsyncMock(  # type: ignore[method-assign]
+        side_effect=PublishDataError("too large")
+    )
+    with pytest.raises(PublishDataError):
+        await transport.send_event(SessionEndEvent(session_id="s1", seq=1, reason="done"))
 
 
 async def test_play_after_close_counts_dropped_samples() -> None:
