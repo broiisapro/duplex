@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -46,17 +47,19 @@ FRENCH = [
 SPOKEN = [("bf_emma", text) for text in ENGLISH] + [("ff_siwis", text) for text in FRENCH]
 
 
-async def _hear(asr: ParakeetASR, pcm: np.ndarray) -> tuple[list[str], str]:
+async def _hear(asr: ParakeetASR, pcm: np.ndarray) -> tuple[list[tuple[int, str]], str]:
     stream = asr.open("x")
-    partials: list[str] = []
+    partials: list[tuple[int, str]] = []
+    started = time.monotonic()
 
     async def drain() -> None:
         async for event in stream.events():
             if event.kind == "partial":
-                partials.append(event.text)
+                partials.append((round(1000 * (time.monotonic() - started)), event.text))  # noqa: PERF401
 
     events = asyncio.create_task(drain())
-    for frame in frames_from_pcm(pcm, 16000, 0):
+    for at, frame in enumerate(frames_from_pcm(pcm, 16000, 0)):
+        await asyncio.sleep(max(0.0, started + 0.02 * at - time.monotonic()))  # as it is spoken
         await stream.push(frame)
     final = await stream.finalize()
     await stream.aclose()
@@ -81,7 +84,7 @@ async def _measure() -> list[dict[str, object]]:
     for voice, text in SPOKEN:
         frames = [frame.pcm async for frame in tts.synthesize(text, voice, CancelToken())]
         speech = resample(np.concatenate(frames), 24000, 16000)
-        for level_db in (0, -10, -20, -30):
+        for level_db in (-10, -25):
             for room in (False, True):
                 for ms in (400, 700, 1000, 1500, 2500):
                     heard = _echo(speech[: ms * 16], level_db, room, noise)
@@ -105,11 +108,13 @@ async def _measure() -> list[dict[str, object]]:
 def test_what_an_echo_becomes() -> None:
     with GpuLock():
         rows = asyncio.run(_measure())
-    for level_db in (0, -10, -20, -30):
+    for level_db in (-10, -25):
         kinds = {"nothing": 0, "its own words": 0, "other words": 0}
         for row in rows:
             if row["level_db"] == level_db:
-                said = f" {normalize_en(str(row['final']))} "
+                heard = row["partials"]
+                assert isinstance(heard, list)
+                said = f" {normalize_en(heard[-1][1] if heard else '')} "
                 own = f" {normalize_en(str(row['text']))} "
                 kind = "other words" if said not in own else "its own words"
                 kinds["nothing" if not said.strip() else kind] += 1
