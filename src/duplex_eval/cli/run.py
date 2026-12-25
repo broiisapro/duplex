@@ -34,7 +34,7 @@ def run_command(
     ] = "mlx",
     transport: Annotated[
         str,
-        typer.Option(help="Transport: livekit | loopback."),
+        typer.Option(help="Transport: livekit | loopback | sip (a phone line)."),
     ] = "livekit",
     target: Annotated[
         str,
