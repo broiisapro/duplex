@@ -82,7 +82,7 @@ class DangerQuestion:
 
 
 def make_danger_question(
-    settings: Settings, *, env: Mapping[str, str] | None = None
+    settings: Settings, *, env: Mapping[str, str] | None = None, slowdown: float = 1.0
 ) -> DangerQuestion | None:
     """The question for one call, or ``None`` if it isn't to be asked.
 
@@ -94,4 +94,6 @@ def make_danger_question(
         return None
     if settings.llm_provider != "mlx":
         return None
-    return DangerQuestion(MLXLocalProvider(max_tokens=1, background=True))
+    provider = MLXLocalProvider(max_tokens=1, background=True)
+    # A test call can run on a slower clock, and the limit has to follow it.
+    return DangerQuestion(provider, timeout_s=_TIMEOUT_S * slowdown)

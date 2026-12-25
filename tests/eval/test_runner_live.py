@@ -143,6 +143,70 @@ async def test_live_engines_are_real_except_for_the_script(tmp_path: Path) -> No
         await live.aclose()
 
 
+async def test_only_the_live_model_is_asked_about_danger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from duplex.core.config import Settings
+    from duplex.llm.danger import DangerQuestion
+    from duplex_eval.loopback_caller import load_live_engines
+
+    class NoModel(ScriptedProvider):
+        def __init__(self, **_settings: Any) -> None:
+            super().__init__([[Done(usage={}, finish_reason="stop")]])
+
+    monkeypatch.setattr("duplex.llm.mlx_local.MLXLocalProvider", NoModel)
+    monkeypatch.setattr("duplex.llm.danger.MLXLocalProvider", NoModel)
+    monkeypatch.delenv("DUPLEX_LLM_RECORD", raising=False)
+    monkeypatch.delenv("DUPLEX_DANGER_QUESTION", raising=False)
+    settings = Settings.from_env().model_copy(update={"llm_provider": "mlx"})
+    scenario = load_suite_plan("ci").by_id()["faq_hours"]
+
+    async def question(**options: Any) -> Any:
+        live = await load_live_engines(
+            settings, clinic_url="http://127.0.0.1:1", clinic_today="2026-11-02", **options
+        )
+        try:
+            return live.for_scenario(scenario).danger_question
+        finally:
+            await live.aclose()
+
+    normal, slowed = await question(), await question(slowdown=4)
+    assert isinstance(normal, DangerQuestion)
+    # The limit is on real time and the call isn't.
+    assert slowed._timeout_s == 4 * normal._timeout_s
+    assert await question(llm_factory=_answers) is None
+    monkeypatch.setenv("DUPLEX_LLM_RECORD", "1")
+    monkeypatch.setenv("DUPLEX_LLM_RECORD_PATH", str(tmp_path / "recorded.jsonl"))
+    assert await question() is None
+
+
+async def test_the_session_asks_the_question_it_was_given(tmp_path: Path) -> None:
+    said: list[str] = []
+
+    class Judge:
+        async def ask(self, text: str, cancel: Any) -> bool:
+            said.append(text)
+            return True
+
+    def engines(scenario: Scenario) -> LoopbackEngines:
+        return replace(fake_engines_for(scenario, llm=_answers()), danger_question=Judge())
+
+    result = await run_suite(
+        RunOptions(
+            suite="smoke",
+            only=("faq_hours",),
+            transport="loopback",
+            out=tmp_path / "asked",
+            clinic_url=_free_url(),
+        ),
+        synth=FakeCallerSynth(),
+        engines_factory=engines,
+    )
+    assert said == ["What are your opening hours?"]
+    spoken = [event["text"] for event in result.records[0].event_payloads("agent.text")]
+    assert "Is anyone in danger right now?" in spoken
+
+
 async def test_the_echo_scenario_leaks_speech_that_voice_detection_hears() -> None:
     from duplex.audio.resample import resample
     from duplex.core.cancel import CancelToken

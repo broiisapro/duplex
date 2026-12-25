@@ -1231,6 +1231,7 @@ async def run_suite(
                     clinic_url=clinic_url,
                     clinic_today=plan.clinic_today,
                     llm_factory=live_llm_factory,
+                    slowdown=options.slowdown,
                 )
             except Exception as exc:
                 raise RunError(f"the live model engines did not load: {exc}") from exc

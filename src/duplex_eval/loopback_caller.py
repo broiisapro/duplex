@@ -35,7 +35,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from duplex.agent.config import SessionConfig
-from duplex.agent.ports import NullTracer, ToolPolicyPort, Tracer
+from duplex.agent.ports import DangerQuestionPort, NullTracer, ToolPolicyPort, Tracer
 from duplex.agent.session import AgentSession
 from duplex.audio.resample import resample
 from duplex.core.cancel import CancelToken
@@ -295,6 +295,8 @@ class LoopbackEngines:
     tools: ToolBackend
     policy: ToolPolicyPort = field(default_factory=ToolPolicy)
     endpointer_config: EndpointerConfig = field(default_factory=EndpointerConfig)
+    #: The question to the model whether a caller is in danger; ``None``: not asked.
+    danger_question: DangerQuestionPort | None = None
     #: The agent settings to run with; ``None`` uses the loopback defaults.
     session_config: SessionConfig | None = None
 
@@ -419,6 +421,7 @@ class LiveEngines:
     clinic_url: str
     clinic_today: str
     llm_factory: Callable[[], LLMProvider]
+    danger_factory: Callable[[], DangerQuestionPort | None] = lambda: None
 
     def for_scenario(self, scenario: Scenario) -> LoopbackEngines:
         """One call's engines: its own transcript, voice detector, model and tools."""
@@ -433,6 +436,7 @@ class LiveEngines:
             detector=self.engines.detector,
             tools=ClinicClient(self.clinic_url, today=date.fromisoformat(self.clinic_today)),
             endpointer_config=self.engines.endpointer_config,
+            danger_question=self.danger_factory(),
             session_config=replace(self.engines.session_config, today_iso=self.clinic_today),
         )
 
@@ -447,15 +451,18 @@ async def load_live_engines(
     clinic_url: str,
     clinic_today: str,
     llm_factory: Callable[[], LLMProvider] | None = None,
+    slowdown: float = 1.0,
 ) -> LiveEngines:
     """Load the detection models and the local language model for a live run.
 
     ``llm_factory`` replaces the local model (tests). Without it, one short
     answer is generated here from the agent's own prompt and tools, so the
-    first call pays neither for the loading nor for reading them.
+    first call pays neither for the loading nor for reading them. Only the local
+    model is asked about danger, with ``slowdown`` times as long to answer.
     """
     from duplex.agent.factory import load_engines
     from duplex.agent.prompts import system_prompt
+    from duplex.llm.danger import make_danger_question
     from duplex.llm.factory import make_provider
     from duplex.llm.mlx_local import MLXLocalProvider
 
@@ -477,6 +484,12 @@ async def load_live_engines(
         "yes",
         "on",
     }
+    # A replay doesn't ask, so a recording mustn't either.
+    asks = llm_factory is None and not recording
+
+    def danger_question() -> DangerQuestionPort | None:
+        return make_danger_question(settings, slowdown=slowdown) if asks else None
+
     try:
         if llm_factory is None:
             opening = [
@@ -495,6 +508,7 @@ async def load_live_engines(
         clinic_url=clinic_url,
         clinic_today=clinic_today,
         llm_factory=llm_factory or (recording_model if recording else local_model),
+        danger_factory=danger_question,
     )
 
 
@@ -626,6 +640,7 @@ class LoopbackCaller:
             self._clock,
             config=config,
             tracer=self._tracer,
+            danger_question=engines.danger_question,
         )
         on_line = engines.asr.line_played if isinstance(engines.asr, LineASR) else None
         outcome = await self._drive(
