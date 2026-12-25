@@ -20,12 +20,21 @@ frozensets are imported so the prefix table cannot drift from it.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from difflib import SequenceMatcher
+from typing import Final, Literal
 
 from duplex.asr.normalize import normalize_en
 from duplex.turn.backchannel import _LEXICON_ONE, _LEXICON_TWO, BackchannelClassifier
 
-__all__ = ["BargeIn", "decide_at_speech_end", "may_still_be_backchannel"]
+__all__ = [
+    "BargeIn",
+    "decide_at_speech_end",
+    "may_still_be_backchannel",
+    "whose_words",
+]
+
+#: An echo of fewer words is often heard as others ("How you?" for "Hi, you've").
+_ECHO_MIN_WORDS: Final = 3
 
 #: Every word that can appear in a backchannel, and every prefix of one.
 _ALL_WORDS = frozenset(_LEXICON_ONE) | {word for pair in _LEXICON_TWO for word in pair}
@@ -41,6 +50,8 @@ class BargeIn:
     start_ns: int
     last_text: str = ""
     pause_latency_ms: float = 0.0
+    #: The agent goes on speaking until the caller is known to say words.
+    needs_words: bool = False
 
 
 def may_still_be_backchannel(text: str) -> bool:
@@ -65,6 +76,22 @@ def may_still_be_backchannel(text: str) -> bool:
         last = index == len(tokens) - 1
         return bool(last and tokens[index] in _WORD_PREFIXES)
     return True
+
+
+def whose_words(said: str, own: str) -> Literal["nobody", "agent", "unclear", "caller"]:
+    """Who said ``said`` while the agent was saying ``own``.
+
+    The recogniser gets a word of an echo wrong now and then, mostly the last
+    one, which is cut off, so one word may differ. One or two words are unclear
+    if the agent said any of them, because callers repeat a word too.
+    """
+    words, own_words = normalize_en(said).split(), normalize_en(own).split()
+    if not words:
+        return "nobody"
+    if len(words) < _ECHO_MIN_WORDS:
+        return "unclear" if set(words) & set(own_words) else "caller"
+    blocks = SequenceMatcher(None, words, own_words, autojunk=False).get_matching_blocks()
+    return "agent" if len(words) - sum(block.size for block in blocks) <= 1 else "caller"
 
 
 def decide_at_speech_end(

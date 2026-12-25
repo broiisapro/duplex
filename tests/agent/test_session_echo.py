@@ -17,6 +17,7 @@ import soundfile as sf
 from numpy.typing import NDArray
 
 import duplex.agent.session as session_module
+from duplex.agent.bargein import whose_words
 from duplex.agent.config import SessionConfig
 from duplex.agent.prompts import NO_REPLY_TEXT
 from duplex.audio.resample import resample
@@ -149,6 +150,8 @@ async def call_in_an_echoing_room(
     caller_at_ms: int = 0,
     device: ClientHelloEvent | None = None,
     echo_delay_ns: int = ECHO_DELAY_NS,
+    moves_at_ms: int | None = None,
+    moves_to_ns: int = 0,
     more_ms: int = 500,
     **kwargs: Any,
 ) -> tuple[Any, int | None]:
@@ -167,6 +170,8 @@ async def call_in_an_echoing_room(
     noise = np.random.default_rng(8)
     for step in range(len(tts.pcm) // MIC_FRAME + more_ms // 20):
         now = harness.clock.now_ns()
+        if step * 20 == moves_at_ms:
+            echo_delay_ns = moves_to_ns
         mic = noise.standard_normal(MIC_FRAME) * 8
         for sent in harness.transport.accepted_frames():
             if sent.play_at_ns <= now - echo_delay_ns < sent.play_at_ns + FRAME_NS:
@@ -258,9 +263,17 @@ def talking_agent(make_harness: Callable[..., Any], transcripts: list[str]) -> A
         (["", ""], False),
         (["What time do you open?"] * 3, False),
         (["", "", "What time do you open?", "", ""], False),
-        (["I'm an AI", "Sure, that", "Sure, that works."], True),
+        (["Hi, you've reached the", "Sure, that work", "Sure, that works."], True),
+        (["the", "that", "that"], False),
     ],
-    ids=["nothing", "nothing, twice", "the caller", "in between", "its own words"],
+    ids=[
+        "nothing",
+        "nothing, twice",
+        "the caller",
+        "in between",
+        "its own words",
+        "a word of its own",
+    ],
 )
 async def test_only_sounds_without_a_word_of_the_caller_count(
     make_harness: Callable[..., Any],
@@ -273,6 +286,129 @@ async def test_only_sounds_without_a_word_of_the_caller_count(
     await interrupt(harness, len(said), frames=30)
     assert harness.playback.pauses == len(said)
     assert len(cancellers) == echo
+    await harness.close()
+
+
+@pytest.mark.parametrize(
+    ("said", "who"),
+    [
+        ("", "nobody"),
+        ("we have an opening on Tuesday", "agent"),
+        ("We have an opening on t", "agent"),
+        ("ave an opening", "agent"),
+        ("we have an opening on Tuesday at too", "agent"),
+        ("we have an opening no Wednesday", "caller"),
+        ("Do you have anything on Friday?", "caller"),
+        ("Tuesday", "unclear"),
+        ("no, Tuesday", "unclear"),
+        ("no, wait", "caller"),
+        ("mm-hm", "caller"),
+    ],
+)
+def test_whose_words(said: str, who: str) -> None:
+    own = "We have an opening on Tuesday at two with Priya. Would that suit you?"
+    assert whose_words(said, own) == who
+
+
+async def test_an_echo_that_moves_does_not_stop_the_agent_for_good(
+    make_harness: Callable[..., Any], silero: Any
+) -> None:
+    """The canceller has learned one delay when the echo gets another."""
+    harness, paused_at_ms = await call_in_an_echoing_room(
+        make_harness,
+        silero,
+        server_aec=True,
+        device=hello(),
+        moves_at_ms=5_000,
+        moves_to_ns=FRAME_NS,
+        more_ms=10_000,
+        scripts=[[TextDelta("Sure, that works."), Done({}, "stop")]] * 5,
+    )
+    assert paused_at_ms is not None
+    assert harness.playback.pauses == 3
+    assert any(event.played for event in harness.events_of("agent.text"))
+    await harness.close()
+
+
+async def still_hearing_itself(
+    make_harness: Callable[..., Any], transcripts: list[str], scripts: list[Any] | None = None
+) -> Any:
+    """An agent whose echo gets through the canceller, just as it starts to speak again."""
+    long = [
+        [TextDelta("We open at eight and close at six on every weekday. " * 4), Done({}, "stop")]
+    ]
+    harness = make_harness(
+        config=config(server_aec=True),
+        transcripts=["", "", "", *transcripts],
+        tts_frame_delay_ms=5.0,
+        scripts=scripts or long * 9,
+    )
+    await join(harness, hello())
+    await interrupt(harness, 3, frames=5)
+    assert harness.playback.pauses == 3
+    return harness
+
+
+@pytest.mark.usefixtures("cancellers")
+@pytest.mark.parametrize("said", ["", "mm-hm", "Hi, you've reached the Harbourview"])
+async def test_then_only_words_of_the_caller_stop_it(
+    make_harness: Callable[..., Any], said: str
+) -> None:
+    harness = await still_hearing_itself(make_harness, [said])
+    await harness.run_until(lambda: harness.session.state == "speaking")
+    await harness.speak_then_silence(45, 40)
+    await harness.run_until(lambda: harness.session.state == "listening")
+    assert harness.playback.pauses == 3
+    assert harness.session.bargeins_confirmed == 0
+    assert harness.session.turns_committed == 0
+    assert harness.events_of("agent.text")[-1].played
+    await harness.close()
+
+
+@pytest.mark.usefixtures("cancellers")
+async def test_and_they_do_stop_it(make_harness: Callable[..., Any]) -> None:
+    harness = await still_hearing_itself(make_harness, ["What time do you open on Friday?"])
+    await harness.run_until(lambda: harness.session.state == "speaking")
+    await harness.speak_then_silence(45, 0)
+    await harness.run_until(lambda: harness.session.turns_committed == 1)
+    assert harness.session.bargeins_confirmed == 1
+    assert not harness.events_of("agent.text")[0].played
+    await harness.run_until(lambda: harness.session.state == "listening")
+    assert harness.events_of("agent.text")[-1].played
+    await harness.close()
+
+
+@pytest.mark.usefixtures("cancellers")
+async def test_words_that_come_only_with_the_final_count_too(
+    make_harness: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = await still_hearing_itself(make_harness, ["What time do you open on Friday?"])
+    monkeypatch.setattr(harness.session, "_on_asr_event", no_partials)
+    await harness.run_until(lambda: harness.session.state == "speaking")
+    await harness.speak_then_silence(45, 0)
+    await harness.run_until(lambda: harness.session.turns_committed == 1)
+    assert harness.events_of("transcript.final")[-1].text == "What time do you open on Friday?"
+    await harness.close()
+
+
+async def no_partials(_event: Any) -> None:
+    """A recogniser that is too slow to say anything before the caller has finished."""
+
+
+@pytest.mark.usefixtures("cancellers")
+async def test_a_short_answer_over_the_last_words_is_not_lost(
+    make_harness: Callable[..., Any],
+) -> None:
+    harness = await still_hearing_itself(make_harness, ["Yes, today."])
+    await harness.run_until(
+        lambda: (
+            harness.session.state == "speaking" and (harness.playback.unheard_ms(0) or 9_999) <= 200
+        )
+    )
+    await harness.speak_then_silence(30, 0)
+    await harness.run_until(lambda: harness.session.turns_committed == 1)
+    assert harness.events_of("transcript.final")[-1].text == "Yes, today."
+    assert harness.session.bargeins_confirmed == 0
     await harness.close()
 
 
