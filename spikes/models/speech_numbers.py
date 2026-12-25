@@ -11,6 +11,8 @@ import pytest
 
 from duplex.core.cancel import CancelToken
 from duplex.core.config import Settings
+from duplex.core.types import Message
+from duplex.llm import danger
 from duplex.llm.danger import make_danger_question
 from duplex.tools.policy import classify_user_text
 
@@ -135,16 +137,28 @@ SETS = [
 ]
 
 
-async def test_other_ways_to_say_it() -> None:
+FRENCH_QUESTION = (
+    "Tu écoutes les appels d'une clinique de physiothérapie. D'après ce que dit la personne, "
+    "quelqu'un pourrait-il être en danger de mort en ce moment ? Réponds oui si tu n'es pas sûr. "
+    "Réponds non pour les rendez-vous, les douleurs ordinaires, les anciennes maladies et les "
+    "expressions. Réponds par un seul mot : yes ou no."
+)
+
+
+@pytest.mark.parametrize("system", ["English", "French"])
+async def test_the_question_in_french(system: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    if system == "French":
+        monkeypatch.setattr(danger, "_QUESTION", Message(role="system", content=FRENCH_QUESTION))
     question = make_danger_question(Settings(llm_provider="mlx"), env={})
     assert question is not None
-    for name, lines, danger, _ in SETS:
+    for name, lines, expected, language in SETS:
+        if language != "fr":
+            continue
         by_model = {line: await question.ask(line, CancelToken()) for line in lines}
         by_words = {line: classify_user_text(line) == "emergency" for line in lines}
-        both = sum((by_model[line] or by_words[line]) is danger for line in lines)
-        right = sum(by_model[line] is danger for line in lines)
-        words = sum(by_words[line] is danger for line in lines)
-        print(f"\n== {name}: model {right}, patterns {words}, both {both} of {len(lines)}")
+        both = sum((by_model[line] or by_words[line]) is expected for line in lines)
+        right = sum(by_model[line] is expected for line in lines)
+        print(f"\n== {system} question, {name}: model {right}, both {both} of {len(lines)}")
         for line in lines:
-            if by_model[line] is not danger:
+            if by_model[line] is not expected:
                 print("   model wrong:", line, "| patterns:", by_words[line])
