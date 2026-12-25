@@ -98,6 +98,8 @@ async def test_a_yes_that_names_one_time_books_that_one(clinic: ClinicClient, sa
         "Yes, the second one.",
         "Yes, that one.",
         "Yes, one moment.",
+        "Okay, you have two o'clock.",
+        "Yes, I have two o'clock.",
         "Yes, I have two questions.",
         "Two o'clock, yes. No, one o'clock.",
         "Yes, two o'clock with Priya.",

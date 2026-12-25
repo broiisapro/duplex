@@ -195,7 +195,7 @@ _AGREEMENT: Final = frozenset(
     ]
 )
 #: What else a caller may say who takes one of two times.
-_PICKING: Final = frozenset({"book", "i'd", "i'll", "take", "like", "have", "slot", "appointment"})
+_PICKING: Final = frozenset({"book", "i'd", "i'll", "take", "like", "slot", "appointment"})
 #: "with me" is about the caller, not about a practitioner.
 _NOT_A_NAME: Final = frozenset(
     {"me", "that", "this", "it", "you", "us", "the", "my", "a", "an", "pleasure"}
