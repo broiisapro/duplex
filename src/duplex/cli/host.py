@@ -45,7 +45,7 @@ async def _host(
 
     from duplex.cli.serve import session_manager
     from duplex.core.clock import MonotonicClock
-    from duplex.server.public_host import CALLS_AT_ONCE, PublicHost, worker_heartbeat
+    from duplex.server.public_host import CALLS_AT_ONCE, HttpWorker, PublicHost
     from duplex.server.room_host import LiveKitRooms
     from duplex.server.tokens import LiveKitCredentials
 
@@ -62,8 +62,8 @@ async def _host(
         LiveKitRooms(credentials) as rooms,
         httpx.AsyncClient(timeout=10) as client,
     ):
-        beat = worker_heartbeat(client, env["DUPLEX_WORKER_URL"], env["HEARTBEAT_SECRET"])
-        await PublicHost(manager, rooms, beat, MonotonicClock(), say=typer.echo).run()
+        worker = HttpWorker(client, env["DUPLEX_WORKER_URL"], env["HEARTBEAT_SECRET"])
+        await PublicHost(manager, rooms, worker, MonotonicClock(), say=typer.echo).run()
 
 
 def host_command(

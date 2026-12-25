@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from duplex.core.clock import FakeClock
-from duplex.server.public_host import PublicHost, worker_heartbeat
+from duplex.server.public_host import HttpWorker, PublicHost
 from duplex.server.room_host import LiveKitRooms
 from duplex.server.session_manager import SessionManager
 from duplex.server.tokens import LiveKitCredentials
@@ -43,11 +43,23 @@ class FakeLiveKit:
 
 
 class FakeWorker:
-    """Counts heartbeats, or refuses them."""
+    """Counts heartbeats and hears about calls, or refuses both."""
 
     def __init__(self) -> None:
         self.beats = 0
+        self.over: list[str] = []
+        self.goodbyes = 0
         self.up = True
+
+    async def call_over(self, session_id: str) -> None:
+        if not self.up:
+            raise ConnectionError("no route")
+        self.over.append(session_id)
+
+    async def goodbye(self) -> None:
+        if not self.up:
+            raise ConnectionError("no route")
+        self.goodbyes += 1
 
     async def beat(self) -> None:
         if not self.up:
@@ -66,7 +78,7 @@ class Setup:
         self.clock = clock
         self.recorder = recorder
         self.said: list[str] = []
-        self.host = PublicHost(manager, self.livekit, self.worker.beat, clock, say=self.said.append)
+        self.host = PublicHost(manager, self.livekit, self.worker, clock, say=self.said.append)
 
     async def after(self, seconds: float) -> None:
         """Let ``seconds`` pass, one second at a time."""
@@ -114,9 +126,10 @@ async def test_it_leaves_other_rooms_alone(setup: Setup, room: str) -> None:
     assert setup.livekit.deleted == []
 
 
-async def test_a_call_is_cut_after_three_minutes(setup: Setup) -> None:
+async def test_a_call_is_cut_just_before_three_minutes(setup: Setup) -> None:
+    """Before the Worker does it at 180 s: only the host tells the caller why."""
     setup.livekit.rooms.append(A)
-    await setup.after(178)
+    await setup.after(173)
     assert setup.manager.stats().active == 1
     await setup.after(5)
     assert setup.manager.stats().active == 0
@@ -133,6 +146,25 @@ async def test_a_finished_call_ends_the_room_and_is_not_answered_again(setup: Se
     setup.livekit.rooms.append(A)  # back with the old token
     await setup.after(3)
     assert setup.joined == [A]
+
+
+async def test_the_worker_hears_when_a_call_is_over(setup: Setup) -> None:
+    setup.livekit.rooms += [A, B]
+    await setup.after(2)
+    await setup.recorder.sessions[0].close("transport_closed")
+    await setup.after(2)
+    assert setup.worker.over == ["aaaaaaaaaaaa"]
+
+
+async def test_calls_go_on_when_the_worker_does_not_hear_it(setup: Setup) -> None:
+    setup.livekit.rooms.append(A)
+    await setup.after(2)
+    setup.worker.up = False
+    await setup.recorder.sessions[0].close("transport_closed")
+    await setup.after(2)
+    setup.livekit.rooms.append(B)
+    await setup.after(3)
+    assert setup.joined == [A, B]
 
 
 async def test_a_room_waits_while_every_place_is_taken(setup: Setup) -> None:
@@ -211,11 +243,13 @@ async def test_stopping_the_host_ends_its_calls(
         await task
     assert setup.livekit.deleted == [A]
     assert setup.livekit.active_at_delete == [0]  # a session needs its room to say goodbye
+    assert setup.worker.over == ["aaaaaaaaaaaa"]
+    assert setup.worker.goodbyes == 1
     await setup.manager.aclose()
     assert asyncio.all_tasks() == before
 
 
-async def test_the_heartbeat_carries_its_secret_and_notices_a_refusal() -> None:
+async def test_what_the_worker_is_told_carries_the_secret_and_notices_a_refusal() -> None:
     seen: list[httpx.Request] = []
 
     def worker(request: httpx.Request) -> httpx.Response:
@@ -224,10 +258,15 @@ async def test_the_heartbeat_carries_its_secret_and_notices_a_refusal() -> None:
         return httpx.Response(204 if right else 401)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(worker)) as client:
-        await worker_heartbeat(client, "https://calls.test/", "right")()
-        assert (seen[0].method, str(seen[0].url)) == ("POST", "https://calls.test/heartbeat")
+        right = HttpWorker(client, "https://calls.test/", "right")
+        await right.beat()
+        await right.call_over("aaaaaaaaaaaa")
+        await right.goodbye()
+        assert {(r.method, str(r.url)) for r in seen} == {("POST", "https://calls.test/heartbeat")}
+        bodies = [request.content for request in seen]
+        assert bodies == [b"", b'{"ended":"aaaaaaaaaaaa"}', b'{"live":false}']
         with pytest.raises(httpx.HTTPStatusError) as refused:
-            await worker_heartbeat(client, "https://calls.test", "wrong")()
+            await HttpWorker(client, "https://calls.test", "wrong").beat()
         assert "wrong" not in str(refused.value)
 
 

@@ -156,6 +156,10 @@ class RoomHost:
             with contextlib.suppress(Exception):
                 await self._rooms.delete(room)
             self._say(f"{self._name}: call {session_id} ended")
+            await self._call_over(session_id)
+
+    async def _call_over(self, session_id: str) -> None:
+        """Called when a call has ended and its room is gone."""
 
     async def _cut(self, session_id: str, after_s: float) -> None:
         await self._clock.sleep(after_s)

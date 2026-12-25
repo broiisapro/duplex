@@ -109,6 +109,27 @@ export class Calls extends DurableObject<Env> {
     this.sql.exec("INSERT OR REPLACE INTO heartbeat (id, at) VALUES (1, ?)", Date.now());
   }
 
+  /** The answering computer was switched off on purpose: offline from now on. */
+  goodbye(): void {
+    this.sql.exec("DELETE FROM heartbeat");
+  }
+
+  /**
+   * The answering computer says that a call is over. The alarm alone can miss a
+   * call that begins and ends between two looks, and would then keep its place
+   * until the token expires.
+   */
+  hungUp(id: string): void {
+    const [row] = this.sql
+      .exec<Row>(
+        "SELECT id, month, token_until, started, ended FROM calls WHERE id = ? AND ended IS NULL",
+        id,
+      )
+      .toArray();
+    const now = Date.now();
+    if (row) this.end({ ...row, started: row.started ?? now - 1 }, now);
+  }
+
   /** Seconds since the last heartbeat, or null if there never was one. */
   lastHeartbeat(): number | null {
     const [row] = this.sql.exec<{ at: number }>("SELECT at FROM heartbeat").toArray();
