@@ -19,6 +19,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 from collections.abc import Mapping
 from typing import Final
 
@@ -75,9 +76,13 @@ class DangerQuestion:
     async def _answer(self, said: str, cancel: CancelToken) -> bool:
         messages = [_QUESTION, Message(role="user", content=f'Caller: "{said}"')]
         answer = ""
+        began = time.monotonic()
         async for event in self._provider.stream(messages, [], cancel):
             if isinstance(event, TextDelta):
                 answer += event.text
+        _logger.warning(
+            "TRIAL danger question answered %r after %.1f s", answer, time.monotonic() - began
+        )
         return re.match(r"\s*yes\b", answer, re.IGNORECASE) is not None
 
 

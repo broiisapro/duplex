@@ -1,0 +1,10 @@
+name: danger-trial
+description: "Trial only: the question about danger."
+seed: 1234
+clinic_seed: 1234
+clinic_today: "2026-11-02"
+scenarios:
+  - trial_danger_drools
+  - trial_danger_inhaler
+  - trial_danger_answer_no
+  - trial_no_danger_figure
