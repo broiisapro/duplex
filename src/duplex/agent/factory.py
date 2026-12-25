@@ -40,8 +40,9 @@ from typing import Any, Final, Literal
 
 import numpy as np
 
-from duplex.agent.config import SessionConfig
+from duplex.agent.config import SessionConfig, resolve_today_iso
 from duplex.agent.ports import Tracer
+from duplex.agent.prompts import system_prompt
 from duplex.agent.session import AgentSession
 from duplex.agent.settings_file import AgentFileConfig, load_agent_config
 from duplex.asr.parakeet import ParakeetASR
@@ -66,6 +67,7 @@ from duplex.llm.recorded import RecordedProvider
 from duplex.testing.fakes import FakeASR, FakeTTS
 from duplex.tools.clinic_client import ClinicClient
 from duplex.tools.policy import ToolPolicy
+from duplex.tools.registry import TOOL_SPECS
 from duplex.tts.kokoro_mlx import KokoroTTS
 from duplex.turn.endpointer import Endpointer, EndpointerConfig
 from duplex.turn.smart_turn import SmartTurn
@@ -326,10 +328,17 @@ async def _warm_up_asr(asr: StreamingASR) -> None:
 
 
 async def _warm_up_llm(settings: Settings, file: AgentFileConfig) -> None:
-    """One short local generation, so the first turn is not a cold prefill."""
+    """One short local generation, so the first turn is not a cold prefill.
+
+    It has the instructions and the tools of a real call. The model reads them once
+    here, and every call goes on from there: the model's host keeps the start that
+    calls have in common.
+    """
     provider = MLXLocalProvider(model=file.llm.model, max_tokens=DEFAULT_WARM_UP_TOKENS)
     cancel = CancelToken()
-    stream = provider.stream([Message(role="user", content="Hello")], [], cancel)
+    today = resolve_today_iso(settings.clinic_today)
+    messages = [Message("system", system_prompt(today)), Message("user", "Hello")]
+    stream = provider.stream(messages, list(TOOL_SPECS), cancel)
     async for _event in stream:
         pass
 
