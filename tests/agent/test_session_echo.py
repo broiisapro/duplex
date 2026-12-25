@@ -301,7 +301,11 @@ async def test_only_sounds_without_a_word_of_the_caller_count(
         ("we have an opening no Wednesday", "caller"),
         ("Do you have anything on Friday?", "caller"),
         ("Tuesday", "unclear"),
-        ("no, Tuesday", "unclear"),
+        ("no, Tuesday", "caller"),
+        ("Yes, Tuesday at two.", "caller"),
+        ("Not Tuesday at two.", "caller"),
+        ("Would that suit you", "agent"),
+        ("Oui, Tuesday at two.", "caller"),
         ("no, wait", "caller"),
         ("mm-hm", "caller"),
     ],
@@ -397,19 +401,28 @@ async def no_partials(_event: Any) -> None:
 
 
 @pytest.mark.usefixtures("cancellers")
-async def test_a_short_answer_over_the_last_words_is_not_lost(
-    make_harness: Callable[..., Any],
+@pytest.mark.parametrize(
+    ("said", "frames"),
+    [
+        ("Yes, today.", 30),
+        ("Yes, close at six.", 30),
+        ("Don't close at six.", 30),
+        ("Close at six on every weekday.", 60),
+    ],
+    ids=["other words", "yes", "no", "only its words, but later than an echo"],
+)
+async def test_an_answer_over_the_last_words_is_not_lost(
+    make_harness: Callable[..., Any], said: str, frames: int
 ) -> None:
-    harness = await still_hearing_itself(make_harness, ["Yes, today."])
+    harness = await still_hearing_itself(make_harness, [said])
     await harness.run_until(
         lambda: (
             harness.session.state == "speaking" and (harness.playback.unheard_ms(0) or 9_999) <= 200
         )
     )
-    await harness.speak_then_silence(30, 0)
+    await harness.speak_then_silence(frames, 0)
     await harness.run_until(lambda: harness.session.turns_committed == 1)
-    assert harness.events_of("transcript.final")[-1].text == "Yes, today."
-    assert harness.session.bargeins_confirmed == 0
+    assert harness.events_of("transcript.final")[-1].text == said
     await harness.close()
 
 

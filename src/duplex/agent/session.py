@@ -179,6 +179,8 @@ EARLY_REPLIES_PER_TURN: Final = 3
 #: anything, the agent is taken to hear itself, and its echo is cancelled. With
 #: 2, coughs in a row started that wrongly about three times as often.
 PAUSES_FOR_NOTHING: Final = 3
+#: An echo ends this much after the agent at the latest. The canceller covers 400 ms.
+ECHO_TAIL_MS: Final = 500
 #: Agent audio the echo canceller may hold beyond the playback lookahead.
 ECHO_BACKLOG_SLACK_MS: Final = 200
 #: Every stage of the ``StagesMs`` model; only stages the tracer measured are sent.
@@ -332,6 +334,7 @@ class AgentSession:
         self._unclear_over: str | None = None
         #: Whether the agent was still speaking when such a sound ended.
         self._sound_ended_over_agent = False
+        self._agent_finished_ns: int | None = None
         self._chunker = SentenceChunker(
             clause_min_words=config.clause_min_words,
             first_chunk_max_words=config.first_chunk_max_words,
@@ -893,6 +896,16 @@ class AgentSession:
             return said in ("caller", "unclear")  # it may be the answer
         return said == "caller" and not may_still_be_backchannel(text)
 
+    def _still_counts(self, eot: EndOfTurnPort, text: str) -> bool:
+        """Whether a sound that didn't stop the agent was the caller after all."""
+        over_agent = self._sound_ended_over_agent
+        finished_ns = self._agent_finished_ns
+        if text.strip() and not over_agent and finished_ns is not None:
+            tail_ms = (eot.speech_end_ns - finished_ns) / 1_000_000
+            if tail_ms > ECHO_TAIL_MS:
+                return True  # too late for an echo, whatever the words are
+        return self._is_the_callers(text, over_agent=over_agent)
+
     def _own_words(self) -> str:
         """What the agent is saying, or said last: its echo comes a little later."""
         return self._history.current_text() or self._history.previous_agent_text_played() or ""
@@ -1131,11 +1144,7 @@ class AgentSession:
         if self._is_suppressed(eot):
             self._drop_early()
             final = await self._discard_transcript()
-            if not (
-                self._needs_words
-                and final
-                and self._is_the_callers(final.text, over_agent=self._sound_ended_over_agent)
-            ):
+            if not (self._needs_words and final and self._still_counts(eot, final.text)):
                 return
         if self._turn_task is not None and not self._turn_task.done():
             await self._interrupt_active_turn("superseded")
@@ -1682,6 +1691,7 @@ class AgentSession:
         """Commit played text, publish the end state and close the trace turn."""
         if not interrupted:
             self._pauses_for_nothing = 0
+            self._agent_finished_ns = self._clock.now_ns()
         self._stop_watching()
         if interrupted and self._machine.state in ("thinking", "speaking", "paused"):
             self._machine.handle("bargein_confirmed", self._clock.now_ns())

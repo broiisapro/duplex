@@ -35,6 +35,29 @@ __all__ = [
 
 #: An echo of fewer words is often heard as others ("How you?" for "Hi, you've").
 _ECHO_MIN_WORDS: Final = 3
+#: Words that answer or stop the agent. Said over "Shall I book it?", "Yes, book
+#: it." and "Don't book it." differ from it by just this word.
+_ANSWER_WORDS: Final = frozenset(
+    [
+        "yes",
+        "yeah",
+        "yep",
+        "no",
+        "nope",
+        "not",
+        "don't",
+        "stop",
+        "wait",
+        "cancel",
+        "oui",
+        "ouais",
+        "non",
+        "pas",
+        "ne",
+        "attendez",
+        "annulez",
+    ]
+)
 
 #: Every word that can appear in a backchannel, and every prefix of one.
 _ALL_WORDS = frozenset(_LEXICON_ONE) | {word for pair in _LEXICON_TWO for word in pair}
@@ -83,11 +106,14 @@ def whose_words(said: str, own: str) -> Literal["nobody", "agent", "unclear", "c
 
     The recogniser gets a word of an echo wrong now and then, mostly the last
     one, which is cut off, so one word may differ, or three in ten. One or two words are unclear
-    if the agent said any of them, because callers repeat a word too.
+    if the agent said any of them, because callers repeat a word too. A yes, no
+    or stop that the agent isn't saying is always the caller's.
     """
     words, own_words = normalize_en(said).split(), normalize_en(own).split()
     if not words:
         return "nobody"
+    if (_ANSWER_WORDS & set(words)) - set(own_words):
+        return "caller"
     if len(words) < _ECHO_MIN_WORDS:
         return "unclear" if set(words) & set(own_words) else "caller"
     blocks = SequenceMatcher(None, words, own_words, autojunk=False).get_matching_blocks()
