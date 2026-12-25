@@ -206,6 +206,9 @@ def read_out(messages: list[Message]) -> list[LLMEvent]:
     return [TextDelta(newest(messages, "read_out"))]
 
 
+#: The first French answer says it, because the greeting was English.
+FRENCH_AI_SENTENCE = "Je suis une assistante IA pour cette clinique fictive."
+
 ASK_EN = "I'd like an initial assessment on Tuesday at two, please."
 ASK_FR = "Je voudrais une première évaluation mardi à 14 h."
 BOOK_TUESDAY: tuple[Step, ...] = (find("tuesday", time="14:00"), read_out)
@@ -224,7 +227,7 @@ async def test_asked_in_english_and_confirmed_in_french(
     assert "on Tuesday, November 3 at 2:00 PM" in text
     language, text = call.said(2)
     assert language == "fr"
-    assert text.startswith("C'est réservé")
+    assert text.startswith(f"{FRENCH_AI_SENTENCE} C'est réservé")
 
 
 async def test_a_change_of_mind_in_the_other_language(
