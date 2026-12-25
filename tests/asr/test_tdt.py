@@ -11,7 +11,13 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from duplex.asr._tdt import GreedyWalk, greedy_text, hum_tokens, latin_tokens
+from duplex.asr._tdt import (
+    GreedyWalk,
+    greedy_text,
+    hum_tokens,
+    latin_tokens,
+    without_made_up_words,
+)
 from duplex.asr.parakeet import ParakeetASR
 from duplex.core.types import Priority
 
@@ -75,6 +81,44 @@ def test_a_frame_that_never_advances_is_left_after_max_symbols() -> None:
     walk = GreedyWalk(2, BLANK, DURATIONS, 3)
     assert walk.advance([BLANK, BLANK], [0, 0]) is None
     assert walk.done
+
+
+def test_the_walk_knows_the_frame_of_each_token() -> None:
+    walk = GreedyWalk(6, BLANK, DURATIONS, 3)
+    assert walk.advance([BLANK, BLANK, 1], [1, 1, 0]) == 1
+    assert walk.found_at == 2
+    assert walk.advance([BLANK, 2], [1, 1]) == 2
+    assert walk.found_at == 3
+
+
+#: As the model wrote it: (token, frame).
+REFERENCE = [("▁The", 4), ("▁ref", 6), ("eren", 8), ("ce", 10), ("▁is", 13)]
+MADE_UP = [("▁a", 20), ("▁very", 20), ("▁good", 20), ("▁th", 20), ("ing", 20), (".", 20)]
+
+
+@pytest.mark.parametrize(
+    ("heard", "last_frame", "text"),
+    [
+        ([*REFERENCE, *MADE_UP], 17, "▁The▁reference▁is"),
+        # Words that follow on later frames were made up as well.
+        ([*REFERENCE, *MADE_UP, ("▁of", 22)], 17, "▁The▁reference▁is"),
+        # One word there may be the caller's.
+        ([*REFERENCE, ("▁a", 20), (".", 20)], 17, "▁The▁reference▁is▁a."),
+        # The end of a word that began before stays.
+        ([("▁What", 23), ("'", 28), ("s", 28), ("▁the", 28), ("▁name", 28)], 27, "▁What's"),
+        # "il y a" is said fast enough to share a frame, but not where the sound ends.
+        ([("▁il", 3), ("▁y", 5), ("▁a", 5), ("▁dix", 8)], 20, "▁il▁y▁a▁dix"),
+        ([], 5, ""),
+    ],
+)
+def test_an_ending_that_nobody_said_is_left_out(
+    heard: list[tuple[str, int]], last_frame: int, text: str
+) -> None:
+    vocabulary = [token for token, _ in heard]
+    kept = without_made_up_words(
+        range(len(heard)), [frame for _, frame in heard], vocabulary, last_frame
+    )
+    assert "".join(vocabulary[token] for token in kept) == text
 
 
 def test_only_letters_of_other_alphabets_are_left_out() -> None:

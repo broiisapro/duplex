@@ -84,3 +84,16 @@ async def test_phone_quality_speech_gives_the_same_words(engine: ParakeetASR) ->
         normal = await transcribe(engine, clip)
         phone = await transcribe(engine, phone_quality(clip, 16000))
         assert normalize_en(phone.text) == normalize_en(normal.text) != ""
+
+
+@pytest.mark.parametrize(
+    ("name", "ms", "said"),
+    # These became "... on the first time." and "I don't know."
+    [("complete", 2296, "i'd like to book an appointment on"), ("incomplete", 911, "i")],
+)
+async def test_a_sentence_that_breaks_off_gets_no_made_up_ending(
+    engine: ParakeetASR, name: str, ms: int, said: str
+) -> None:
+    pcm, _ = sf.read(AUDIO / f"{name}.wav", dtype="int16")
+    text = await engine._decode([pcm[: ms * SAMPLES_PER_MS]], partial=False)
+    assert normalize_en(text) == said

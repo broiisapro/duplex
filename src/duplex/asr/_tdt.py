@@ -11,6 +11,10 @@ leaving the Latin alphabet.
 
 It also hears the hums people make while they listen as "Ma'am" or "M M.". The
 first word of a turn therefore leans a little towards them (:func:`hum_tokens`).
+
+When the sound stops in the middle of a sentence, the model likes to finish it:
+"The reference is" became "The reference is a very good thing." It writes all those
+words on one frame of 80 ms at the end, and :func:`without_made_up_words` drops them.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any, Final
 
 __all__ = [
@@ -27,10 +32,13 @@ __all__ = [
     "greedy_text",
     "hum_tokens",
     "latin_tokens",
+    "without_made_up_words",
 ]
 
 #: Encoder frames (80 ms each) scored per round trip.
 DEFAULT_LOOKAHEAD: Final = 8
+#: Length of one encoder frame in milliseconds.
+FRAME_MS: Final = 80
 #: Added to the score of a token that starts or continues a hum. With 2, "Um, no."
 #: began to turn into "Mm-hmm."; with 1, one of 141 other short clips changed.
 HUM_BONUS: Final = 1.0
@@ -51,6 +59,8 @@ class GreedyWalk:
     max_symbols: int | None
     step: int = 0
     stuck: int = 0
+    #: The frame of the token that :meth:`advance` returned last.
+    found_at: int = 0
 
     @property
     def done(self) -> bool:
@@ -74,6 +84,7 @@ class GreedyWalk:
                     self.step += 1
                     self.stuck = 0
             if tokens[index] != self.blank:
+                self.found_at = start + index
                 return tokens[index]
         return None
 
@@ -102,6 +113,24 @@ def hum_tokens(vocabulary: Sequence[str], said: str) -> list[int]:
     ]
 
 
+def without_made_up_words(
+    found: Sequence[int], frames: Sequence[int], vocabulary: Sequence[str], last_frame: int
+) -> list[int]:
+    """The tokens without an ending that nobody said.
+
+    ``frames`` has the encoder frame of each token and ``last_frame`` the one where
+    the sound ends. Nobody starts two words within 80 ms, so if two start on one
+    frame there or later, both are dropped, with all that follows. A word that began
+    before keeps its last tokens. Within a turn two short words can share a frame
+    ("il y a environ"), so there nothing is dropped.
+    """
+    starts = [i for i, token in enumerate(found) if vocabulary[token].startswith("▁")]
+    for first, second in pairwise(starts):
+        if frames[first] == frames[second] and frames[first] >= last_frame:
+            return list(found[:first])
+    return list(found)
+
+
 def greedy_text(
     model: Any,
     features: Any,
@@ -111,6 +140,7 @@ def greedy_text(
     allowed: Any = None,
     hum_bonus: Callable[[str], Any] | None = None,
     stop: Callable[[], bool] | None = None,
+    last_frame: int | None = None,
 ) -> str:
     """Decode one utterance's encoder output (batch of one) to text.
 
@@ -118,12 +148,14 @@ def greedy_text(
     never chosen. ``hum_bonus`` gives an array to add to the token scores for the
     tokens so far, or None; it decides between words, never between a word and
     silence. ``stop`` is asked before every round trip; the text so far is returned.
+    ``last_frame`` is where the sound ends; words made up there are left out.
     """
     import mlx.core as mx
     from parakeet_mlx import tokenizer
 
     walk = GreedyWalk(length, len(model.vocabulary), model.durations, model.max_symbols)
     found: list[int] = []
+    frames: list[int] = []
     said = ""
     encoded = model.joint.enc(features)
     output, state = model.decoder(None, None)
@@ -152,7 +184,10 @@ def greedy_text(
         token = walk.advance(tokens, decisions)
         if token is not None:
             found.append(token)
+            frames.append(walk.found_at)
             said += model.vocabulary[token]
             hidden = tuple(part.astype(features.dtype) for part in state)
             output, state = model.decoder(mx.array([[token]]), hidden)
+    if last_frame is not None:
+        found = without_made_up_words(found, frames, model.vocabulary, last_frame)
     return str(tokenizer.decode(found, model.vocabulary)).strip()
