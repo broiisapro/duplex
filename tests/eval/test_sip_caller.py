@@ -159,6 +159,25 @@ async def _first(channel: PhoneChannel, count: int) -> AsyncIterator[AudioFrame]
                 return
 
 
+async def test_a_bad_line_loses_packets_both_ways(server: FakePhoneServer) -> None:
+    channel = PhoneChannel(CREDENTIALS, clock=MonotonicClock(), port=server.port, loss=0.2, seed=3)
+    await channel.connect()
+    frame = AudioFrame(pcm=np.zeros(320, dtype=np.int16), sample_rate=16_000, t_mono_ns=0)
+    for number in range(200):
+        await channel.send_audio(frame)
+        server.play(number, b"\xff" * 160)
+        if number % 20 == 0:
+            await asyncio.sleep(0.001)  # neither end's buffer runs over
+    await _until(lambda: len(server.sound) + channel.withheld[0] == 200)
+    await _until(lambda: channel._audio.qsize() + channel.withheld[1] == 200)
+    assert 20 < channel.withheld[0] < 60
+    assert 20 < channel.withheld[1] < 60
+    # The numbers go on, so the other end knows that something is missing.
+    numbers = [int.from_bytes(packet[2:4], "big") for packet in server.sound]
+    assert (numbers[-1] - numbers[0]) & 0xFFFF > len(numbers)
+    await channel.close()
+
+
 async def test_the_agent_can_hang_up(server: FakePhoneServer) -> None:
     channel = PhoneChannel(CREDENTIALS, clock=MonotonicClock(), port=server.port)
     await channel.connect()
