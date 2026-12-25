@@ -350,11 +350,43 @@ test("places stay taken while LiveKit doesn't answer", async () => {
   await start();
 });
 
-test("the alarm stops when there is nothing left to watch", async () => {
+const kept = (): Promise<{ calls: number; salts: number; alarm: number | null }> =>
+  runInDurableObject(counter(), async (_calls, state) => ({
+    calls: state.storage.sql.exec("SELECT id FROM calls").toArray().length,
+    salts: state.storage.sql.exec("SELECT day FROM salts").toArray().length,
+    alarm: await state.storage.getAlarm(),
+  }));
+
+const MIDNIGHT = Date.UTC(2027, 0, 16, 0, 0, 1);
+
+test("after midnight nothing of the day is left, even if nobody comes", async () => {
   await start();
-  await after(300);
+  await after(301);
   await after(10);
-  expect(await after(10)).toBe(false);
+  expect(await kept()).toEqual({ calls: 1, salts: 1, alarm: MIDNIGHT });
+  vi.setSystemTime(MIDNIGHT);
+  expect(await runDurableObjectAlarm(counter())).toBe(true);
+  expect(await kept()).toEqual({ calls: 0, salts: 0, alarm: null });
+});
+
+test("a call that runs over midnight is deleted once it is over", async () => {
+  vi.setSystemTime(MIDNIGHT - 60_000);
+  const { room } = await start();
+  rooms.set(room, Date.now());
+  await after(90);
+  expect(await kept()).toMatchObject({ calls: 1, salts: 0 });
+  rooms.clear();
+  await after(10);
+  await after(300);
+  expect(await kept()).toEqual({ calls: 0, salts: 0, alarm: null });
+});
+
+test("a new call doesn't wait for the alarm at midnight", async () => {
+  await start();
+  await after(301);
+  await after(10);
+  await start();
+  expect((await kept()).alarm).toBe(Date.now() + 10_000);
 });
 
 // -- GET /status and POST /heartbeat --------------------------------------------
