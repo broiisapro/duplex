@@ -3,9 +3,10 @@ import asyncio, contextlib, json, os, statistics
 from dataclasses import replace
 from pathlib import Path
 import numpy as np, soundfile as sf, yaml
+import sys; sys.path.insert(0, str(Path(__file__).parent))
 from test_phone_call import *  # noqa: F403
 from test_phone_call import containers  # noqa: F401
-OUT = Path(os.environ["RUNNER_TEMP"]) / "on-demand" / "heard"
+OUT = Path(os.environ.get("RUNNER_TEMP", "/nowhere")) / "on-demand" / "heard"
 class Stream:
     def __init__(s, inner, keep): s.i, s.k, s.now = inner, keep, []
     async def push(s, f): s.now.append(f.pcm.copy()); await s.i.push(f)
