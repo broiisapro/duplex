@@ -95,3 +95,7 @@ Yes, book me.
 Yes, I'm sure.
 Yes, I agree.
 Yes, that suits me.
+mm-hm Yes, that's it. Please confirm.
+Mm-hm. Yes, please.
+Uh-huh, yes, book it.
+Mhm, yes.

@@ -261,6 +261,7 @@ _NOT_A_NAME: Final = frozenset(
     {"me", "that", "this", "it", "you", "us", "the", "my", "a", "an", "pleasure"}
 )
 
+_LISTENING: Final = re.compile(r"(?:mm hm|uh huh)(?: |$)")
 _LEAD: Final = r"(?P<yes>(?:yes|yeah|yep|sure|okay|correct|right) )?(?:please )?(?:go ahead and )?"
 _TAIL: Final = r"(?: (?:please|thanks|thank you|for me|now))*"
 _OBJECT: Final = r"(?:it|that|this|(?:the|my|that|this) (?:appointment|booking))"
@@ -533,10 +534,17 @@ def _is_this_move(echo: re.Match[str], new: Change, old: Change) -> bool:
 
 
 def _clauses(text: str) -> list[str]:
-    """The answer's clauses, normalised; "2 p.m." and "2:30" stay whole."""
+    """The answer's clauses, normalised; "2 p.m." and "2:30" stay whole.
+
+    Without the "mm-hm" of a caller who was still listening: it's no yes, but no reason
+    to doubt the one after it either.
+    """
     whole = re.sub(r"\b([ap])\.\s?m\b\.?", r"\1m", text, flags=re.IGNORECASE)
-    parts = (normalize_en(part) for part in re.split(r"[.,;!?]+", whole))
-    return [part for part in parts if part]
+    parts = [part for part in map(normalize_en, re.split(r"[.,;!?]+", whole)) if part]
+    while parts and (listening := _LISTENING.match(parts[0])):
+        parts[0] = parts[0][listening.end() :]
+        parts = parts if parts[0] else parts[1:]
+    return parts
 
 
 def _times(text: str) -> Iterator[_Time]:
