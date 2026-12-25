@@ -59,8 +59,9 @@ _TIMES: Final = tuple(
         rf"\b(?P<hour>(?!one\b){_HOUR}) {_SUITS}",
     )
 )
-#: The ones that can be nothing but a time.
-_WHOLE_TIMES: Final = _TIMES[:4]
+#: The ones that are a time when every other word is understood too: "at one", but
+#: not "one works", which may be "the second one works".
+_WHOLE_TIMES: Final = _TIMES[:5]
 _HOURS: Final = _HOUR[3:-1].split("|")
 _NUMBERS: Final = {
     word: number
@@ -353,7 +354,7 @@ def picks_and_agrees(answer: str, change: Change) -> bool:
     """Whether ``answer`` names the time of ``change`` and is a clear yes as well.
 
     For two times that were offered together: "Two o'clock, yes." picks one, "Yes."
-    alone doesn't. Only a whole time counts ("two o'clock", "two pm", "one thirty"),
+    alone doesn't. Only a whole time counts ("two o'clock", "two pm", "at two"),
     since "one" and "two" have other uses. Any word besides the time, the yes and the
     offer's own day and names means asking again: "after two o'clock" is another wish.
     """
