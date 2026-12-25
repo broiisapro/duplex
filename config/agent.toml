@@ -25,7 +25,7 @@
 # captured audio; 0..1 thresholds with exit_threshold <= speech_threshold.
 speech_threshold = 0.5
 exit_threshold = 0.35
-min_speech_ms = 120
+min_speech_ms = 90
 min_silence_ms = 200
 
 [endpointer]
