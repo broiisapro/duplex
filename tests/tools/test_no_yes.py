@@ -88,13 +88,34 @@ def test_a_clear_yes_moves(tool: str, said: str) -> None:
     assert allowed(tool, MOVE, said)
 
 
-@pytest.mark.parametrize("said", ["Yes.", "Yes, cancel it.", "Cancel it, please. Yes."])
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Yes.",
+        "Yes, cancel it.",
+        "Cancel it, please. Yes.",
+        "Yes, cancel.",
+        "Yes, please cancel.",
+        "Yes, I'd like to cancel it.",
+        "Yes, I want to cancel the appointment, please.",
+        "Yes, Thursday at one.",
+    ],
+)
 def test_a_clear_yes_cancels(said: str) -> None:
     assert allowed("confirm_cancellation", CANCEL, said)
 
 
 @pytest.mark.parametrize(
-    "said", ["Oui.", "Oui, annulez-le.", "Oui, annulez mon rendez-vous de jeudi."]
+    "said",
+    [
+        "Oui.",
+        "Oui, annulez-le.",
+        "Oui, annulez mon rendez-vous de jeudi.",
+        "Oui, annulez le rendez-vous.",
+        "Oui, annulez.",
+        "Oui, jeudi à treize heures.",
+        "D'accord, merci.",
+    ],
 )
 def test_a_clear_french_yes_cancels(said: str) -> None:
     assert allowed("confirm_cancellation", CANCEL_FR, said, "fr")
