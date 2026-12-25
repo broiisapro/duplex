@@ -72,7 +72,7 @@ def test_the_committed_file_carries_the_prd_defaults() -> None:
     config: AgentFileConfig = load_agent_config(env={})
     assert config.path == DEFAULT_CONFIG_PATH
     assert (config.vad.speech_threshold, config.vad.exit_threshold) == (0.5, 0.35)
-    assert (config.vad.min_speech_ms, config.vad.min_silence_ms) == (120, 200)
+    assert (config.vad.min_speech_ms, config.vad.min_silence_ms) == (90, 200)
     assert config.endpointer.eot_silence_ms == 200
     assert config.endpointer.p_complete_threshold == 0.5
     assert config.endpointer.max_silence_ms == 1500

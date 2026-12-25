@@ -152,7 +152,7 @@ def test_effective_values_expose_every_documented_tunable() -> None:
     assert values["vad"] == {
         "speech_threshold": 0.5,
         "exit_threshold": 0.35,
-        "min_speech_ms": 120,
+        "min_speech_ms": 90,
         "min_silence_ms": 200,
     }
     assert values["endpointer"]["eot_silence_ms"] == 200
