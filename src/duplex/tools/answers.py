@@ -25,7 +25,15 @@ from typing import Final
 from duplex.asr.normalize import normalize_en
 from duplex.turn.affirm import Affirmation, classify_affirmation
 
-__all__ = ["Change", "agrees", "says_it_works", "spoken_day", "spoken_time"]
+__all__ = [
+    "Change",
+    "agrees",
+    "count_times",
+    "picks_and_agrees",
+    "says_it_works",
+    "spoken_day",
+    "spoken_time",
+]
 
 type _Time = tuple[str, str, str]  # hour, minute and "am", "pm" or "" when not said
 
@@ -51,6 +59,8 @@ _TIMES: Final = tuple(
         rf"\b(?P<hour>(?!one\b){_HOUR}) {_SUITS}",
     )
 )
+#: The ones that can be nothing but a time.
+_WHOLE_TIMES: Final = _TIMES[:4]
 _HOURS: Final = _HOUR[3:-1].split("|")
 _NUMBERS: Final = {
     word: number
@@ -184,6 +194,8 @@ _AGREEMENT: Final = frozenset(
         "much",
     ]
 )
+#: What else a caller may say who takes one of two times.
+_PICKING: Final = frozenset({"book", "i'd", "i'll", "take", "like", "slot", "appointment"})
 #: "with me" is about the caller, not about a practitioner.
 _NOT_A_NAME: Final = frozenset(
     {"me", "that", "this", "it", "you", "us", "the", "my", "a", "an", "pleasure"}
@@ -193,6 +205,14 @@ _LEAD: Final = r"(?P<yes>(?:yes|yeah|yep|sure|okay|correct|right) )?(?:please )?
 _TAIL: Final = r"(?: (?:please|thanks|thank you|for me|now))*"
 _OBJECT: Final = r"(?:it|that|this|(?:the|my|that|this) (?:appointment|booking))"
 _CANCEL_ECHO: Final = re.compile(rf"{_LEAD}cancel {_OBJECT}{_TAIL}")
+#: "No, I don't want to rebook. Just cancel it.": the no is about something else by
+#: name. This is the whole answer; one word more or less and it's an ordinary no.
+_ONLY_CANCELS: Final = re.compile(
+    r"(?:no(?: thanks| thank you)? )?i (?:don't|do not) (?:want|need)"
+    r" (?:to (?:rebook|reschedule|book (?:another|a new) (?:one|appointment|time))"
+    r"|(?:another|a new) (?:appointment|booking|time))"
+    rf" (?:please )?(?:just )?cancel {_OBJECT}{_TAIL}"
+)
 _MOVE_ECHO: Final = re.compile(
     rf"{_LEAD}(?:move|change|switch|reschedule) {_OBJECT}"
     rf"(?: from (?P<origin>.+?)(?= to ))?(?: to (?P<target>.+?))?{_TAIL}"
@@ -247,6 +267,8 @@ def agrees(answer: str, change: Change, *, cancels: bool, moves_from: Change | N
     ``cancels`` says that a cancellation, and nothing else, was read back. For a
     move, ``change`` is the new appointment and ``moves_from`` the old one.
     """
+    if cancels and "?" not in answer and _ONLY_CANCELS.fullmatch(" ".join(_clauses(answer))):
+        return True
     kept: list[str] = []
     repeated = False
     for clause in _clauses(answer):
@@ -275,12 +297,36 @@ def agrees(answer: str, change: Change, *, cancels: bool, moves_from: Change | N
     return _is_yes(answer)
 
 
-def _only_agrees(clause: str, change: Change) -> bool:
-    """Whether ``clause`` holds nothing but agreement and the words of ``change``."""
+def _only_agrees(clause: str, change: Change, others: frozenset[str] = frozenset()) -> bool:
+    """Whether ``clause`` holds nothing but agreement, ``others`` and the words of ``change``."""
     for pattern in (*_DATES, *_TIMES, re.compile(rf"\b{_WEEKDAY}\b")):
         clause = pattern.sub(" ", clause)
     named = {*change.practitioner.split(), *change.service.split(), *_AROUND_A_TIME}
-    return set(clause.split()) <= _AGREEMENT | named
+    return set(clause.split()) <= _AGREEMENT | named | others
+
+
+def count_times(text: str) -> int:
+    """How many different times ``text``, in normalised words, names."""
+    return len(set(_times(text)))
+
+
+def picks_and_agrees(answer: str, change: Change) -> bool:
+    """Whether ``answer`` names the time of ``change`` and is a clear yes as well.
+
+    For two times that were offered together: "Two o'clock, yes." picks one, "Yes."
+    alone doesn't. Only a whole time counts ("two o'clock", "two pm", "one thirty"),
+    since "one" and "two" have other uses. Any word besides the time, the yes and the
+    offer's own day and names means asking again: "after two o'clock" is another wish.
+    """
+    clauses = _clauses(answer)
+    said = " . ".join(clauses)
+    rest = said
+    for pattern in _WHOLE_TIMES:
+        rest = pattern.sub(" ", rest)
+    if "?" in answer or rest == said or not any(_is_yes(clause) for clause in clauses):
+        return False
+    understood = all(_only_agrees(clause, change, _PICKING) for clause in rest.split(" . "))
+    return understood and agrees(answer, change, cancels=False, moves_from=None)
 
 
 def says_it_works(answer: str, change: Change) -> bool:

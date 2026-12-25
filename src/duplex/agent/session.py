@@ -1048,14 +1048,15 @@ class AgentSession:
                 self._tts.synthesize(text, self._voice, cancel),
                 part_of_reply=False,
             )
-        except Exception:  # pragma: no cover - a notice must never kill the call
+            played = result.played
+        except Exception:  # a notice must never kill the call
             logger.exception("session %s: could not speak the notice", self.session_id)
-            return
-        if not result.played and about_ai:
+            played = False
+        # The caller interrupted the turn it was queued in, or the voice failed.
+        # They still have to hear it, so the next reply opens with it.
+        if not played and about_ai:
             self._introduction_due = True
-        elif not result.played and self._recording:
-            # The caller interrupted the turn it was queued in. They still have
-            # to hear it, so the next reply opens with it.
+        elif not played and self._recording:
             self._notice_due = True
         self._emit(
             AgentTextEvent(
@@ -1064,7 +1065,7 @@ class AgentSession:
                 turn_id=turn_id,
                 chunk_index=index,
                 text=text,
-                played=result.played,
+                played=played,
             )
         )
 
@@ -1756,7 +1757,7 @@ class AgentSession:
         self._playback.forget(turn_id)
         greeting = self._texts.disclosure
         if self._fixed_text == greeting:
-            self._introduction_due = interrupted and introduction(greeting) not in played
+            self._introduction_due = introduction(greeting) not in played
         return played
 
     def _emit_turn_metrics(self, data: TurnMetricsData) -> None:

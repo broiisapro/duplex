@@ -24,6 +24,7 @@ import pytest
 from typer.testing import CliRunner
 
 import duplex_eval.runner as runner_module
+from duplex.agent.prompts import system_prompt
 from duplex.core.types import AudioFrame, Done, SpeechStart, TextDelta
 from duplex.llm.factory import DEFAULT_SAMPLING
 from duplex.llm.recorded import RecordingProvider
@@ -31,7 +32,14 @@ from duplex.models.gpu_lock import GpuLock
 from duplex.schemas.scenario import Scenario
 from duplex.testing.fakes import ScriptedProvider
 from duplex_eval.cli import app as duplex_eval_app
-from duplex_eval.loopback_caller import LineASR, LoopbackEngines, SlowClock, fake_engines_for
+from duplex_eval.loopback_caller import (
+    LineASR,
+    LoopbackCall,
+    LoopbackCaller,
+    LoopbackEngines,
+    SlowClock,
+    fake_engines_for,
+)
 from duplex_eval.runner import (
     DEFAULT_EXPORT_DIR,
     RunError,
@@ -107,6 +115,73 @@ async def test_live_run_scripts_the_words_and_nothing_else(tmp_path: Path) -> No
     assert all(record.clinic_state["counts"]["services"] > 0 for record in result.records)
 
 
+async def test_a_french_caller_is_answered_in_french(tmp_path: Path) -> None:
+    providers: list[ScriptedProvider] = []
+
+    def model() -> ScriptedProvider:
+        providers.append(_answers())
+        return providers[-1]
+
+    result = await run_suite(
+        RunOptions(
+            suite="fr",
+            only=("fr_faq_hours",),
+            engines="fake",
+            llm="mlx",
+            transport="loopback",
+            out=tmp_path / "fr",
+            clinic_url=_free_url(),
+        ),
+        # Without a voice model: the French clips are in the repo.
+        synth=CallerSynth(None, tmp_path / "synth"),
+        live_llm_factory=model,
+    )
+    assert result.records[0].errors == []
+    messages, _tools = providers[0].requests[0]
+    assert messages[0].content == system_prompt("2026-11-02", language="fr")
+
+
+async def test_a_caller_without_echo_cancelling_and_an_agent_that_has_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[LoopbackCall] = []
+
+    class Watched(LoopbackCaller):
+        async def run_call(self, *args: Any, **kwargs: Any) -> LoopbackCall:
+            calls.append(await super().run_call(*args, **kwargs))
+            return calls[-1]
+
+    monkeypatch.setattr("duplex_eval.runner.LoopbackCaller", Watched)
+
+    async def run(client_aec: bool, server_aec: bool) -> Any:
+        return await run_suite(
+            RunOptions(
+                suite="smoke",
+                only=("faq_hours",),
+                engines="fake",
+                llm="mlx",
+                transport="loopback",
+                out=tmp_path / f"{client_aec}-{server_aec}",
+                clinic_url=_free_url(),
+                client_aec=client_aec,
+                server_aec=server_aec,
+            ),
+            synth=CallerSynth(None, tmp_path / "synth", export_dir=DEFAULT_EXPORT_DIR),
+            live_llm_factory=_answers,
+        )
+
+    result = await run(client_aec=False, server_aec=True)
+    assert result.lines()[0] == "SUITE smoke: 1/1 PASS"
+    assert result.summary.run_id.endswith("-client-aec-off-server-aec-on")
+    # The caller said that the echo comes back, and only then the agent cancels it.
+    assert calls[0].session._echo_canceller is not None
+    with_aec = result.summary.agent_config_sha256
+
+    result = await run(client_aec=True, server_aec=False)
+    assert calls[1].session._echo_canceller is None
+    assert result.summary.agent_config_sha256 != with_aec
+
+
 async def test_live_engines_are_real_except_for_the_script(tmp_path: Path) -> None:
     from duplex.agent.settings_file import load_agent_config
     from duplex.audio.vad import SileroVAD
@@ -179,6 +254,8 @@ async def test_the_echo_scenario_leaks_speech_that_voice_detection_hears() -> No
         other = live.for_scenario(plan["faq_hours"])
         assert type(other.tts) is FakeTTS
         assert not await heard(other)
+        live.echo = True
+        assert isinstance(live.for_scenario(plan["faq_hours"]).tts, SpeechTTS)
     finally:
         await live.aclose()
 

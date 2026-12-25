@@ -32,6 +32,7 @@ from duplex_eval.runner import (
     gpu_lock_holder,
     load_suite_plan,
     parse_levels,
+    parse_on_off,
     run_suite,
     validate_options,
 )
@@ -383,6 +384,11 @@ def test_parse_levels_and_validation() -> None:
         validate_options(RunOptions(suite="ci", transport="nope"))  # type: ignore[arg-type]
     with pytest.raises(RunError, match="--llm"):
         validate_options(RunOptions(suite="ci", llm="nope"))
+    assert [parse_on_off("--x", raw) for raw in (None, "on", "off")] == [None, True, False]
+    with pytest.raises(RunError, match="--x must be on or off"):
+        parse_on_off("--x", "yes")
+    with pytest.raises(RunError, match="a phone can't say"):
+        validate_options(RunOptions(suite="sip-core", transport="sip", client_aec=False))
     with pytest.raises(RunError, match="caller-hears"):
         validate_options(RunOptions(suite="ci", caller_hears="nope"))  # type: ignore[arg-type]
     with pytest.raises(RunError, match="repeat"):

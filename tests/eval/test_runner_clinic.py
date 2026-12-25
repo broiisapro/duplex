@@ -22,6 +22,7 @@ from duplex.tools.clinic_client import ClinicClient
 from duplex_eval.loopback_caller import LoopbackEngines, fake_engines_for
 from duplex_eval.records import CallRecord
 from duplex_eval.runner import (
+    RunError,
     RunOptions,
     ensure_clinic,
     run_suite,
@@ -237,6 +238,61 @@ async def test_livekit_fake_run_requests_an_eval_script_per_call(
     assert all(call["clinic_base_url"] == "http://127.0.0.1:9" for call in seen)
     assert seen[0]["clock"] is not None
     assert [getattr(record, "level", None) for record in result.records] == [2, 2]
+
+
+async def test_the_echo_options_reach_the_caller_and_are_checked_in_the_server(
+    catalogue: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    suites, scenarios = catalogue
+    echoes: list[bool | None] = []
+    server: dict[str, Any] = {}
+
+    class RecordingCaller:
+        def __init__(self, agent_url: str, **kwargs: Any) -> None:
+            pass
+
+        async def run(self, scenario: Scenario, synth: Any, **kwargs: Any) -> CallRecord:
+            echoes.append(kwargs["echo"])
+            return CallRecord(
+                scenario_id=scenario.id,
+                session_id="s",
+                caller_voice=scenario.caller_voice,
+                ended_reason="agent_end_call",
+            )
+
+    async def health(_client: Any, _url: str) -> dict[str, Any]:
+        return {"ok": True, "engines": {"asr": "fake"}, **server}
+
+    monkeypatch.setattr("duplex_eval.runner.LiveKitCaller", RecordingCaller)
+    monkeypatch.setattr("duplex_eval.runner.server_health", health)
+
+    async def run(**options: Any) -> None:
+        await run_suite(
+            RunOptions(
+                suite="tiny",
+                out=tmp_path / "results",
+                suites_dir=suites,
+                scenarios_dir=scenarios,
+                clinic_url="http://127.0.0.1:9",
+                reset_clinic=False,
+                **options,
+            ),
+            synth=FakeCallerSynth(),
+        )
+
+    await run()
+    await run(client_aec=False)
+    await run(client_aec=True)
+    assert echoes == [None, True, False]
+
+    with pytest.raises(RunError, match="it is unknown in the agent server"):
+        await run(server_aec=True)
+    server["config"] = {"values": {"audio": {"server_aec": False}}}
+    with pytest.raises(RunError, match="--server-aec on: it is off in the agent server"):
+        await run(server_aec=True)
+    assert len(echoes) == 3, "no call may start with the wrong agent"
+    await run(server_aec=False)
+    assert len(echoes) == 4
 
 
 async def test_a_phone_run_calls_the_phone_service_and_reads_the_servers_numbers(

@@ -5,6 +5,9 @@
   "compatibility_date": "2026-12-01",
   "durable_objects": { "bindings": [{ "name": "CALLS", "class_name": "Calls" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Calls"] }],
+  // New Workers log every request by default, with the visitor's address, and
+  // keep it for up to 7 days. `wrangler tail` still shows errors live.
+  "observability": { "enabled": false },
   // The page that may call this Worker from a browser.
   "vars": { "ALLOWED_ORIGIN": "https://broiisapro.github.io" }
   // Secrets, typed in by hand with `wrangler secret put <name>`: LIVEKIT_URL,

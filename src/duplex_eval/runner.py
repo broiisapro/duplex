@@ -195,6 +195,16 @@ class RunOptions:
     target: str = "local"
     #: Scenario ids to run; empty runs the whole suite.
     only: tuple[str, ...] = ()
+    #: Whether the callers' devices cancel echo. Without it the agent's voice comes
+    #: back in every call; ``None`` leaves that to the ``echo_leak`` scenarios.
+    client_aec: bool | None = None
+    #: The agent's ``server_aec``. A loopback call gets it; a server must have it.
+    server_aec: bool | None = None
+
+    @property
+    def echo(self) -> bool | None:
+        """Whether the agent's voice comes back; ``None``: as the scenario says."""
+        return None if self.client_aec is None else not self.client_aec
 
     @property
     def live_model(self) -> bool:
@@ -489,6 +499,15 @@ def load_suite_plan(
     return _fallback_suite(suite_file, scenarios_dir=scenario_root)
 
 
+def parse_on_off(option: str, raw: str | None) -> bool | None:
+    """Parse ``on`` or ``off``; an option that isn't given stays ``None``."""
+    if raw is None:
+        return None
+    if raw not in ("on", "off"):
+        raise RunError(f"{option} must be on or off (got {raw!r})")
+    return raw == "on"
+
+
 def parse_only(raw: str | None) -> tuple[str, ...]:
     """Parse ``--only`` (``faq_hours,booking_basic_tuesday``) into unique ids."""
     if raw is None:
@@ -557,6 +576,10 @@ def validate_options(options: RunOptions) -> None:
             raise RunError("--target cloud needs --transport livekit")
         if max(options.sessions, default=1) > CALLS_AT_ONCE:
             raise RunError(f"--target cloud takes at most {CALLS_AT_ONCE} calls at once")
+        if options.server_aec is not None:
+            raise RunError("--server-aec can't be checked with --target cloud")
+    if options.transport == "sip" and options.client_aec is not None:
+        raise RunError("--client-aec is for a browser; a phone can't say what it cancels")
     if options.repeat < 1:
         raise RunError(f"--repeat must be at least 1 (got {options.repeat})")
     if not options.sessions or any(level < 1 for level in options.sessions):
@@ -788,12 +811,15 @@ def _engine_names(options: RunOptions) -> dict[str, str]:
     }
 
 
-def _local_config_sha256() -> str:
+def _local_config_sha256(server_aec: bool | None = None) -> str:
     """The fingerprint of the agent settings this process would use."""
     from duplex.agent.settings_file import ConfigFileError, load_agent_config
 
     try:
-        return load_agent_config(env=os.environ).fingerprint()
+        config = load_agent_config(env=os.environ)
+        if server_aec is not None:
+            config = replace(config, audio=replace(config.audio, server_aec=server_aec))
+        return config.fingerprint()
     except (ConfigFileError, OSError) as exc:
         raise RunError(f"the agent settings can't be read: {exc}") from exc
 
@@ -805,6 +831,24 @@ def _server_config_sha256(health: Mapping[str, Any]) -> str | None:
     if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value):
         return value
     return None
+
+
+def _echo_label(side: str, aec: bool | None) -> str:
+    """Tells runs apart that differ only in who cancels the echo."""
+    return "" if aec is None else f"-{side}-aec-{'on' if aec else 'off'}"
+
+
+def _require_server_aec(health: Mapping[str, Any], wanted: bool) -> None:
+    """Refuse a server whose ``server_aec`` isn't the one this run is about."""
+    found: Any = health
+    for key in ("config", "values", "audio", "server_aec"):
+        found = found.get(key) if isinstance(found, dict) else None
+    if found is not wanted:
+        state = "on" if found is True else "off" if found is False else "unknown"
+        raise RunError(
+            f"--server-aec {'on' if wanted else 'off'}: it is {state} in the agent server. "
+            "Start the server with server_aec in the [audio] section of its settings"
+        )
 
 
 def _names_from_server(assumed: dict[str, str], reported: dict[str, Any]) -> dict[str, str]:
@@ -1180,7 +1224,9 @@ async def run_suite(
     demo: HostedDemo | None = None
     local_server = options.transport != "loopback" and options.target == "local"
     # Read before the first call, so an edit during the run can't change it.
-    agent_config_sha256 = _local_config_sha256() if options.transport == "loopback" else None
+    agent_config_sha256 = (
+        _local_config_sha256(options.server_aec) if options.transport == "loopback" else None
+    )
 
     if options.require_gpu_free:
         holder = gpu_lock_holder()
@@ -1200,7 +1246,9 @@ async def run_suite(
             engines = _names_from_server(engines, health_payload["engines"])
         meta = RunMeta(
             run_id=f"{plan.name}-s{options.seed}-l{'-'.join(str(level) for level in stats)}"
-            + (f"-{options.slowdown:g}x-slower" if options.slowdown > 1 else ""),
+            + (f"-{options.slowdown:g}x-slower" if options.slowdown > 1 else "")
+            + _echo_label("client", options.client_aec)
+            + _echo_label("server", options.server_aec),
             git_sha=_git_sha(),
             engines=engines,
             sessions=list(stats),
@@ -1235,6 +1283,7 @@ async def run_suite(
             except Exception as exc:
                 raise RunError(f"the live model engines did not load: {exc}") from exc
             cleanup.push_async_callback(live_engines.aclose)
+            live_engines.echo = options.echo
             factory = live_engines.for_scenario
         if options.reset_clinic and options.start_clinic:
             clinic_handle = await ensure_clinic(
@@ -1257,6 +1306,8 @@ async def run_suite(
                         f"no agent server at {agent_url} (GET /api/health failed); "
                         "start one with `duplex serve`"
                     )
+                if options.server_aec is not None:
+                    _require_server_aec(health_payload, options.server_aec)
                 agent_config_sha256 = _server_config_sha256(health_payload)
                 if agent_config_sha256 is None:
                     warnings.append(
@@ -1434,6 +1485,7 @@ async def _one_call(
             turn_source=turn_source,
             hearer=hearer,
             timeout_s=options.timeout_s,
+            echo=options.echo,
         )
         if demo is not None:
             # The computer behind the demo shows its numbers to nobody.
@@ -1446,6 +1498,8 @@ async def _one_call(
         engines_factory=engines_factory,
         engine_profile=options.engines,
         settings=settings,
+        echo=options.echo,
+        server_aec=options.server_aec,
     )
     # The limit for a whole call is the only one that isn't on the call's clock.
     call = await loop_caller.run_call(

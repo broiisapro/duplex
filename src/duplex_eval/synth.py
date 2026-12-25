@@ -79,8 +79,12 @@ DEFAULT_CACHE_DIR: Final = Path(".cache") / "duplex-eval" / "synth"
 DEFAULT_EXPORT_DIR: Final = (
     Path(__file__).resolve().parents[2] / "evals" / "fixtures" / "audio" / "ci"
 )
-#: Every committed export. ``full`` holds only what ``ci`` doesn't have.
-EXPORT_DIRS: Final = (DEFAULT_EXPORT_DIR, DEFAULT_EXPORT_DIR.parent / "full")
+#: Every committed export. ``full`` and ``fr`` hold only what ``ci`` doesn't have.
+EXPORT_DIRS: Final = (
+    DEFAULT_EXPORT_DIR,
+    DEFAULT_EXPORT_DIR.parent / "full",
+    DEFAULT_EXPORT_DIR.parent / "fr",
+)
 #: Manifest filename inside an export directory.
 MANIFEST_NAME: Final = "manifest.json"
 #: Fake caller voice timing: one 60 ms tone per word (the fake-TTS cadence).

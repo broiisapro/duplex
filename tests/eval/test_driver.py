@@ -35,7 +35,7 @@ from duplex_eval.driver import (
     ScenarioDriver,
     _RunState,
 )
-from duplex_eval.synth import FakeCallerSynth
+from duplex_eval.synth import CallerClip, CallerSynthError, FakeCallerSynth
 
 SESSION_ID = "driver-test"
 FRAME_NS = 20_000_000
@@ -302,9 +302,10 @@ async def run_call(
     clock: FakeClock,
     *,
     timeout_s: float = 60.0,
+    synth: FakeCallerSynth | None = None,
 ) -> Any:
     await channel.start()
-    driver = ScenarioDriver(scenario_obj, FakeCallerSynth(), clock, timeout_s=timeout_s)
+    driver = ScenarioDriver(scenario_obj, synth or FakeCallerSynth(), clock, timeout_s=timeout_s)
     task = asyncio.create_task(driver.run(channel))
     outcome = await pump(clock, task)
     await channel.close()
@@ -631,6 +632,23 @@ async def test_session_end_stops_the_call() -> None:
     outcome = await run_call(scen, channel, clock)
     assert outcome.ended_reason == "caller_goodbye"
     assert len(outcome.frames) <= 2
+
+
+async def test_a_broken_call_says_what_broke() -> None:
+    class NoVoice(FakeCallerSynth):
+        async def synthesize(self, text: str, voice: str) -> CallerClip:
+            try:
+                raise FileNotFoundError("no model file")
+            except FileNotFoundError as exc:
+                raise CallerSynthError("caller synthesis failed") from exc
+
+    clock = FakeClock()
+    channel = ScriptedChannel(clock, reply_delay_ms=100, reply_ms=300, disclose_ms=200)
+    outcome = await run_call(scenario({"say": "Hello."}), channel, clock, synth=NoVoice())
+    assert outcome.ended_reason == "error"
+    assert outcome.errors == [
+        "CallerSynthError: caller synthesis failed (FileNotFoundError: no model file)"
+    ]
 
 
 async def test_timeout_is_recorded_not_raised() -> None:

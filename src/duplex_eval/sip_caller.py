@@ -8,6 +8,10 @@ second, like on a real line.
 A phone line carries no events, and the scoring needs the agent's words and
 timings. So a listener that nobody sees joins the call's room and only reads
 the data channel. The latencies still come from the sound the phone received.
+
+``loss=0.05`` leaves out 5 % of the sound packets, picked by ``seed``, each way.
+Nothing on a phone line sends sound again, so to both ends that is the same as
+packets lost on the way. The messages that start and end the call get through.
 """
 
 from __future__ import annotations
@@ -129,9 +133,15 @@ class PhoneChannel:
         clock: Clock,
         host: str = "127.0.0.1",
         port: int = 5060,
+        loss: float = 0.0,
+        seed: int = 0,
     ) -> None:
         self._credentials = credentials
         self._clock = clock
+        self._loss = loss
+        # One for each direction, so that neither depends on the other's timing.
+        self._loses_out = np.random.default_rng([seed, 0])
+        self._loses_in = np.random.default_rng([seed, 1])
         self._server = (host, port)
         self._call_id = secrets.token_hex(16)
         self._tag = secrets.token_hex(4)
@@ -154,6 +164,8 @@ class PhoneChannel:
         self.session_id = ""
         self.dropped_audio_frames = 0
         self.lost_packets = 0
+        #: Left out on purpose (``loss``), of the caller's and of the agent's sound.
+        self.withheld = [0, 0]
         self.saw_the_start = False
 
     async def connect(self, *, timeout_s: float = 20.0) -> None:
@@ -193,6 +205,9 @@ class PhoneChannel:
         )
         self._sent += 1
         payload = mu_law_encode(_int16(self._out(frame.pcm.astype(np.float64))[::2]))
+        if self._loses_out.random() < self._loss:
+            self.withheld[0] += 1
+            return
         self._sound.sendto(packet + payload, self._media)
 
     async def send_event(self, event: ClientEvent) -> None:
@@ -301,6 +316,9 @@ class PhoneChannel:
 
     def _on_sound(self, packet: bytes) -> None:
         if len(packet) <= 12 or packet[1] & 0x7F != PAYLOAD_TYPE:
+            return
+        if self._loses_in.random() < self._loss:
+            self.withheld[1] += 1
             return
         sequence = int.from_bytes(packet[2:4], "big")
         if self._last_sequence is not None:
@@ -412,8 +430,12 @@ class SipCaller:
         clinic_base_url: str | None = None,
         host: str = "127.0.0.1",
         port: int = 5060,
+        loss: float = 0.0,
+        seed: int = 0,
     ) -> None:
         self._credentials = credentials
+        self._loss = loss
+        self._seed = seed
         self._clock = clock or MonotonicClock()
         self._clinic_base_url = clinic_base_url
         self._host = host
@@ -432,7 +454,12 @@ class SipCaller:
     ) -> CallRecord:
         """Call the clinic and return the call record."""
         channel = PhoneChannel(
-            self._credentials, clock=self._clock, host=self._host, port=self._port
+            self._credentials,
+            clock=self._clock,
+            host=self._host,
+            port=self._port,
+            loss=self._loss,
+            seed=self._seed,
         )
         try:
             await channel.connect()
@@ -452,9 +479,10 @@ class SipCaller:
             msg = "the listener was not in the room when the call started; its record has a gap"
             raise CallerError(msg)
         errors = []
-        if channel.lost_packets or channel.dropped_audio_frames:
+        lost = channel.lost_packets - channel.withheld[1]
+        if lost > 0 or channel.dropped_audio_frames:
             errors.append(
-                f"lost {channel.lost_packets} and dropped {channel.dropped_audio_frames} "
+                f"lost {lost} and dropped {channel.dropped_audio_frames} "
                 "packets of the agent's sound"
             )
         return await build_call_record(

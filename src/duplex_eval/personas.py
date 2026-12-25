@@ -196,6 +196,8 @@ class PersonaCaller:
 
     async def next_turn(self, context: TurnContext) -> PlannedTurn | None:
         """Generate the caller's next utterance, or ``None`` to hang up."""
+        if self._saw_end:
+            return None  # the last reply was the goodbye, and it has been answered
         heard = self._select_heard(context)
         if not heard:
             heard = "(silence)"
@@ -224,12 +226,13 @@ class PersonaCaller:
             if isinstance(event, TextDelta)
         ]
         text = _clean_reply("".join(parts))
-        if not text:
-            return None
         if _is_end_call(text):
             self._saw_end = True
             return None
-        return text
+        # "Yes, book that. END_CALL": the caller still says the sentence.
+        said, *end = _END_TOKEN_RE.split(text, maxsplit=1)
+        self._saw_end = bool(end)
+        return said.strip() or None
 
 
 def _clean_reply(text: str) -> str:
@@ -247,6 +250,8 @@ def _clean_reply(text: str) -> str:
     return cleaned
 
 
+#: The token as such; "end call" in small letters can be part of a sentence.
+_END_TOKEN_RE: Final = re.compile(r"\bend_call\b|\bEND[_ ]CALL\b")
 _END_WORDS_RE: Final = re.compile(r"[^A-Za-z ]+")
 _END_SPACE_RE: Final = re.compile(r"\s+")
 
