@@ -132,6 +132,28 @@ async def test_end_call_variants_stop_the_persona() -> None:
         assert persona.transcript == []
 
 
+async def test_the_end_token_after_a_sentence_is_not_said() -> None:
+    """The caller says the sentence, hears the answer to it, and hangs up."""
+
+    def persona_saying(text: str) -> PersonaCaller:
+        script = [TextDelta(text=text), Done(usage={}, finish_reason="stop")]
+        return PersonaCaller(PERSONA, ScriptedProvider([script]), None, None, hears="text")
+
+    persona = persona_saying("Yes, book that. Thank you. END_CALL")
+    turn = await persona.next_turn(contexts()[0])
+    assert turn is not None
+    assert turn.text == "Yes, book that. Thank you."
+    # There is no second script: hanging up doesn't ask the model again.
+    assert await persona.next_turn(contexts()[1]) is None
+    assert persona.transcript == ["Yes, book that. Thank you."]
+
+    persona = persona_saying("Please end call reminders for me.")
+    turn = await persona.next_turn(contexts()[0])
+    assert turn is not None
+    assert turn.text == "Please end call reminders for me."
+    assert not persona.saw_end
+
+
 async def test_audio_mode_needs_asr_and_hearing_transcribes() -> None:
     with pytest.raises(ValueError, match="needs an ASR engine"):
         PersonaCaller(PERSONA, ScriptedProvider([]), None, None, hears="audio")
