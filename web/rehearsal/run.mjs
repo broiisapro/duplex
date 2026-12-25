@@ -98,7 +98,7 @@ try {
     const v = await Visitor.open("kim"); await v.ready(); say("KILL the host"); await kill(host, "SIGKILL"); say("page says offline after", await v.until("#demo-state", /Offline/, 130), "s"); await v.shot("G1-offline"); await startHost(); await v.until("#demo-state", /Live now/, 40);
   });
   await part("H", "the host is stopped with Ctrl-C during a call", async () => {
-    const v = await Visitor.open("lea"); await v.call(); await v.until("#call-status", /On the call/); await sleep(6000); say("Ctrl-C"); await kill(host, "SIGINT"); await sleep(6000); await v.shot("H1-host-stopped"); say("lea reads:", await v.text("#call-status")); await startHost(); await free();
+    const v = await Visitor.open("lea"); await v.call(); await v.until("#call-status", /On the call/); await sleep(6000); say("Ctrl-C"); await kill(host, "SIGINT"); await sleep(6000); await v.shot("H1-host-stopped"); say("lea reads:", await v.text("#call-status")); const st = await (await fetch(`${WORKER}/status`)).json(); say("Worker says", JSON.stringify(st), "; page says offline after", await v.until("#demo-state", /Offline/, 60), "more s"); await startHost(); await free();
   });
   await part("I", "midnight during a call", async () => {
     const now = new Date(); const midnight = new Date(now).setUTCHours(24, 0, 0, 0); shift = midnight - Date.now() - 75_000; await kill(worker); await startWorker(); await sleep(2000); const mid = midnight - shift; say("midnight in", (mid - Date.now()) / 1000, "s");
