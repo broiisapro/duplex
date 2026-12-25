@@ -65,6 +65,7 @@ from duplex.agent.danger import is_no_answer_yet, without_asking_back
 from duplex.agent.history import History
 from duplex.agent.playback import Playback
 from duplex.agent.ports import (
+    DangerQuestionPort,
     EndOfTurnPort,
     EndpointerPort,
     Multilingual,
@@ -145,6 +146,15 @@ logger = logging.getLogger(__name__)
 OUTBOX_CAPACITY: Final = 256
 #: How long a closing session waits for its last messages to be sent.
 LAST_MESSAGES_MS: Final = 200
+#: The model itself tells the caller to get help. The first sentence often only
+#: says that it's an emergency, and the number comes in the next one.
+_EMERGENCY_ADVICE: Final = re.compile(
+    r"\b(?:911|nine one one|hang up|raccrochez|medical emergency|urgence médicale"
+    r"|(?:sounds like|this is|it's) an emergency|c'est une urgence)\b",
+    re.IGNORECASE,
+)
+#: "If this is an emergency, call 911" leaves open whether it is one.
+_ONLY_IF: Final = re.compile(r"\b(?:if|unless|in case|si|au cas)\b|\bs'il", re.IGNORECASE)
 ASR_QUEUE_CAPACITY: Final = 16
 EOT_QUEUE_CAPACITY: Final = 16
 CLIENT_QUEUE_CAPACITY: Final = 16
@@ -251,6 +261,11 @@ class _NoAnswer:
 
 
 @dataclass(frozen=True, slots=True)
+class _DangerSuspected:
+    """Control event: the model sees danger in what the caller said."""
+
+
+@dataclass(frozen=True, slots=True)
 class _BargeInDeadline:
     """Control event: the decision deadline of the current pause passed."""
 
@@ -297,6 +312,7 @@ class AgentSession:
         slow_tools: frozenset[str] | None = None,
         on_recording_changed: Callable[[bool], None] | None = None,
         engines: Mapping[str, str] | None = None,
+        danger_question: DangerQuestionPort | None = None,
     ) -> None:
         self._transport = transport
         self._vad = vad
@@ -417,6 +433,14 @@ class AgentSession:
         #: Runs while the question about danger is open, and ends the wait.
         self._danger_task: asyncio.Task[None] | None = None
         self._danger_question = ""
+        #: Judges what the caller says beside the reply, if there is a model for it.
+        self._judge = danger_question
+        self._judge_cancel = CancelToken()
+        self._judging: set[asyncio.Task[None]] = set()
+        #: What the caller said that the model hasn't been asked about yet.
+        self._unjudged = ""
+        #: The model sees danger, and the caller still has to be asked about it.
+        self._danger_suspected = False
         self._may_ask_again = False  # it's asked twice at most
         #: Turns whose first TTS frame has already been marked (one per turn).
         self._tts_marked: set[int] = set()
@@ -713,6 +737,8 @@ class AgentSession:
             await self._on_stuck_turn(item)
         elif isinstance(item, _NoAnswer):
             await self._on_no_answer()
+        elif isinstance(item, _DangerSuspected):
+            await self._ask_if_suspected()
 
     async def _on_frame(self, frame: AudioFrame) -> None:
         await self._caller_joined(via_hello=False)
@@ -1197,6 +1223,7 @@ class AgentSession:
             self._drop_early()
             final = await self._discard_transcript()
             if final is None or not self._still_counts(eot, final.text):
+                await self._ask_if_suspected()
                 return
         if self._turn_task is not None and not self._turn_task.done():
             await self._interrupt_active_turn("superseded")
@@ -1307,10 +1334,14 @@ class AgentSession:
                 return
             # The answer decides alone: "No, there's no emergency." is a no.
             kind = None if nobody else "emergency"
-        elif kind == "emergency" and not self._emergency and emergency_is_over(text):
+        elif not self._emergency and (
+            emergency_is_over(text) if kind == "emergency" else self._danger_suspected
+        ):
             self._may_ask_again = True
             await self._ask_about_danger(turn_id)
             return
+        else:
+            self._unjudged = f"{self._unjudged} {text}".strip()
         if kind is not None:
             self._emit(
                 GuardrailEvent(
@@ -1321,6 +1352,7 @@ class AgentSession:
             )
         self._emergency = self._emergency or kind == "emergency"
         if self._emergency:
+            self._unjudged = ""
             # No LLM: the emergency script is spoken verbatim and the call ends.
             await self._start_turn(turn_id, fixed_text=self._texts.emergency, end_call_after=True)
             return
@@ -1328,10 +1360,61 @@ class AgentSession:
         no_words = not text.strip()
         await self._start_turn(turn_id, fixed_text=self._texts.no_reply if no_words else None)
 
-    async def _ask_about_danger(self, turn_id: int) -> None:
+    def _ask_the_model(self) -> None:
+        """Let the model judge what the caller said, once the reply has begun.
+
+        The local model does one thing at a time. Asked earlier, it would hold up
+        the reply's first word; words that were never asked about because the
+        caller went on are asked about together with the next ones.
+        """
+        said, self._unjudged = self._unjudged, ""
+        if self._judge is None or not said or self._closing_event.is_set():
+            return
+        task = asyncio.create_task(self._wait_for_the_judgement(self._judge, said))
+        self._judging.add(task)
+        task.add_done_callback(self._judging.discard)
+
+    async def _wait_for_the_judgement(self, judge: DangerQuestionPort, said: str) -> None:
+        try:
+            danger = await judge.ask(said, self._judge_cancel, language=self._language)
+        except Exception:
+            logger.exception("session %s: the model could not judge a turn", self.session_id)
+            return
+        if danger and not self._emergency and self._danger_task is None:
+            self._danger_suspected = True
+            await self._ctl_q.put(_DangerSuspected())
+
+    async def _ask_if_suspected(self) -> None:
+        """Ask the caller about danger, as soon as it can be done.
+
+        While the caller speaks, the end of their turn brings the question. A
+        reply after a confirmed change is heard first: the caller has to know
+        that they are booked. A reply that already tells them to get help gives
+        way to the emergency text, which is always complete, and ends the call.
+        """
+        if not self._danger_suspected or self._closing_event.is_set():
+            return
+        if self._bargein is not None or self._endpointer.in_turn:
+            return
+        reply = self._history.previous_agent_text_played()
+        if self._turn_task is not None and not self._turn_task.done():
+            reply = self._history.current_text()
+            advice = _EMERGENCY_ADVICE.search(reply) is not None
+            if self._confirmed_in_turn or (advice and _ONLY_IF.search(reply)):
+                return  # asked when it has finished
+            await self._interrupt_active_turn("danger")
+        if _EMERGENCY_ADVICE.search(reply) and not _ONLY_IF.search(reply):
+            await self._end_with_the_emergency_text()
+            return
+        self._may_ask_again = True
+        await self._ask_about_danger(self._machine.turn_id, second_try=True)
+
+    async def _ask_about_danger(self, turn_id: int, *, second_try: bool = False) -> None:
         logger.info("session %s: asking whether anyone is in danger", self.session_id)
+        self._danger_suspected = False
+        self._unjudged = ""
         self._danger_question = self._texts.danger_question
-        await self._start_turn(turn_id, fixed_text=self._danger_question)
+        await self._start_turn(turn_id, fixed_text=self._danger_question, second_try=second_try)
         self._start_waiting_for_the_answer()
 
     def _heard_the_danger_question(self) -> bool:
@@ -1358,9 +1441,14 @@ class AgentSession:
             self._start_waiting_for_the_answer()
             return
         self._danger_task = None
+        logger.info("session %s: nobody answered; treating it as an emergency", self.session_id)
+        await self._end_with_the_emergency_text()
+
+    async def _end_with_the_emergency_text(self) -> None:
+        """Say it in the turn that was already answered, and end the call."""
+        self._danger_suspected = False
         self._emergency = True
         turn_id = self._machine.turn_id
-        logger.info("session %s: nobody answered; treating it as an emergency", self.session_id)
         self._emit(
             GuardrailEvent(session_id=self.session_id, seq=self._next_seq(), kind="emergency")
         )
@@ -1648,12 +1736,13 @@ class AgentSession:
 
     def _tts_frames(self, turn_id: int, text: str) -> AsyncIterator[AudioFrame]:
         """Synthesize ``text``, marking the turn's first produced TTS frame."""
+        frames = self._tts.synthesize(text, self._voice, self._require_cancel())
         return self._mark_first_tts_frame(
-            turn_id, self._tts.synthesize(text, self._voice, self._require_cancel())
+            turn_id, frames, begins_reply=text != self._texts.filler and self._fixed_text is None
         )
 
     async def _mark_first_tts_frame(
-        self, turn_id: int, frames: AsyncIterator[AudioFrame]
+        self, turn_id: int, frames: AsyncIterator[AudioFrame], *, begins_reply: bool
     ) -> AsyncIterator[AudioFrame]:
         """Pass every TTS frame through, marking the first one of the turn."""
         try:
@@ -1662,6 +1751,8 @@ class AgentSession:
                     self._tts_marked.add(turn_id)
                     self._tracer.mark("tts_first_audio", turn_id, self._clock.now_ns())
                 yield frame
+                if begins_reply:
+                    self._ask_the_model()
         finally:
             # Playback may close this wrapper early on cancel; close the engine's
             # producer too, exactly as it did before the wrapper existed.
@@ -1809,6 +1900,9 @@ class AgentSession:
         if not interrupted:
             self._pauses_for_nothing = 0
             self._agent_finished_ns = self._clock.now_ns()
+            self._ask_the_model()  # if the reply had no words
+            if self._danger_suspected:
+                self._post(self._ctl_q, _DangerSuspected(), "dropped_control")
         self._stop_watching()
         if interrupted and self._machine.state in ("thinking", "speaking", "paused"):
             self._machine.handle("bargein_confirmed", self._clock.now_ns())
@@ -1968,6 +2062,11 @@ class AgentSession:
         self._drop_early()
         if self._danger_task is not None:
             self._danger_task.cancel()
+        self._judge_cancel.set()
+        for judgement in list(self._judging):
+            judgement.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await judgement
         cancel = self._turn_cancel
         if cancel is not None:
             cancel.set()

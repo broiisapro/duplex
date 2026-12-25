@@ -26,6 +26,7 @@ from typing import Any, Literal, Protocol, Self, runtime_checkable
 import numpy as np
 from numpy.typing import NDArray
 
+from duplex.core.cancel import CancelToken
 from duplex.core.types import AudioFrame, ToolSpec, VADEvent
 from duplex.tools.policy import ConfirmedChange
 
@@ -93,6 +94,12 @@ class PolicyDecisionPort(Protocol):
     def code(self) -> str | None: ...
     @property
     def message(self) -> str | None: ...
+
+
+class DangerQuestionPort(Protocol):
+    """The question to the model whether what a caller says tells of danger."""
+
+    async def ask(self, said: str, cancel: CancelToken, *, language: str = "en") -> bool: ...
 
 
 class ToolPolicyPort(Protocol):

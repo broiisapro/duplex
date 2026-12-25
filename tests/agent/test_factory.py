@@ -8,6 +8,7 @@ profile is one ``mlx``-marked load/build/close smoke test.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -15,13 +16,14 @@ from typing import Any
 import pytest
 
 from duplex.agent import factory
-from duplex.agent.factory import EngineSet, build_session, load_engines
+from duplex.agent.factory import EngineProfile, EngineSet, build_session, load_engines
 from duplex.agent.ports import NullTracer
 from duplex.core.clock import FakeClock
 from duplex.core.config import Settings
 from duplex.core.types import ASREvent
+from duplex.llm.danger import make_danger_question
 from duplex.llm.recorded import RecordedProvider
-from duplex.testing.fakes import FakeASR, FakeASRStream, FakeTransport, FakeTTS
+from duplex.testing.fakes import FakeASR, FakeASRStream, FakeTransport, FakeTTS, ScriptedProvider
 from duplex.testing.fixtures import silence_frames
 from duplex.transport.loopback import loopback_pair
 
@@ -156,6 +158,56 @@ async def test_the_real_profile_has_used_every_model_before_the_first_call(
     engines = await load_engines(Settings(), "real", env={})
     await engines.aclose()
     assert sorted(used) == ["asr", "llm", "tts"]
+
+
+@pytest.mark.parametrize(
+    ("profile", "provider", "env", "judged"),
+    [
+        ("real", "mlx", {}, True),
+        ("real", "mlx", {"DUPLEX_DANGER_QUESTION": "0"}, False),
+        ("real", "openai_compat", {}, False),
+        ("fake", "mlx", {}, False),
+    ],
+)
+async def test_only_the_local_model_judges_what_callers_say(
+    monkeypatch: pytest.MonkeyPatch,
+    profile: EngineProfile,
+    provider: str,
+    env: dict[str, str],
+    judged: bool,
+) -> None:
+    class Voice(FakeTTS):
+        async def warm_up(self) -> None:
+            pass
+
+        async def aclose(self) -> None:
+            pass
+
+    async def warm_up_llm(*_args: Any) -> None:
+        pass
+
+    monkeypatch.setattr(factory, "_real_asr", lambda *_args: FakeASR([""]))
+    monkeypatch.setattr(factory, "KokoroTTS", Voice)
+    monkeypatch.setattr(factory, "_warm_up_llm", warm_up_llm)
+    monkeypatch.setattr(factory, "make_provider", lambda *_args, **_kwargs: ScriptedProvider([]))
+    used: list[str] = []
+
+    def question(settings: Settings, *, model: str, env: Mapping[str, str]) -> Any:
+        used.append(model)
+        return make_danger_question(settings, model=model, env=env)
+
+    monkeypatch.setattr(factory, "make_danger_question", question)
+    settings = Settings().model_copy(update={"llm_provider": provider})
+    engines = await load_engines(settings, profile, env=env)
+    clock = FakeClock()
+    transport, _caller = loopback_pair(clock, session_id="judged")
+    session = build_session(
+        engines, transport, session_id="judged", clock=clock, tracer=NullTracer()
+    )
+    await engines.aclose()
+    assert (session._judge is not None) is judged
+    # Another model would be loaded beside the one the conversation uses.
+    assert used == [engines.config.llm.model] * (profile == "real")
 
 
 @pytest.mark.mlx

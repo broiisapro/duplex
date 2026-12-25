@@ -35,13 +35,14 @@ import os
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import partial
 from pathlib import Path
 from typing import Any, Final, Literal
 
 import numpy as np
 
 from duplex.agent.config import SessionConfig
-from duplex.agent.ports import Tracer
+from duplex.agent.ports import DangerQuestionPort, Tracer
 from duplex.agent.session import AgentSession
 from duplex.agent.settings_file import AgentFileConfig, load_agent_config
 from duplex.asr.parakeet import ParakeetASR
@@ -60,6 +61,7 @@ from duplex.core.protocols import (
     VADEngine,
 )
 from duplex.core.types import AudioFrame, Message
+from duplex.llm.danger import make_danger_question
 from duplex.llm.factory import DEFAULT_SAMPLING, make_provider
 from duplex.llm.mlx_local import MLXLocalProvider
 from duplex.llm.recorded import RecordedProvider
@@ -102,6 +104,11 @@ class FakeScripts:
     llm_fixtures_dir: str | None = None
 
 
+def _no_danger_question() -> DangerQuestionPort | None:
+    """Scripted and recorded models only know the conversation itself."""
+    return None
+
+
 @dataclass
 class EngineSet:
     """The process-wide engines shared by every session."""
@@ -117,6 +124,7 @@ class EngineSet:
     endpointer_config: EndpointerConfig
     session_config: SessionConfig
     config: AgentFileConfig = field(default_factory=AgentFileConfig)
+    danger_factory: Callable[[], DangerQuestionPort | None] = _no_danger_question
     _closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
 
     async def aclose(self) -> None:
@@ -195,6 +203,7 @@ async def load_engines(
     tools = _clinic_client(settings, clinic_url)
     closers.append(tools.aclose)
 
+    danger_factory: Callable[[], DangerQuestionPort | None] = _no_danger_question
     asr: StreamingASR
     tts: TTSEngine
     if profile == "real":
@@ -204,6 +213,7 @@ async def load_engines(
         await tts.warm_up()
         closers.append(tts.aclose)
         llm_factory = _real_llm_factory(settings, file, values)
+        danger_factory = partial(make_danger_question, settings, model=file.llm.model, env=values)
         if settings.llm_provider == "mlx":
             await _warm_up_llm(settings, file)
         names = _real_names(settings, file)
@@ -231,6 +241,7 @@ async def load_engines(
         endpointer_config=file.endpointer,
         session_config=file.session,
         config=file,
+        danger_factory=danger_factory,
         _closers=closers,
     )
 
@@ -263,6 +274,7 @@ def build_session(
         tracer,
         on_recording_changed=on_recording_changed,
         engines=engines.names,
+        danger_question=engines.danger_factory(),
     )
 
 
