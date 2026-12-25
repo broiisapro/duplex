@@ -23,6 +23,7 @@ ENGLISH = [
     "It's on Rue de la Montagne.",
     "In English, please.",
     "Call an ambulance!",
+    "Help, he's choking!",
 ]
 FRENCH = [
     "Bonjour, je voudrais prendre un rendez-vous mardi.",
