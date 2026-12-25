@@ -796,3 +796,23 @@ async def test_a_move_takes_a_dictated_reference(november: ClinicClient) -> None
     found = await november.call("find_slots", {**search, "moving_booking_id": "bk_seed0001"})
     assert found["cancellation"]["booking_id"] == "bk_seed_0001"
     assert "bk_seed0001" not in found["next_step"]
+
+
+async def test_a_booking_that_was_looked_up_says_how_to_cancel_or_move_it(
+    november: ClinicClient,
+) -> None:
+    """Left to itself, the model asks "Shall I cancel it?", and the yes confirms nothing."""
+    booking = await november.call("get_booking", {"booking_id": "bk_seed0001"})
+    next_step = booking["next_step"]
+    assert "propose_cancellation with booking_id bk_seed_0001" in next_step
+    assert "moving_booking_id bk_seed_0001" in next_step
+    assert "before you say anything" in next_step
+
+
+async def test_a_cancelled_booking_has_nothing_left_to_cancel(november: ClinicClient) -> None:
+    asked = await november.call("propose_cancellation", {"booking_id": "bk_seed_0001"})
+    ids = {"booking_id": "bk_seed_0001", "proposal_id": asked["proposal_id"]}
+    await november.call("confirm_cancellation", ids)
+    booking = await november.call("get_booking", {"booking_id": "bk_seed_0001"})
+    assert booking["status"] == "cancelled"
+    assert "next_step" not in booking

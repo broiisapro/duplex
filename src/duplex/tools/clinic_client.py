@@ -109,6 +109,13 @@ _READ_THE_MOVE: Final = (
     "a clear yes, call confirm_booking with proposal_id {new}, then confirm_cancellation with "
     "booking_id {booking_id} and proposal_id {old}."
 )
+#: Left to itself, the model asks "Shall I cancel it?" without a proposal, and the
+#: caller's yes then has nothing to confirm.
+_FOUND: Final = (
+    "If the caller wants to cancel this booking, call propose_cancellation with booking_id "
+    "{booking_id} now, before you say anything. If they want to move it and named a day, call "
+    "find_slots with moving_booking_id {booking_id} now. Otherwise answer what they asked."
+)
 #: The local model makes up a booking id when a caller cancels before anything is booked.
 _NOTHING_TO_CANCEL: Final = (
     "If confirm_booking has not run in this call, nothing is booked: say that nothing is booked "
@@ -181,7 +188,7 @@ class ClinicClient:
             "find_slots": self._find_slots,
             "propose_booking": self._propose_booking,
             "confirm_booking": self._confirm_booking,
-            "get_booking": self._get_booking,
+            "get_booking": self._look_up,
             "propose_cancellation": self._propose_cancellation,
             "confirm_cancellation": self._confirm_cancellation,
             "clinic_faq": self._clinic_faq,
@@ -483,6 +490,13 @@ class ClinicClient:
                 with contextlib.suppress(ToolError):
                     return _as_object(await self._request("GET", f"/bookings/{spelling}"))
             raise
+
+    async def _look_up(self, args: dict[str, Any]) -> dict[str, Any]:
+        """The booking for the model, with what to do if the caller wants to change it."""
+        booking = await self._get_booking(args)
+        if booking["status"] == "cancelled":
+            return booking
+        return {**booking, "next_step": _FOUND.format(booking_id=booking["booking_id"])}
 
     async def _booking_id(self, args: dict[str, Any], tool: str) -> str:
         """The booking's id as the clinic writes it, or as it was given if nobody knows it."""
