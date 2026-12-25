@@ -25,6 +25,7 @@ from typer.testing import CliRunner
 
 import duplex_eval.runner as runner_module
 from duplex.agent.prompts import system_prompt
+from duplex.core.config import Settings
 from duplex.core.types import AudioFrame, Done, SpeechStart, TextDelta
 from duplex.llm.factory import DEFAULT_SAMPLING
 from duplex.llm.recorded import RecordingProvider
@@ -39,6 +40,7 @@ from duplex_eval.loopback_caller import (
     LoopbackEngines,
     SlowClock,
     fake_engines_for,
+    load_live_engines,
 )
 from duplex_eval.runner import (
     DEFAULT_EXPORT_DIR,
@@ -216,6 +218,42 @@ async def test_live_engines_are_real_except_for_the_script(tmp_path: Path) -> No
         await second.aclose()
     finally:
         await live.aclose()
+
+
+async def test_the_model_is_prepared_with_the_start_of_a_real_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model keeps what it has read only for a prompt that begins the same way."""
+    prepared: list[ScriptedProvider] = []
+
+    def local_model(**_settings: Any) -> ScriptedProvider:
+        prepared.append(_answers())
+        return prepared[-1]
+
+    monkeypatch.setattr("duplex.llm.mlx_local.MLXLocalProvider", local_model)
+    live = await load_live_engines(
+        Settings.from_env(), clinic_url=_free_url(), clinic_today="2026-11-02"
+    )
+    await live.aclose()
+    called = _answers()
+    await run_suite(
+        RunOptions(
+            suite="smoke",
+            only=("faq_hours",),
+            llm="mlx",
+            transport="loopback",
+            out=tmp_path / "call",
+            clinic_url=_free_url(),
+        ),
+        synth=CallerSynth(None, tmp_path / "synth", export_dir=DEFAULT_EXPORT_DIR),
+        live_llm_factory=lambda: called,
+    )
+    [(opening, opening_tools)] = prepared[0].requests
+    request, tools = called.requests[0]
+    assert [message.role for message in request] == ["system", "assistant", "user"]
+    assert opening[:-1] == request[:-1]
+    assert opening[-1].role == "user"
+    assert list(opening_tools) == list(tools)
 
 
 async def test_the_echo_scenario_leaks_speech_that_voice_detection_hears() -> None:

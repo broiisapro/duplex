@@ -466,7 +466,7 @@ async def load_live_engines(
     first call pays neither for the loading nor for reading them.
     """
     from duplex.agent.factory import load_engines
-    from duplex.agent.prompts import system_prompt
+    from duplex.agent.prompts import fixed_texts, system_prompt
     from duplex.llm.factory import make_provider
     from duplex.llm.mlx_local import MLXLocalProvider
 
@@ -490,8 +490,11 @@ async def load_live_engines(
     }
     try:
         if llm_factory is None:
+            # With the greeting, as in a call: what the model has read is only
+            # kept for a prompt that begins with the same words.
             opening = [
                 Message(role="system", content=system_prompt(clinic_today)),
+                Message(role="assistant", content=fixed_texts("en").disclosure),
                 Message(role="user", content="Hello"),
             ]
             async for _event in local_model(max_tokens=8).stream(
