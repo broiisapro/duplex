@@ -145,6 +145,9 @@ logger = logging.getLogger(__name__)
 OUTBOX_CAPACITY: Final = 256
 #: How long a closing session waits for its last messages to be sent.
 LAST_MESSAGES_MS: Final = 200
+#: Nobody can have answered what they heard for less than this. It takes a person
+#: about 200 ms to react, and the agent about 100 ms to notice that they speak.
+NOTHING_HEARD_MS: Final = 300
 ASR_QUEUE_CAPACITY: Final = 16
 EOT_QUEUE_CAPACITY: Final = 16
 CLIENT_QUEUE_CAPACITY: Final = 16
@@ -1826,7 +1829,7 @@ class AgentSession:
         """Close the history turn and return what the caller heard of it."""
         played = self._playback.played_text(turn_id)
         if self._history.in_assistant_turn:
-            silent = not any(chunk.played_samples for chunk in self._playback.stats(turn_id))
+            silent = self._playback.heard_ms(turn_id) < NOTHING_HEARD_MS
             self._history.commit_assistant_turn(played, interrupted=interrupted, silent=silent)
         self._playback.forget(turn_id)
         greeting = self._texts.disclosure

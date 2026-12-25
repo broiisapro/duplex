@@ -58,6 +58,8 @@ logger = logging.getLogger(__name__)
 #: Outbound frames are exactly 480 samples at 24 kHz, so 20 ms of audio.
 FRAME_SAMPLES: Final = 480
 FRAME_NS: Final = 20_000_000
+#: All agent audio is 24 kHz.
+SAMPLES_PER_MS: Final = 24
 #: Default playback lookahead (PRD section 5).
 DEFAULT_LOOKAHEAD_MS: Final = 200
 #: Default bound on registered chunks (the LLM-to-TTS chunk queue, PRD section 5).
@@ -381,6 +383,10 @@ class Playback:
             )
             for chunk in self._turns.get(turn_id, ())
         ]
+
+    def heard_ms(self, turn_id: int) -> float:
+        """How much of the turn has been played, in milliseconds."""
+        return sum(chunk.played_samples for chunk in self.stats(turn_id)) / SAMPLES_PER_MS
 
     def unheard_ms(self, turn_id: int) -> float | None:
         """How much of the submitted audio is still to be heard.

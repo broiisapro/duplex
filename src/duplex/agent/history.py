@@ -202,8 +202,9 @@ class History:
         ``played_text`` must be the full text (the session passes what the
         playback reported). For ``interrupted=True`` only the played prefix is
         kept; tool calls and their results are kept either way. ``silent`` says
-        that not one sample was played, which ``played_text`` can't tell: it is
-        also empty when the caller heard part of a first word.
+        that too little was played for the caller to have answered it, which
+        ``played_text`` can't tell: it is also empty when the caller heard most of
+        a long first word.
         """
         events = self._require_open()
         committed = self._render(events, played_text=played_text, interrupted=interrupted)

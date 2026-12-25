@@ -1,8 +1,8 @@
 """A yes that the caller says in two parts, with a silent agent turn in between.
 
 "Tuesday at two works." … "Yes, please." can arrive as two turns when the caller
-pauses. The agent's turn in between is cut off before it makes a sound, so to
-the caller it never happened. The yes then still answers the read-back, but only
+pauses. The agent's turn in between is cut off before it makes a sound, or within
+the first tenths of a second, so to the caller it never happened. The yes then still answers the read-back, but only
 if everything said since then is, taken together, a clear yes to it.
 """
 
@@ -39,6 +39,8 @@ from duplex.tools.policy import ToolPolicy
 
 ASK = "I'd like an initial assessment next Tuesday at two o'clock."
 YES = "Yes, please."
+#: Most of "One moment" was heard.
+FILLER_HEARD_MS = 400
 UP_TO_THE_READ_BACK = BOOK_TUESDAY_AT_TWO[:3]
 DONE = say("You're all set for Tuesday at two.")
 
@@ -67,10 +69,14 @@ async def split_answer(
     parts: Sequence[str],
     model: Sequence[Step],
     *,
-    after_filler: bool = False,
+    heard_ms: int = 0,
     wait: timedelta = timedelta(0),
 ) -> Call:
-    """Read back Tuesday at two, then say ``parts`` without waiting for an answer."""
+    """Read back Tuesday at two, then say ``parts`` without waiting for an answer.
+
+    With ``heard_ms`` the agent has spoken for that long when the next part begins.
+    It goes on for a little longer, until it notices the caller.
+    """
     now = [datetime(2026, 11, 2, 14, tzinfo=UTC)]
     app = create_app(seed=1234, today=TODAY, admin=True, clock=lambda: now[0])
     async with httpx.AsyncClient(
@@ -102,11 +108,9 @@ async def split_answer(
                         lambda: session.turn_task is None or session.turn_task.done(),
                         max_steps=2000,
                     )
-                elif after_filler:
+                elif heard_ms:
                     await harness.run_until(
-                        lambda turn=turn: any(
-                            c.played_samples for c in harness.playback.stats(turn)
-                        )
+                        lambda turn=turn: harness.playback.heard_ms(turn) >= heard_ms
                     )
                 else:
                     assert session.state == "thinking"
@@ -166,15 +170,52 @@ async def test_a_yes_after_the_filler_does_not_book(make_harness: Callable[..., 
         make_harness,
         ["Tuesday at two works.", YES],
         [*UP_TO_THE_READ_BACK, find("tuesday"), stuck, confirm_booking, say("One moment.")],
-        after_filler=True,
+        heard_ms=FILLER_HEARD_MS,
     )
     assert done.guardrails == ["blocked"]
     assert done.held("booked") == []
 
 
+async def test_a_yes_over_the_agents_first_sound_books(make_harness: Callable[..., Any]) -> None:
+    """The caller went on by themselves: nobody answers a tenth of a word."""
+    done = await split_answer(
+        make_harness,
+        ["Tuesday at two works.", YES],
+        [*UP_TO_THE_READ_BACK, say("Which one shall I book?"), confirm_booking, DONE],
+        heard_ms=80,
+    )
+    assert done.held("booked") == ["2026-11-03T14:00"]
+    assert done.guardrails == []
+
+
+async def test_a_yes_to_words_that_were_heard_answers_those(
+    make_harness: Callable[..., Any],
+) -> None:
+    done = await split_answer(
+        make_harness,
+        ["Tuesday at two works.", YES],
+        [*UP_TO_THE_READ_BACK, say("Anything else today?"), confirm_booking, say("One moment.")],
+        heard_ms=FILLER_HEARD_MS,
+    )
+    assert done.held("booked") == []
+    assert done.guardrails == ["blocked"]
+
+
+async def test_a_no_before_the_agents_first_sound_counts(make_harness: Callable[..., Any]) -> None:
+    done = await split_answer(
+        make_harness,
+        ["No, not Tuesday.", YES],
+        [*UP_TO_THE_READ_BACK, say("Which day?"), confirm_booking, say("One moment.")],
+        heard_ms=80,
+    )
+    assert done.held("booked") == []
+    assert done.guardrails == ["blocked"]
+
+
+@pytest.mark.parametrize("heard_ms", [80, FILLER_HEARD_MS])
 @pytest.mark.parametrize("which", ["the older proposal", "the newer proposal"])
 async def test_a_newer_proposal_in_between_needs_its_own_read_back(
-    make_harness: Callable[..., Any], which: str
+    make_harness: Callable[..., Any], which: str, heard_ms: int
 ) -> None:
     def confirm(messages: list[Message]) -> list[LLMEvent]:
         ids = [item["proposal_id"] for item in results(messages) if "proposal_id" in item]
@@ -187,7 +228,7 @@ async def test_a_newer_proposal_in_between_needs_its_own_read_back(
         make_harness,
         ["Tuesday at two works.", YES],
         [*UP_TO_THE_READ_BACK, propose_at("T14:00"), stuck, confirm, say("One moment.")],
-        after_filler=True,  # proposing is slow, so it always comes with the filler
+        heard_ms=heard_ms,  # proposing is slow, so it always comes with the filler
     )
     assert done.guardrails == ["blocked"]
     assert done.held("booked") == []
