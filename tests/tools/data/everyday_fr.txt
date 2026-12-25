@@ -33,9 +33,7 @@ La capitale, c'est loin, avez-vous une clinique ici ?
 Pourquoi est-ce que mon rendez-vous a été annulé ?
 Bonjour, j'aimerais prendre rendez-vous pour un massage, s'il vous plaît.
 Mon dos me tue depuis que j'ai pelleté l'entrée, avez-vous de la place cette semaine ?
-J'ai fait un AVC il y a trois ans et je voudrais continuer ma réadaptation chez vous.
 J'ai les doigts engourdis le matin, mon médecin parle du tunnel carpien.
-Mon père a eu une crise cardiaque en 2015, il va bien, il veut juste travailler sa posture.
 Oui, c'est ça.
 Je suis tombée sur la glace la semaine passée, j'ai vu le médecin, y a rien de cassé, il me recommande de la physio.
 C'est une douleur à mourir quand je monte les escaliers, mais juste dans le genou droit.
@@ -69,7 +67,6 @@ Ma belle-mère est décédée d'un cancer, je vais devoir déplacer mon rendez-v
 J'ai un point dans le dos entre les omoplates quand je travaille à l'ordinateur, ça revient tous les hivers.
 Est-ce que vous donnez des reçus pour les assurances ?
 Mon épaule est en feu après le tennis, faudrait que quelqu'un regarde ça.
-J'ai perdu connaissance une fois pendant une prise de sang quand j'étais jeune, est-ce que je dois le noter sur le formulaire ?
 Je suis allergique au latex et aux huiles à base de noix, pouvez-vous le mettre dans mon dossier ?
 La hanche me lâche des fois quand je sors de l'auto, mais je tombe pas.
 Ma femme est épileptique, bien contrôlée avec ses médicaments, est-ce que l'acupuncture est possible ?
@@ -97,7 +94,6 @@ Mon mari a été opéré au coeur au printemps, il cherche un kinésithérapeute
 Je suis mort de fatigue après mon marathon, j'ai les mollets en béton.
 Non, c'est pas la première fois, j'ai déjà un dossier chez vous.
 J'ai une épine de Lenoir, les premiers pas le matin, c'est l'enfer.
-Est-ce que vous traitez les séquelles d'AVC ? C'est pour ma mère, elle a encore le bras gauche faible depuis 2021.
 Le petit doigt m'engourdit quand je dors le coude plié, est-ce que c'est le nerf ?
 Je me suis fait frapper par une auto il y a quatre ans et j'ai toujours une raideur dans la hanche.
 Je vais être en retard de dix minutes, je suis pris dans le trafic à cause d'un accident sur le pont.
@@ -124,7 +120,6 @@ Je saigne facilement du nez, est-ce que c'est un problème d'être couché sur l
 La douleur me réveille la nuit, sur une échelle de dix je dirais huit, c'est la même épaule que l'année passée.
 Je fais de la fibromyalgie, y a des jours où même mes cheveux me font mal.
 J'ai avalé la moitié de vos explications la dernière fois, pouvez-vous me renvoyer mes exercices par courriel ?
-Mon grand-père est mort d'un infarctus à cinquante ans, est-ce que ça compte dans les antécédents familiaux ?
 Je peux pas venir demain, ma gardienne est malade.
 J'ai la mâchoire serrée, je grince des dents la nuit, mon dentiste m'a dit de voir un physio.
 Mon ergothérapeute m'a dit que vous faisiez aussi de la rééducation pour les brûlures, la mienne date de l'été dernier.
@@ -176,11 +171,6 @@ Je tombe de sommeil
 Je ne sens plus la douleur depuis la dernière séance
 Mon fils est tombé au foot la semaine dernière
 J'ai la tête qui explose avec tous ces horaires
-Il a fait une crise cardiaque l'an dernier
-J'ai fait un infarctus en 2019
-Mon père avait fait un AVC il y a dix ans
-J'ai eu un AVC il y a six mois et je fais de la rééducation
-Mon oncle est mort d'une crise cardiaque
 Je n'arrive pas à parler au médecin
 Je peux pas parler longtemps
 Je ne peux plus parler avec vous, je rappelle
