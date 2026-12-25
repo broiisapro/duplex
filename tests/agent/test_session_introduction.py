@@ -150,6 +150,36 @@ async def test_a_french_caller_hears_it_in_french(make_harness: Callable[..., An
     await harness.close()
 
 
+async def test_who_goes_on_in_french_hears_it_once_in_french(
+    make_harness: Callable[..., Any],
+) -> None:
+    """The greeting was heard, but it was English."""
+    said = ["Vous ouvrez à quelle heure ?", "Et samedi ?", "And on Sunday?", "Et lundi ?"]
+    harness = make_harness(
+        transcripts=said, scripts=[[TextDelta(OPEN), Done({}, "stop")]] * len(said)
+    )
+    harness.asr._languages = ["fr", "fr", "en", "fr"]
+    await harness.start()
+    await harness.run_until(lambda: heard(harness) == [DISCLOSURE_TEXT])
+    await harness.run_until(lambda: harness.session.state == "listening")
+    for turn in range(1, len(said) + 1):
+        await harness.speak_then_silence(20, 0)
+        await next_answer(harness, turn)
+    french = "Je suis une assistante IA pour cette clinique fictive."
+    assert heard(harness) == [DISCLOSURE_TEXT, french, OPEN, OPEN, OPEN, OPEN]
+    await harness.close()
+
+
+async def test_a_french_emergency_text_goes_first(make_harness: Callable[..., Any]) -> None:
+    harness = make_harness(transcripts=["J'étouffe !"])
+    await harness.start()
+    await harness.run_until(lambda: heard(harness) == [DISCLOSURE_TEXT])
+    await harness.run_until(lambda: harness.session.state == "listening")
+    await harness.speak_then_silence(20, 0)
+    await harness.run_until(harness.task.done, max_steps=2000)
+    assert heard(harness) == [DISCLOSURE_TEXT, fixed_texts("fr").emergency]
+
+
 class VoiceDownAtFirst(FakeTTS):
     """Fails, or makes no sound, the first ``times`` that ``word`` comes up."""
 

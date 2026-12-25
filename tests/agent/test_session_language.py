@@ -21,7 +21,7 @@ from agent.test_conversation_booking import (
 from duplex.agent.config import SessionConfig
 from duplex.agent.ports import Multilingual
 from duplex.agent.prompts import fixed_texts
-from duplex.agent.session import only_a_french_emergency
+from duplex.agent.session import introduction, only_a_french_emergency
 from duplex.asr.language import language_of
 from duplex.core.cancel import CancelToken
 from duplex.core.events import ConsentUpdateEvent
@@ -149,7 +149,11 @@ async def test_an_english_call_stays_as_it_was(make_harness: Callable[..., Any])
 
 async def test_a_french_caller_is_answered_in_french(make_harness: Callable[..., Any]) -> None:
     harness = await talk(make_harness, [("Êtes-vous ouverts aujourd'hui ?", "fr")])
-    assert harness.tts.said == [(ENGLISH_VOICE, EN.disclosure), (FRENCH_VOICE, "Answer 1.")]
+    assert harness.tts.said == [
+        (ENGLISH_VOICE, EN.disclosure),
+        (FRENCH_VOICE, introduction(FR.disclosure)),
+        (FRENCH_VOICE, "Answer 1."),
+    ]
     assert harness.llm.in_french() == [True]
     await harness.close()
 
@@ -163,6 +167,7 @@ async def test_a_switch_in_the_middle_keeps_the_conversation(
     )
     assert [voice for voice, _text in harness.tts.said[1:]] == [
         ENGLISH_VOICE,
+        FRENCH_VOICE,  # says that it's an AI
         FRENCH_VOICE,
         ENGLISH_VOICE,
     ]
@@ -210,7 +215,7 @@ async def test_every_fixed_sentence_is_french_too(make_harness: Callable[..., An
         policy=ToolPolicy(),
     )
     said = [text for voice, text in harness.tts.said if voice == FRENCH_VOICE]
-    assert said[:2] == [FR.filler, FR.no_reply]
+    assert said[:3] == [introduction(FR.disclosure), FR.filler, FR.no_reply]
     assert said[-1] == FR.unconfirmed_claim
     harness.transport.inject_client_event(
         ConsentUpdateEvent(session_id="language", seq=1, recording=True)
