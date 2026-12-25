@@ -49,7 +49,12 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from duplex.agent.bargein import BargeIn, decide_at_speech_end, may_still_be_backchannel
+from duplex.agent.bargein import (
+    BargeIn,
+    decide_at_speech_end,
+    may_still_be_backchannel,
+    whose_words,
+)
 from duplex.agent.claims import (
     claims_only_confirmed_changes,
     claims_only_kinds,
@@ -141,6 +146,11 @@ logger = logging.getLogger(__name__)
 OUTBOX_CAPACITY: Final = 256
 #: How long a closing session waits for its last messages to be sent.
 LAST_MESSAGES_MS: Final = 200
+#: The model itself tells the caller to get help. The first sentence often only
+#: says that it's an emergency, and the number comes in the next one.
+_EMERGENCY_ADVICE: Final = re.compile(
+    r"\b(?:911|nine one one|emergency|emergencies|urgences?)\b", re.IGNORECASE
+)
 ASR_QUEUE_CAPACITY: Final = 16
 EOT_QUEUE_CAPACITY: Final = 16
 CLIENT_QUEUE_CAPACITY: Final = 16
@@ -176,6 +186,12 @@ DANGER_ANSWER_MS: Final = 8_000
 #: Early replies started per caller turn at most. Someone who pauses again and
 #: again would otherwise keep the shared model busy with answers nobody hears.
 EARLY_REPLIES_PER_TURN: Final = 3
+#: After this many pauses or interruptions in a row in which nobody said
+#: anything, the agent is taken to hear itself, and its echo is cancelled. With
+#: 2, coughs in a row started that wrongly about three times as often.
+PAUSES_FOR_NOTHING: Final = 3
+#: An echo ends this much after the agent at the latest. The canceller covers 400 ms.
+ECHO_TAIL_MS: Final = 500
 #: Agent audio the echo canceller may hold beyond the playback lookahead.
 ECHO_BACKLOG_SLACK_MS: Final = 200
 #: Every stage of the ``StagesMs`` model; only stages the tracer measured are sent.
@@ -332,6 +348,15 @@ class AgentSession:
         )
         #: Set while the server cancels echo for this caller.
         self._echo_canceller: EchoCanceller | None = None
+        self._pauses_for_nothing = 0
+        self._hears_itself = False
+        #: Cancelling wasn't enough, so a sound alone no longer pauses the agent.
+        self._needs_words = False
+        #: What the agent was saying when words interrupted it that may be its own.
+        self._unclear_over: str | None = None
+        #: Whether the agent was still speaking when such a sound ended.
+        self._sound_ended_over_agent = False
+        self._agent_finished_ns: int | None = None
         self._chunker = SentenceChunker(
             clause_min_words=config.clause_min_words,
             first_chunk_max_words=config.first_chunk_max_words,
@@ -748,14 +773,54 @@ class AgentSession:
         over the agent early in the call. So it stays off for a device that
         cancels echo itself, for headphones, and for a client that says nothing.
         """
+        if hello.headphones:
+            self._hears_itself = self._needs_words = False
+            self._pauses_for_nothing = 0
         wanted = self._config.server_aec and not hello.aec and not hello.headphones
-        if not wanted:
+        if wanted or self._hears_itself:
+            self._start_cancelling_echo()
+        else:
             self._echo_canceller = None
-        elif self._echo_canceller is None:  # a reconnect keeps what it has learned
-            try:
-                self._echo_canceller = EchoCanceller()
-            except Exception:
-                logger.exception("session %s: no echo cancelling", self.session_id)
+
+    def _start_cancelling_echo(self) -> None:
+        if self._echo_canceller is not None:
+            return  # a reconnect keeps what it has learned
+        try:
+            self._echo_canceller = EchoCanceller()
+        except Exception:
+            logger.exception("session %s: no echo cancelling", self.session_id)
+
+    def _notice_echo(self, bargein: BargeIn) -> None:
+        """Count pauses in which nobody but the agent itself said a word.
+
+        On a loudspeaker the agent can hear itself, although the caller's
+        device said it cancels echo, or said nothing. The agent would then stop
+        after the first sound of every sentence, for as long as the call lasts.
+        """
+        own = self._own_words()
+        said = whose_words(bargein.last_text, own)
+        # A word or two can be either's. The final transcript will tell.
+        self._unclear_over = own if said == "unclear" else None
+        self._count_echo(said)
+
+    def _count_echo(self, said: str) -> None:
+        if said == "caller":
+            self._pauses_for_nothing = 0
+        elif said != "unclear":
+            self._pauses_for_nothing += 1
+        cancelling = self._echo_canceller is not None
+        if self._pauses_for_nothing < (1 if cancelling else PAUSES_FOR_NOTHING):
+            return
+        self._pauses_for_nothing = 0
+        if not cancelling and not self._hears_itself:
+            logger.info("session %s: the agent hears itself; cancelling echo", self.session_id)
+            self._start_cancelling_echo()
+        elif not self._needs_words:
+            # Cancelling needs a second or so of echo to adjust to a new delay,
+            # and pausing at every sound never gives it that.
+            logger.info("session %s: echo gets through; only words interrupt", self.session_id)
+            self._needs_words = True
+        self._hears_itself = True
 
     def _on_agent_audio(self, frame: AudioFrame) -> None:
         if self._echo_canceller is not None:
@@ -802,6 +867,9 @@ class AgentSession:
 
     def _begin_bargein(self, event: SpeechStart) -> None:
         """Pause playback immediately and arm the decision deadline."""
+        if self._needs_words:
+            self._bargein = BargeIn(start_ns=event.t_mono_ns, needs_words=True)
+            return
         self._playback.pause()  # stops forwarding and clears the transport queue
         now = self._clock.now_ns()  # the pause latency ends at clear_playback()
         latency_ms = max(0.0, (now - event.t_mono_ns) / 1_000_000)
@@ -838,13 +906,64 @@ class AgentSession:
         # Both times are the start of a frame, and the last frame is sound too.
         sound_ns = event.t_mono_ns - bargein.start_ns + INBOUND_FRAME_NS
         duration_s = max(0.0, sound_ns / 1_000_000_000)
+        if bargein.needs_words:
+            await self._finish_without_pause(bargein, event.t_mono_ns)
+            return
         verdict = decide_at_speech_end(self._backchannels, bargein.last_text, duration_s)
+        if self._may_be_echo(bargein):
+            verdict = "resume"
         if verdict == "resume" and not (
             self._answers_the_question(bargein) or self._answers_about_danger(bargein)
         ):
             self._reject_bargein(event.t_mono_ns)
         else:
             await self._confirm_bargein()
+
+    def _may_be_echo(self, bargein: BargeIn) -> bool:
+        """Whether a sound without words must not end the agent's reply."""
+        return self._echo_canceller is not None and not bargein.last_text.strip()
+
+    async def _finish_without_pause(self, bargein: BargeIn, speech_end_ns: int) -> None:
+        """The sound that didn't pause the agent ended: interrupt it only for words."""
+        self._sound_ended_over_agent = over = self._machine.state == "speaking"
+        if over and (
+            self._is_the_callers(bargein.last_text, over_agent=True)
+            or self._answers_the_question(bargein)
+        ):
+            await self._confirm_bargein()
+            return
+        self._bargein = None
+        if self._open_turn_start_ns is not None:
+            # The words may still be missing, so the final is looked at too.
+            self._backchannel_turns[self._open_turn_start_ns] = speech_end_ns
+
+    def _is_the_callers(self, text: str, *, over_agent: bool) -> bool:
+        """Whether these are words of the caller that the agent has to answer."""
+        open_question = self._danger_task is not None
+        said = whose_words(text, self._own_words(), one_word_at_most=open_question)
+        if not over_agent:
+            return said in ("caller", "unclear")  # it may be the answer
+        if open_question:
+            return said == "caller"  # an "mm-hm" is a yes to that question
+        return said == "caller" and not may_still_be_backchannel(text)
+
+    def _still_counts(self, eot: EndOfTurnPort, text: str) -> bool:
+        """Whether a sound that didn't stop the agent was the caller after all."""
+        if not self._needs_words:
+            # Only a "yeah" or "mm-hm" comes here, and it may answer the question
+            # about danger, even if its words came late.
+            return self._danger_task is not None and bool(text.strip())
+        over_agent = self._sound_ended_over_agent
+        finished_ns = self._agent_finished_ns
+        if text.strip() and not over_agent and finished_ns is not None:
+            tail_ms = (eot.speech_end_ns - finished_ns) / 1_000_000
+            if tail_ms > ECHO_TAIL_MS:
+                return True  # too late for an echo, whatever the words are
+        return self._is_the_callers(text, over_agent=over_agent)
+
+    def _own_words(self) -> str:
+        """What the agent is saying, or said last: its echo comes a little later."""
+        return self._history.current_text() or self._history.previous_agent_text_played() or ""
 
     def _answers_the_question(self, bargein: BargeIn) -> bool:
         """Whether a backchannel came as the agent's closing question was ending.
@@ -879,15 +998,24 @@ class AgentSession:
             and not self._answers_about_danger(bargein)
         ):
             return  # a drawled backchannel may last up to 1.2 s (FR-1.12)
+        if self._may_be_echo(bargein):
+            # Go on, and leave it to the words to interrupt, if any come.
+            self._reject_bargein(self._clock.now_ns())
+            self._bargein = BargeIn(start_ns=bargein.start_ns, needs_words=True)
+            return
         await self._confirm_bargein()
 
     async def _confirm_bargein(self) -> None:
         """Cancel the in-flight turn, keep what was played and resume listening."""
         if self._bargein is None:
             return
+        self._notice_echo(self._bargein)
+        needs_words = self._bargein.needs_words
         self._bargein = None
         self._cancel_decide_task()
         self._open_turn_has_real_speech()
+        if needs_words and self._machine.state != "speaking":
+            return  # the agent has finished by itself
         turn_id = self._machine.turn_id
         self._tracer.mark("bargein.cancel", turn_id, self._clock.now_ns())
         started = self._clock.now_ns()
@@ -907,6 +1035,7 @@ class AgentSession:
         bargein = self._bargein
         if bargein is None:
             return
+        self._notice_echo(bargein)
         self._bargein = None
         self._cancel_decide_task()
         self.false_pauses += 1
@@ -954,7 +1083,15 @@ class AgentSession:
         covered_ms = (event.t_mono_ns - bargein.start_ns) / 1_000_000
         if covered_ms < self._config.bargein_words_after_ms:
             return
-        if event.text.strip() and not may_still_be_backchannel(event.text):
+        if bargein.needs_words:
+            # Once the agent is silent there is nothing to interrupt, and the first
+            # words of its echo look like anyone's. The final transcript decides.
+            interrupts = self._machine.state == "speaking" and self._is_the_callers(
+                event.text, over_agent=True
+            )
+        else:
+            interrupts = bool(event.text.strip()) and not may_still_be_backchannel(event.text)
+        if interrupts:
             await self._confirm_bargein()
 
     # -- early replies -------------------------------------------------------
@@ -1048,14 +1185,15 @@ class AgentSession:
                 self._tts.synthesize(text, self._voice, cancel),
                 part_of_reply=False,
             )
-        except Exception:  # pragma: no cover - a notice must never kill the call
+            played = result.played
+        except Exception:  # a notice must never kill the call
             logger.exception("session %s: could not speak the notice", self.session_id)
-            return
-        if not result.played and about_ai:
+            played = False
+        # The caller interrupted the turn it was queued in, or the voice failed.
+        # They still have to hear it, so the next reply opens with it.
+        if not played and about_ai:
             self._introduction_due = True
-        elif not result.played and self._recording:
-            # The caller interrupted the turn it was queued in. They still have
-            # to hear it, so the next reply opens with it.
+        elif not played and self._recording:
             self._notice_due = True
         self._emit(
             AgentTextEvent(
@@ -1064,7 +1202,7 @@ class AgentSession:
                 turn_id=turn_id,
                 chunk_index=index,
                 text=text,
-                played=result.played,
+                played=played,
             )
         )
 
@@ -1073,14 +1211,15 @@ class AgentSession:
     async def _on_end_of_turn(self, eot: EndOfTurnPort) -> None:
         self._last_partial = None
         self._quiet_since_ns = None
-        final = None
-        if self._is_suppressed(eot):
+        final: ASREvent | None = None
+        speaking = self._needs_words and self._machine.state == "speaking"
+        self._sound_ended_over_agent = self._sound_ended_over_agent or speaking
+        if self._is_suppressed(eot) or speaking:
             self._drop_early()
             final = await self._discard_transcript()
-            if self._danger_task is None or final is None or not final.text.strip():
+            if final is None or not self._still_counts(eot, final.text):
                 await self._ask_if_suspected()
                 return
-            # The words came late, but they answer the question about danger.
         if self._turn_task is not None and not self._turn_task.done():
             await self._interrupt_active_turn("superseded")
         await self._commit_user_turn(eot, final)
@@ -1160,6 +1299,9 @@ class AgentSession:
             self._speak(final.language)
         elif only_a_french_emergency(text):
             self._speak("fr")
+        if self._unclear_over is not None:
+            self._count_echo(whose_words(text, self._unclear_over))
+            self._unclear_over = None
         self._history.append_user_turn(text, turn_id=turn_id)
         self._emit(
             TranscriptFinalEvent(
@@ -1209,7 +1351,9 @@ class AgentSession:
             # No LLM: the emergency script is spoken verbatim and the call ends.
             await self._start_turn(turn_id, fixed_text=self._texts.emergency, end_call_after=True)
             return
-        await self._start_turn(turn_id, fixed_text=self._texts.no_reply if final is None else None)
+        # Asked about nothing, the model would make up what the caller wants.
+        no_words = not text.strip()
+        await self._start_turn(turn_id, fixed_text=self._texts.no_reply if no_words else None)
 
     def _ask_the_model(self) -> None:
         """Let the model judge what the caller said, once the reply has begun.
@@ -1227,7 +1371,7 @@ class AgentSession:
 
     async def _wait_for_the_judgement(self, judge: DangerQuestionPort, said: str) -> None:
         try:
-            danger = await judge.ask(said, self._judge_cancel)
+            danger = await judge.ask(said, self._judge_cancel, language=self._language)
         except Exception:
             logger.exception("session %s: the model could not judge a turn", self.session_id)
             return
@@ -1240,14 +1384,15 @@ class AgentSession:
 
         While the caller speaks, the end of their turn brings the question. A
         reply after a confirmed change is heard first: the caller has to know
-        that they are booked.
+        that they are booked. So is one in which the model already tells them to
+        call 911.
         """
         if not self._danger_suspected or self._closing_event.is_set():
             return
         if self._bargein is not None or self._endpointer.in_turn:
             return
         if self._turn_task is not None and not self._turn_task.done():
-            if self._confirmed_in_turn:
+            if self._confirmed_in_turn or _EMERGENCY_ADVICE.search(self._history.current_text()):
                 return  # asked when it has finished
             await self._interrupt_active_turn("danger")
         self._may_ask_again = True
@@ -1731,6 +1876,8 @@ class AgentSession:
     def _finish_turn(self, turn_id: int, *, interrupted: bool) -> None:
         """Commit played text, publish the end state and close the trace turn."""
         if not interrupted:
+            self._pauses_for_nothing = 0
+            self._agent_finished_ns = self._clock.now_ns()
             self._ask_the_model()  # if the reply had no words
             if self._danger_suspected:
                 self._post(self._ctl_q, _DangerSuspected(), "dropped_control")
@@ -1756,7 +1903,7 @@ class AgentSession:
         self._playback.forget(turn_id)
         greeting = self._texts.disclosure
         if self._fixed_text == greeting:
-            self._introduction_due = interrupted and introduction(greeting) not in played
+            self._introduction_due = introduction(greeting) not in played
         return played
 
     def _emit_turn_metrics(self, data: TurnMetricsData) -> None:

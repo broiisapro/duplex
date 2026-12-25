@@ -20,7 +20,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Final, Self
 
 import httpx
@@ -60,6 +60,14 @@ _MAX_NEARBY_SLOTS: Final[int] = 2
 #: What the model should do with the slots it found. It says ``read_out``: left to
 #: itself, it reads the whole day out or repeats the times of the prompt's examples.
 _OFFER_TWO: Final = "Say read_out word for word. When the caller picks one of them or another time, call find_slots again with it."
+#: Two times this close are offered together. Further apart, the earlier one is
+#: proposed alone, so that a plain yes is enough.
+_CLOSE_MINUTES: Final[int] = 60
+_PICK_ONE: Final = (
+    "Both times are already proposed, but not booked. Say read_out word for word. If the caller "
+    "names one of the two and says yes, call confirm_booking with its proposal_id: {ids}. After "
+    "any other answer, call find_slots again with the time the caller wants."
+)
 _READ_IT_BACK: Final = (
     "The first slot is already proposed, but not booked. Say read_out word for word. After a "
     "clear yes, call confirm_booking with this proposal_id."
@@ -100,6 +108,13 @@ _READ_THE_MOVE: Final = (
     "Both changes are proposed, but nothing has changed yet. Say read_out word for word. After "
     "a clear yes, call confirm_booking with proposal_id {new}, then confirm_cancellation with "
     "booking_id {booking_id} and proposal_id {old}."
+)
+#: Left to itself, the model asks "Shall I cancel it?" without a proposal, and the
+#: caller's yes then has nothing to confirm.
+_FOUND: Final = (
+    "If the caller wants to cancel this booking, call propose_cancellation with booking_id "
+    "{booking_id} now, before you say anything. If they want to move it and named a day, call "
+    "find_slots with moving_booking_id {booking_id} now. Otherwise answer what they asked."
 )
 #: The local model makes up a booking id when a caller cancels before anything is booked.
 _NOTHING_TO_CANCEL: Final = (
@@ -173,7 +188,7 @@ class ClinicClient:
             "find_slots": self._find_slots,
             "propose_booking": self._propose_booking,
             "confirm_booking": self._confirm_booking,
-            "get_booking": self._get_booking,
+            "get_booking": self._look_up,
             "propose_cancellation": self._propose_cancellation,
             "confirm_cancellation": self._confirm_cancellation,
             "clinic_faq": self._clinic_faq,
@@ -315,6 +330,12 @@ class ClinicClient:
                 proposal = await self._propose_booking({"service": service, "slot_id": slot_id})
             if proposal is not None and moving:
                 return {**found, **await self._propose_move(proposal, moving)}
+            if (
+                proposal is not None
+                and not wanted
+                and (both := await self._offer_both(service, proposal, slots, str(after)))
+            ):
+                return {**found, **both}
             if proposal is not None:
                 read_out = self._say.book(str(proposal["summary"]))
                 return {**found, **proposal, "read_out": read_out, "next_step": _READ_IT_BACK}
@@ -322,6 +343,38 @@ class ClinicClient:
         if moving:
             offer["next_step"] += " " + _MOVE_LATER.format(booking_id=moving)
         return {**found, **offer}
+
+    async def _offer_both(
+        self, service: str, first: dict[str, Any], slots: list[dict[str, Any]], after: str
+    ) -> dict[str, Any] | None:
+        """``first`` and the next free time as two proposals, if they are close together."""
+        close = _close_second(
+            slots, morning=_part_of_the_day(self._words(after)) == _PARTS_OF_THE_DAY["morning"]
+        )
+        if close is None or self._french:  # no yes to one of two times in French yet
+            return None
+        try:
+            second = await self._propose_booking({"service": service, "slot_id": str(close["id"])})
+        except ToolError:  # taken in the meantime
+            return None
+        read_out = self._say.offer_both(str(first["summary"]), str(second["summary"]))
+        if read_out is None:
+            return None
+        options = [first, second]
+        clocks = [self._say.clock(str(slot["start"])) for slot in (slots[0], close)]
+        ids = ", ".join(
+            f"{clock} is {option['proposal_id']}"
+            for clock, option in zip(clocks, options, strict=True)
+        )
+        return {
+            "slots": [slots[0], close],
+            "options": [
+                {"proposal_id": option["proposal_id"], "summary": option["summary"]}
+                for option in options
+            ],
+            "read_out": read_out,
+            "next_step": _PICK_ONE.format(ids=ids),
+        }
 
     async def _propose_move(self, proposal: dict[str, Any], booking_id: str) -> dict[str, Any]:
         """Both halves of a move, so that one read-back and one yes cover them."""
@@ -437,6 +490,13 @@ class ClinicClient:
                 with contextlib.suppress(ToolError):
                     return _as_object(await self._request("GET", f"/bookings/{spelling}"))
             raise
+
+    async def _look_up(self, args: dict[str, Any]) -> dict[str, Any]:
+        """The booking for the model, with what to do if the caller wants to change it."""
+        booking = await self._get_booking(args)
+        if booking["status"] == "cancelled":
+            return booking
+        return {**booking, "next_step": _FOUND.format(booking_id=booking["booking_id"])}
 
     async def _booking_id(self, args: dict[str, Any], tool: str) -> str:
         """The booking's id as the clinic writes it, or as it was given if nobody knows it."""
@@ -620,6 +680,21 @@ def _two_of(slots: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if slots and str(slots[0]["start"])[11:16] < _NOON and afternoon:
         return [slots[0], afternoon[0]]
     return slots[:2]
+
+
+def _close_second(slots: list[dict[str, Any]], *, morning: bool) -> dict[str, Any] | None:
+    """The first slot that starts after ``slots[0]``, if that is within the hour.
+
+    A caller who asked for a morning is not offered the afternoon with it.
+    """
+    start = datetime.fromisoformat(str(slots[0]["start"]))
+    for slot in slots[1:]:
+        later = datetime.fromisoformat(str(slot["start"]))
+        if later > start:
+            close = later - start <= timedelta(minutes=_CLOSE_MINUTES)
+            in_part = not morning or str(slot["start"])[11:16] < _NOON
+            return slot if close and in_part else None
+    return None
 
 
 def _slots_at(slots: list[dict[str, Any]], wanted: str) -> dict[str, Any]:

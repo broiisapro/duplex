@@ -99,7 +99,7 @@ class PolicyDecisionPort(Protocol):
 class DangerQuestionPort(Protocol):
     """The question to the model whether what a caller says tells of danger."""
 
-    async def ask(self, said: str, cancel: CancelToken) -> bool: ...
+    async def ask(self, said: str, cancel: CancelToken, *, language: str = "en") -> bool: ...
 
 
 class ToolPolicyPort(Protocol):
