@@ -1254,6 +1254,7 @@ class AgentSession:
             # was English, and not everyone understands that.
             self._introduced_in.add(language)
             self._introduction_due = True
+            self._notice_due = self._recording
         logger.info("session %s: going on in %r", self.session_id, language)
 
     async def _start_opening_turn(self) -> None:

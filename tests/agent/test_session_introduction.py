@@ -170,6 +170,29 @@ async def test_who_goes_on_in_french_hears_it_once_in_french(
     await harness.close()
 
 
+@pytest.mark.parametrize("still_on", [True, False])
+async def test_and_once_in_french_that_the_call_is_recorded(
+    make_harness: Callable[..., Any], still_on: bool
+) -> None:
+    said = ["Vous ouvrez à quelle heure ?", "Et samedi ?"]
+    harness = make_harness(transcripts=said, scripts=[[TextDelta(OPEN), Done({}, "stop")]] * 2)
+    harness.asr._languages = ["fr", "fr"]
+    await harness.start()
+    for seq, recording in enumerate((True, still_on), start=1):
+        harness.transport.inject_client_event(
+            ConsentUpdateEvent(session_id="test-session", seq=seq, recording=recording)
+        )
+    await harness.run_until(lambda: heard(harness) == [DISCLOSURE_TEXT, RECORDING_NOTICE])
+    await harness.run_until(lambda: harness.session.state == "listening")
+    for turn in (1, 2):
+        await harness.speak_then_silence(20, 0)
+        await next_answer(harness, turn)
+    french = fixed_texts("fr")
+    notices = [introduction(french.disclosure)] + [french.recording_notice] * still_on
+    assert heard(harness)[2:] == [*notices, OPEN, OPEN]
+    await harness.close()
+
+
 async def test_a_french_emergency_text_goes_first(make_harness: Callable[..., Any]) -> None:
     harness = make_harness(transcripts=["J'étouffe !"])
     await harness.start()
