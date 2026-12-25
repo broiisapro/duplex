@@ -232,6 +232,12 @@ class _BargeInDeadline:
     """Control event: the decision deadline of the current pause passed."""
 
 
+def introduction(disclosure: str) -> str:
+    """The sentence of the greeting that says the caller is talking to an AI."""
+    sentences = re.split(r"(?<=[.!?])\s+", disclosure)
+    return next(sentence for sentence in sentences if re.search(r"\b(?:AI|IA)\b", sentence))
+
+
 def only_a_french_emergency(text: str) -> bool:
     """Whether ``text`` is an emergency that can only be French, like "J'étouffe !".
 
@@ -369,6 +375,8 @@ class AgentSession:
         self._notice_tasks: set[asyncio.Task[None]] = set()
         #: The recording notice was cut off and has to be spoken again.
         self._notice_due = False
+        #: The caller talked over the greeting before it said that this is an AI.
+        self._introduction_due = False
         #: The caller reported an emergency. Every later turn gets the emergency
         #: text too, until one is heard to its end, which also ends the call.
         self._emergency = False
@@ -973,15 +981,15 @@ class AgentSession:
         if changed and self._recording:
             await self._speak_notice(self._texts.recording_notice)
 
-    async def _speak_notice(self, text: str) -> None:
+    async def _speak_notice(self, text: str, *, about_ai: bool = False) -> None:
         """Speak session-level text through the same pacer (consent notice)."""
         if self._closing_event.is_set():
             return
-        task = asyncio.create_task(self._play_notice(text), name="duplex-notice")
+        task = asyncio.create_task(self._play_notice(text, about_ai=about_ai), name="duplex-notice")
         self._notice_tasks.add(task)
         task.add_done_callback(self._notice_tasks.discard)
 
-    async def _play_notice(self, text: str) -> None:
+    async def _play_notice(self, text: str, *, about_ai: bool) -> None:
         turn_id = self._machine.turn_id
         index = self._next_chunk_index
         self._next_chunk_index += 1
@@ -997,7 +1005,9 @@ class AgentSession:
         except Exception:  # pragma: no cover - a notice must never kill the call
             logger.exception("session %s: could not speak the notice", self.session_id)
             return
-        if not result.played and self._recording:
+        if not result.played and about_ai:
+            self._introduction_due = True
+        elif not result.played and self._recording:
             # The caller interrupted the turn it was queued in. They still have
             # to hear it, so the next reply opens with it.
             self._notice_due = True
@@ -1181,6 +1191,9 @@ class AgentSession:
         self._chunker.reset()
         self._history.begin_assistant_turn(turn_id)
         self._machine.handle("llm_started", self._clock.now_ns())
+        if self._introduction_due and fixed_text in (None, self._texts.no_reply):
+            self._introduction_due = False
+            await self._speak_notice(introduction(self._texts.disclosure), about_ai=True)
         if self._notice_due and fixed_text is None:  # an emergency text goes first
             self._notice_due = False
             await self._speak_notice(self._texts.recording_notice)
@@ -1574,6 +1587,9 @@ class AgentSession:
             silent = not any(chunk.played_samples for chunk in self._playback.stats(turn_id))
             self._history.commit_assistant_turn(played, interrupted=interrupted, silent=silent)
         self._playback.forget(turn_id)
+        greeting = self._texts.disclosure
+        if self._fixed_text == greeting:
+            self._introduction_due = interrupted and introduction(greeting) not in played
         return played
 
     def _emit_turn_metrics(self, data: TurnMetricsData) -> None:
