@@ -32,6 +32,23 @@ _YES: Final = re.compile(
     r"(?:yes|yeah|yep|yup|help|hurry|please (?:help|hurry|send)|oui|ouais|si$|aidez|au secours|vite)\b"
 )
 
+#: The question from its first word on: the agent's echo, or a caller asking back.
+_THE_QUESTION: Final = re.compile(
+    r"is anyone in(?: danger(?: right(?: now)?)?)?"
+    r"|est ce que quelqu un est(?: en(?: danger(?: en(?: ce(?: moment)?)?)?)?)?"
+)
+#: "He's in danger", but not "in danger of falling". "Quelqu'un est en danger" is
+#: part of the question itself, so it may be the agent's own echo.
+_IN_DANGER: Final = re.compile(
+    r"(?<!\bquelqu un )\b(?:is|s|am|m|are|re|est|suis|sommes|sont)"
+    r"(?: (?:still|now|really|probably|maybe|definitely|encore|toujours|vraiment|peut etre))*"
+    r" (?:in|en) (?:(?:real|great|serious|grave|mortal|grand) )?danger\b"
+    r"(?! of (?!dying\b|death\b)| de (?!mort\b|mourir\b))"
+)
+_NOT: Final = re.compile(
+    r"\b(?:not|never|nobody|no one|none|dont|doesnt|isnt|arent|if|when|pas|jamais|personne|si|quand)\b"
+)
+
 
 def _words(text: str) -> str:
     letters = unicodedata.normalize("NFD", re.sub(r"(?<=n)['\u2019](?=t\b)", "", text.lower()))
@@ -53,14 +70,20 @@ def without_asking_back(answer: str) -> str:
     return answer
 
 
+def _says_danger(answer: str) -> bool:
+    """Whether a part of ``answer`` says that somebody is in danger now."""
+    parts = [_words(part) for part in re.split(r"[.,;!?]", answer)]
+    return any(_IN_DANGER.search(part) and not _NOT.search(part) for part in parts)
+
+
 def is_no_answer_yet(answer: str, *, heard_it_all: bool) -> bool:
     """Whether to ask again. ``answer`` is no plain no.
 
     Words over a question that wasn't heard to its end are the rest of the
-    caller's own sentence, unless they are a yes or an emergency by themselves.
+    caller's own sentence, unless they are a yes or tell of danger by themselves.
     """
-    if didnt_understand(answer):
+    if didnt_understand(answer) or _THE_QUESTION.fullmatch(_words(answer)):
         return True
-    if heard_it_all or _YES.match(_words(answer)):
+    if heard_it_all or _YES.match(_words(answer)) or _says_danger(answer):
         return False
     return classify_user_text(answer) != "emergency" or emergency_is_over(answer)

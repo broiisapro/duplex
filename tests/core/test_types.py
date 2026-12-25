@@ -7,6 +7,7 @@ from dataclasses import FrozenInstanceError
 import numpy as np
 import pytest
 
+from duplex.core import types as core_types
 from duplex.core.types import (
     ALLOWED_SAMPLE_RATES,
     ASREvent,
@@ -20,6 +21,7 @@ from duplex.core.types import (
     TextDelta,
     ToolCall,
     ToolCallEvent,
+    ToolCallStarted,
     ToolError,
     ToolSpec,
 )
@@ -155,6 +157,14 @@ def test_llm_events() -> None:
     done = Done(usage={"prompt_tokens": 10, "completion_tokens": 2}, finish_reason="stop")
     assert done.finish_reason == "stop"
     assert done.usage["completion_tokens"] == 2
+
+
+def test_a_tool_call_can_be_announced_before_it_is_complete() -> None:
+    started = ToolCallStarted(name="find_slots")
+    assert started.name == "find_slots"
+    with pytest.raises(FrozenInstanceError):
+        started.name = "other"  # type: ignore[misc]
+    assert "ToolCallStarted" in core_types.__all__
 
 
 def test_tool_error_carries_code_and_message() -> None:
