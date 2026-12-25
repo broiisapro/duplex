@@ -22,6 +22,10 @@ BOOK_FR = (
     "Je le réserve ?"
 )
 CANCEL = f"I'd {OLD}. Shall I go ahead?"
+CANCEL_FR = (
+    "Je vais annuler l'évaluation initiale avec Dana Whitfield le jeudi 5 novembre à 13 heures. "
+    "Est-ce que je confirme ?"
+)
 MOVE = f"I'd book {NEW}, and {OLD}. Shall I go ahead?"
 
 
@@ -56,6 +60,12 @@ def test_a_yes_word_alone_cancels_nothing(said: str) -> None:
     assert not allowed("confirm_cancellation", CANCEL, said)
 
 
+@pytest.mark.parametrize("said", lines("no_yes_to_a_cancellation_fr"))
+def test_a_french_yes_word_alone_cancels_nothing(said: str) -> None:
+    """ "Jeudi, c'est parfait." keeps the appointment."""
+    assert not allowed("confirm_cancellation", CANCEL_FR, said, "fr")
+
+
 @pytest.mark.parametrize("said", [*lines("no_yes"), *lines("no_yes_to_a_move")])
 @pytest.mark.parametrize("tool", ["confirm_booking", "confirm_cancellation"])
 def test_a_yes_word_alone_moves_nothing(tool: str, said: str) -> None:
@@ -81,3 +91,10 @@ def test_a_clear_yes_moves(tool: str, said: str) -> None:
 @pytest.mark.parametrize("said", ["Yes.", "Yes, cancel it.", "Cancel it, please. Yes."])
 def test_a_clear_yes_cancels(said: str) -> None:
     assert allowed("confirm_cancellation", CANCEL, said)
+
+
+@pytest.mark.parametrize(
+    "said", ["Oui.", "Oui, annulez-le.", "Oui, annulez mon rendez-vous de jeudi."]
+)
+def test_a_clear_french_yes_cancels(said: str) -> None:
+    assert allowed("confirm_cancellation", CANCEL_FR, said, "fr")

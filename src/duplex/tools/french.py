@@ -300,7 +300,13 @@ _FILLER: Final = frozenset(
     ]
 )
 #: "Oui, et ..." isn't finished, so it's no yes yet.
-_CUT_OFF: Final = re.compile(r"\b(?:et(?: vous)?|donc|je|un|une|avec|pour|c est)$")
+_CUT_OFF: Final = re.compile(
+    r"\b(?:et(?: vous)?|donc|alors(?: l[ea]?)?|je|un|une|avec|pour|c est)$"
+)
+#: "Vous confirmez mardi" asks, also without a question mark.
+_ASKS: Final = re.compile(r"\bvous (?:me |le )?(?:confirmez|reservez|annulez|deplacez)\b")
+#: Said about the appointment itself, these keep it: "Jeudi, c'est parfait."
+_KEEPS: Final = re.compile(r"\b(?:parfait|excellent|confirme[rz]?)\b")
 _AROUND: Final = re.compile(r"\b(?:avec|(?:en |dans l |l )?apres midi|(?:le |au )?matin)\b")
 
 
@@ -336,7 +342,12 @@ def agrees_in_french(
     for name, _ in _SERVICE_NAMES:
         rest = re.sub(rf"\b(?:un |une )?(?:{name}|massage)\b", " ", rest)
     words = set(_AROUND.sub(" ", rest).split())
-    if _CUT_OFF.search(said) or re.search(r"\bc est (?:moi|tout|vous)\b", said):
+    if _ASKS.search(said) or _CUT_OFF.search(said):
+        return False
+    names_it = re.search(rf"\b(?:{_DAYS})\b", said) and not echo.search(said)
+    if cancels and moves_from is None and names_it and _KEEPS.search(said):
+        return False
+    if re.search(r"\bc est (?:moi|tout|vous)\b", said):
         return False
     return yes > 0 and words <= _FILLER | set(_plain(change.practitioner).split())
 
